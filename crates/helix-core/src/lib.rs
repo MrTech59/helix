@@ -6,6 +6,8 @@ pub mod browser;
 pub mod db;
 pub mod events;
 pub mod filesystem;
+pub mod git_ai;
+pub mod history_import;
 pub mod internal_mcp_http;
 pub mod mcp_proxy;
 pub mod memory;

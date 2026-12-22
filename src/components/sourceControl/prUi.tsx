@@ -24,6 +24,7 @@ import type {
 import {
   createPullRequest,
   detectProjectSourceControl,
+  generatePrDraft,
   getProjectGitBranches,
   updateProjectSourceControl,
 } from "../../api";
@@ -724,6 +725,7 @@ export function CreatePullRequestModal({
   );
   const [isDraft, setIsDraft] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [generatingDraft, setGeneratingDraft] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [gitBranches, setGitBranches] = useState<string[]>([]);
   const [currentBranch, setCurrentBranch] = useState<string | null>(null);
@@ -763,6 +765,25 @@ export function CreatePullRequestModal({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
+
+  const handleGenerateDraft = async () => {
+    if (!projectId || !head.trim() || !base.trim() || generatingDraft) return;
+    setGeneratingDraft(true);
+    setError(null);
+    try {
+      const draft = await generatePrDraft({
+        projectId,
+        headBranch: head.trim(),
+        baseBranch: base.trim(),
+      });
+      if (draft.title.trim()) setTitle(draft.title.trim());
+      if (draft.body.trim()) setBody(draft.body.trim());
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setGeneratingDraft(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -851,9 +872,28 @@ export function CreatePullRequestModal({
           )}
 
           <div className="space-y-1">
-            <label className="block text-[11px] font-medium text-muted-foreground">
-              Title
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-[11px] font-medium text-muted-foreground">
+                Title
+              </label>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={
+                  generatingDraft || !projectId || !head.trim() || !base.trim()
+                }
+                onClick={() => void handleGenerateDraft()}
+                className="h-6 px-2 text-[11px]"
+              >
+                {generatingDraft ? (
+                  <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                ) : (
+                  <Sparkles className="h-3 w-3 mr-1 text-primary" />
+                )}
+                {generatingDraft ? "Generating…" : "Generate PR Title & Description"}
+              </Button>
+            </div>
             <Input
               autoFocus
               placeholder="Concise summary of your changes"
@@ -994,11 +1034,19 @@ export function LinkRepositoryModal({
         setRepoPath(det.repoPath);
         setIssueScope(det.issueScope);
         setDefaultBranch(det.defaultBranch || "main");
-        setStatus(`Detected ${det.provider === "azure_devops" ? "Azure DevOps" : "GitHub"} (${det.repoPath}).`);
+        setStatus(
+          `Detected ${
+            det.provider === "azure_devops"
+              ? "Azure DevOps"
+              : det.provider === "gitlab"
+                ? "GitLab"
+                : "GitHub"
+          } (${det.repoPath}).`,
+        );
       } else {
         setError(
           project.working_dir
-            ? "No GitHub or Azure DevOps git remote found in this project's working directory. Enter it manually below."
+            ? "No GitHub, GitLab, or Azure DevOps git remote found in this project's working directory. Enter it manually below."
             : "This project has no working directory set. Enter the repository coordinates manually below.",
         );
       }
@@ -1137,17 +1185,30 @@ export function LinkRepositoryModal({
                   if (
                     next === "github" &&
                     (lowerHost === "dev.azure.com" ||
+                      lowerHost === "gitlab.com" ||
                       lowerHost.endsWith(".visualstudio.com"))
                   ) {
                     setHost("github.com");
                   }
-                  if (next === "azure_devops" && lowerHost === "github.com") {
+                  if (
+                    next === "gitlab" &&
+                    (lowerHost === "github.com" ||
+                      lowerHost === "dev.azure.com" ||
+                      lowerHost.endsWith(".visualstudio.com"))
+                  ) {
+                    setHost("gitlab.com");
+                  }
+                  if (
+                    next === "azure_devops" &&
+                    (lowerHost === "github.com" || lowerHost === "gitlab.com")
+                  ) {
                     setHost("dev.azure.com");
                   }
                 }}
                 variant="form"
                 choices={[
                   { value: "github", name: "GitHub" },
+                  { value: "gitlab", name: "GitLab" },
                   { value: "azure_devops", name: "Azure DevOps" },
                 ]}
               />
@@ -1158,7 +1219,13 @@ export function LinkRepositoryModal({
               </label>
               <Input
                 aria-label="Repository host"
-                placeholder={provider === "github" ? "github.com" : "dev.azure.com"}
+                placeholder={
+                  provider === "github"
+                    ? "github.com"
+                    : provider === "gitlab"
+                      ? "gitlab.com"
+                      : "dev.azure.com"
+                }
                 value={host}
                 onChange={(e) => setHost(e.target.value)}
                 className="h-8 text-xs font-mono"
@@ -1173,11 +1240,19 @@ export function LinkRepositoryModal({
             </label>
             <Input
               aria-label="Repository path"
-              placeholder={provider === "github" ? "owner/repo" : "org/project/repo"}
+              placeholder={
+                provider === "github"
+                  ? "owner/repo"
+                  : provider === "gitlab"
+                    ? "group/subgroup/repo"
+                    : "org/project/repo"
+              }
               value={repoPath}
               onChange={(e) => {
                 setRepoPath(e.target.value);
-                if (provider === "github") setIssueScope(e.target.value);
+                if (provider === "github" || provider === "gitlab") {
+                  setIssueScope(e.target.value);
+                }
               }}
               className="h-8 text-xs font-mono"
               required
@@ -1191,7 +1266,13 @@ export function LinkRepositoryModal({
               </label>
               <Input
                 aria-label="Issue scope"
-                placeholder={provider === "github" ? "owner/repo" : "org/project"}
+                placeholder={
+                  provider === "github"
+                    ? "owner/repo"
+                    : provider === "gitlab"
+                      ? "group/subgroup/repo"
+                      : "org/project"
+                }
                 value={issueScope}
                 onChange={(e) => setIssueScope(e.target.value)}
                 className="h-8 text-xs font-mono"

@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import type { PullRequestSummary } from "../../types";
+import * as api from "../../api";
 import {
+  CreatePullRequestModal,
   classifyPrTriage,
   comparePrSummaries,
   formatForkBranchLabel,
@@ -9,6 +12,20 @@ import {
   matchesPrQueue,
   needsMyAction,
 } from "./prUi";
+
+vi.mock("../../api", async () => {
+  const actual = await vi.importActual<typeof import("../../api")>("../../api");
+  return {
+    ...actual,
+    getProjectGitBranches: vi.fn().mockResolvedValue({
+      currentBranch: "feat/gitlab",
+      defaultBranch: "main",
+      branches: ["feat/gitlab", "main"],
+    }),
+    generatePrDraft: vi.fn(),
+    createPullRequest: vi.fn(),
+  };
+});
 
 function makePr(overrides: Partial<PullRequestSummary> = {}): PullRequestSummary {
   return {
@@ -192,5 +209,45 @@ describe("prUi triage, blockers, queues, and sorting", () => {
       mergeStateStatus: "dirty",
     });
     expect(getPrBlockers(adoConflicts).map((b) => b.label)).toContain("Conflicts");
+  });
+
+  it("generates PR title and description in CreatePullRequestModal with one click", async () => {
+    vi.mocked(api.generatePrDraft).mockResolvedValue({
+      title: "feat(gitlab): add GitLab MR and Issues support",
+      body: "## Summary\n- Add GitLab provider\n\n## Testing\n- Added mock API tests",
+      agentId: "agent-1",
+    });
+
+    render(
+      <CreatePullRequestModal
+        projects={[{ id: "proj-1", name: "Helix", defaultBranch: "main" }]}
+        initialProjectId="proj-1"
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />,
+    );
+
+    const genBtn = await screen.findByRole("button", {
+      name: /Generate PR Title & Description/i,
+    });
+    await waitFor(() => expect(genBtn).not.toBeDisabled());
+
+    fireEvent.click(genBtn);
+
+    await waitFor(() => {
+      expect(api.generatePrDraft).toHaveBeenCalledWith({
+        projectId: "proj-1",
+        headBranch: "feat/gitlab",
+        baseBranch: "main",
+      });
+    });
+
+    expect(
+      (screen.getByPlaceholderText("Concise summary of your changes") as HTMLInputElement).value,
+    ).toBe("feat(gitlab): add GitLab MR and Issues support");
+    expect(
+      (screen.getByPlaceholderText(/What changed, why, and how to test/i) as HTMLTextAreaElement)
+        .value,
+    ).toContain("## Summary");
   });
 });

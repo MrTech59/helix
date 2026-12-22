@@ -310,6 +310,7 @@ import {
   commitSessionChanges,
   connectAcpSession,
   createMessage,
+  generateCommitMessage,
   createSessionWorktree,
   createTeamPreset,
   deleteTeamPreset,
@@ -9410,6 +9411,14 @@ export default function SessionView({
                   focusedPath={focusedDiffPath}
                   focusRequestId={focusedDiffRequestId}
                   onCommit={(msg) => commitSessionChanges(session.id, msg)}
+                  onGenerateCommitMessage={async () => {
+                    const res = await generateCommitMessage({
+                      sessionId: session.id,
+                      projectId: session.project_id,
+                      changes: reviewChanges,
+                    });
+                    return res.message;
+                  }}
                   onCreatePr={
                     session.project_id
                       ? async () => {

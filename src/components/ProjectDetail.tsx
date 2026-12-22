@@ -1250,20 +1250,33 @@ export default function ProjectDetail({
                     value={scProvider}
                     onChange={(next) => {
                       setScProvider(next);
-                      if (next === "github" && scHost === "dev.azure.com") setScHost("github.com");
-                      if (next === "azure_devops" && scHost === "github.com")
+                      if (next === "github" && (scHost === "dev.azure.com" || scHost === "gitlab.com")) {
+                        setScHost("github.com");
+                      }
+                      if (next === "gitlab" && (scHost === "github.com" || scHost === "dev.azure.com")) {
+                        setScHost("gitlab.com");
+                      }
+                      if (next === "azure_devops" && (scHost === "github.com" || scHost === "gitlab.com")) {
                         setScHost("dev.azure.com");
+                      }
                     }}
                     variant="form"
                     triggerClassName="h-8 text-xs"
                     choices={[
                       { value: "github", name: "GitHub" },
+                      { value: "gitlab", name: "GitLab" },
                       { value: "azure_devops", name: "Azure DevOps" },
                     ]}
                   />
                   <Input
                     aria-label="Source control host"
-                    placeholder={scProvider === "github" ? "github.com" : "dev.azure.com"}
+                    placeholder={
+                      scProvider === "github"
+                        ? "github.com"
+                        : scProvider === "gitlab"
+                          ? "gitlab.com"
+                          : "dev.azure.com"
+                    }
                     value={scHost}
                     onChange={(e) => setScHost(e.target.value)}
                     className="h-8 text-xs font-mono"
@@ -1271,12 +1284,18 @@ export default function ProjectDetail({
                   <Input
                     aria-label="Repository path"
                     placeholder={
-                      scProvider === "github" ? "owner/repo" : "org/project/repo"
+                      scProvider === "github"
+                        ? "owner/repo"
+                        : scProvider === "gitlab"
+                          ? "group/subgroup/repo"
+                          : "org/project/repo"
                     }
                     value={scRepoPath}
                     onChange={(e) => {
                       setScRepoPath(e.target.value);
-                      if (scProvider === "github") setScIssueScope(e.target.value);
+                      if (scProvider === "github" || scProvider === "gitlab") {
+                        setScIssueScope(e.target.value);
+                      }
                     }}
                     className="h-8 text-xs font-mono"
                   />

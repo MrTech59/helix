@@ -52,6 +52,7 @@ const VALID_STATES: ReadonlySet<PrFilterStateValue> = new Set([
 const VALID_PROVIDERS: ReadonlySet<PrFilterProviderValue> = new Set([
   "all",
   "github",
+  "gitlab",
   "azure_devops",
 ]);
 
@@ -282,6 +283,7 @@ const GROUP_LABELS: Record<PrFilterGroupMode, string> = {
 const PROVIDER_LABELS: Record<PrFilterProviderValue, string> = {
   all: "All providers",
   github: "GitHub",
+  gitlab: "GitLab",
   azure_devops: "Azure DevOps",
 };
 

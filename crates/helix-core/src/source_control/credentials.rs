@@ -150,7 +150,9 @@ impl CredentialResolver {
             )));
         }
         let scheme = match provider {
-            SourceControlProviderKind::Github => CredentialScheme::Bearer,
+            SourceControlProviderKind::Github | SourceControlProviderKind::Gitlab => {
+                CredentialScheme::Bearer
+            }
             SourceControlProviderKind::AzureDevops => CredentialScheme::BasicPat,
         };
         Ok(ResolvedCredential {
@@ -192,6 +194,29 @@ impl CredentialResolver {
                 }
                 None
             }
+            SourceControlProviderKind::Gitlab => {
+                let allow_env = host == "gitlab.com"
+                    || host.ends_with(".gitlab.com")
+                    || std::env::var("GITLAB_HOST")
+                        .ok()
+                        .map(|h| normalize_host(&h) == host)
+                        .unwrap_or(true);
+                if allow_env {
+                    for var in ["GITLAB_TOKEN", "GL_TOKEN"] {
+                        if let Ok(val) = std::env::var(var) {
+                            let trimmed = val.trim();
+                            if !trimmed.is_empty() {
+                                return Some(ResolvedCredential {
+                                    token: Zeroizing::new(trimmed.to_string()),
+                                    scheme: CredentialScheme::Bearer,
+                                    source: "env",
+                                });
+                            }
+                        }
+                    }
+                }
+                None
+            }
             SourceControlProviderKind::AzureDevops => {
                 for var in ["AZURE_DEVOPS_EXT_PAT", "ADO_PAT"] {
                     if let Ok(val) = std::env::var(var) {
@@ -227,6 +252,7 @@ impl CredentialResolver {
 
         let cred = match provider {
             SourceControlProviderKind::Github => fetch_gh_cli_token(host).await?,
+            SourceControlProviderKind::Gitlab => fetch_glab_cli_token(host).await?,
             SourceControlProviderKind::AzureDevops => fetch_az_cli_token().await?,
         };
 
@@ -249,6 +275,10 @@ fn env_hint(provider: SourceControlProviderKind, host: &str) -> String {
     match provider {
         SourceControlProviderKind::Github => format!(
             "No GitHub token in environment for '{}'. Set GH_TOKEN / GITHUB_TOKEN or configure a PAT in Settings → Source Control.",
+            host
+        ),
+        SourceControlProviderKind::Gitlab => format!(
+            "No GitLab token in environment for '{}'. Set GITLAB_TOKEN / GL_TOKEN or configure a PAT in Settings → Source Control.",
             host
         ),
         SourceControlProviderKind::AzureDevops => format!(
@@ -309,6 +339,45 @@ async fn fetch_gh_cli_token(host: &str) -> Result<ResolvedCredential, SourceCont
         token: Zeroizing::new(token),
         scheme: CredentialScheme::Bearer,
         source: "gh_cli",
+    })
+}
+
+async fn fetch_glab_cli_token(host: &str) -> Result<ResolvedCredential, SourceControlError> {
+    let mut cmd = build_cli_command("glab");
+    cmd.args(["config", "get", "token", "--host", host]);
+    let output = tokio::time::timeout(Duration::from_secs(15), cmd.output())
+        .await
+        .map_err(|_| {
+            SourceControlError::network(format!(
+                "Timed out running `glab config get token --host {}`.",
+                host
+            ))
+        })?
+        .map_err(|_| {
+            SourceControlError::missing_credential(format!(
+                "No GitLab credential for '{}'. Configure a PAT in Settings → Source Control, set GITLAB_TOKEN, or install `glab` and run `glab auth login`.",
+                host
+            ))
+        })?;
+
+    if !output.status.success() {
+        return Err(SourceControlError::unauthenticated(format!(
+            "GitLab CLI is not authenticated for '{}'. Run `glab auth login --hostname {}` or configure a PAT in Settings → Source Control.",
+            host, host
+        )));
+    }
+
+    let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if token.is_empty() || token == "null" {
+        return Err(SourceControlError::unauthenticated(format!(
+            "`glab config get token` returned an empty token for '{}'.",
+            host
+        )));
+    }
+    Ok(ResolvedCredential {
+        token: Zeroizing::new(token),
+        scheme: CredentialScheme::Bearer,
+        source: "glab_cli",
     })
 }
 

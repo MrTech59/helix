@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Clock,
   Columns2,
+  Download,
   FoldVertical,
   FolderInput,
   FolderOpen,
@@ -153,6 +154,7 @@ interface ProjectSidebarProps {
   isPullRequestsActive?: boolean;
   pullRequestBadgeCount?: number;
   onOpenSettings?: () => void;
+  onOpenImportSessions?: () => void;
   activeBackendLabel: string;
   darkMode: boolean;
   onToggleDarkMode: () => void;
@@ -195,6 +197,7 @@ export default function ProjectSidebar({
   isPullRequestsActive = false,
   pullRequestBadgeCount = 0,
   onOpenSettings,
+  onOpenImportSessions,
   activeBackendLabel,
   darkMode,
   onToggleDarkMode,
@@ -2210,6 +2213,18 @@ export default function ProjectSidebar({
               </div>
             )}
           </div>
+          {onOpenImportSessions && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-9 w-9 md:h-7 md:w-7 shrink-0 text-muted-foreground hover:text-foreground"
+              aria-label="Import Sessions"
+              title="Import Sessions (Claude Code / Codex / Gemini CLI)"
+              onClick={onOpenImportSessions}
+            >
+              <Download className="h-4 w-4" />
+            </Button>
+          )}
           {onOpenSettings && (
             <Button
               variant="ghost"

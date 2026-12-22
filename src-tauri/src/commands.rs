@@ -1239,6 +1239,60 @@ pub async fn generate_custom_theme(
 }
 
 #[tauri::command]
+pub async fn discover_external_sessions(
+    source: Option<String>,
+    project_filter: Option<String>,
+    search: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<helix_core::history_import::DiscoveredExternalSession>, String> {
+    service::discover_external_sessions(source, project_filter, search, limit)
+}
+
+#[tauri::command]
+pub async fn preview_external_session(
+    source: String,
+    source_path: String,
+) -> Result<helix_core::history_import::ExternalSessionPreview, String> {
+    service::preview_external_session(source, source_path)
+}
+
+#[tauri::command]
+pub async fn import_external_sessions(
+    db: State<'_, Db>,
+    items: Vec<helix_core::history_import::ImportExternalSessionItem>,
+    project_id: Option<String>,
+    agent_connection_id: Option<String>,
+    match_project_by_path: Option<bool>,
+) -> Result<helix_core::history_import::ImportExternalSessionsResult, String> {
+    service::import_external_sessions(
+        &db,
+        items,
+        project_id,
+        agent_connection_id,
+        match_project_by_path,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn generate_commit_message(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    input: helix_core::git_ai::GenerateCommitMessageInput,
+) -> Result<helix_core::git_ai::GeneratedCommitMessage, String> {
+    service::generate_commit_message(&db, &acp_manager.secret_store, input).await
+}
+
+#[tauri::command]
+pub async fn generate_pr_draft(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    input: helix_core::git_ai::GeneratePrDraftInput,
+) -> Result<helix_core::git_ai::GeneratedPrDraft, String> {
+    service::generate_pr_draft(&db, &acp_manager.secret_store, input).await
+}
+
+#[tauri::command]
 pub async fn respond_app_control(
     acp: State<'_, Arc<AcpSessionManager>>,
     request_id: String,

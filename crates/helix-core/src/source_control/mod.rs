@@ -1,6 +1,7 @@
 pub mod azure_devops;
 pub mod credentials;
 pub mod github;
+pub mod gitlab;
 pub mod mcp;
 pub mod remote;
 
@@ -19,6 +20,7 @@ use crate::service::FileChangeEntry;
 use self::azure_devops::AzureDevOpsClient;
 use self::credentials::{CredentialResolver, ResolvedCredential};
 use self::github::GitHubClient;
+use self::gitlab::GitLabClient;
 use self::remote::{
     detect_repository_from_dir, normalize_host, parse_azure_issue_scope, parse_azure_repo_path,
 };
@@ -27,6 +29,7 @@ use self::remote::{
 #[serde(rename_all = "snake_case")]
 pub enum SourceControlProviderKind {
     Github,
+    Gitlab,
     AzureDevops,
 }
 
@@ -34,6 +37,7 @@ impl SourceControlProviderKind {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Github => "github",
+            Self::Gitlab => "gitlab",
             Self::AzureDevops => "azure_devops",
         }
     }
@@ -41,6 +45,7 @@ impl SourceControlProviderKind {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Github => "GitHub",
+            Self::Gitlab => "GitLab",
             Self::AzureDevops => "Azure DevOps",
         }
     }
@@ -48,6 +53,7 @@ impl SourceControlProviderKind {
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "github" | "gh" => Ok(Self::Github),
+            "gitlab" | "gl" => Ok(Self::Gitlab),
             "azure_devops" | "azure-devops" | "ado" | "azure" => Ok(Self::AzureDevops),
             other => Err(format!("Unsupported source control provider '{}'", other)),
         }
@@ -759,6 +765,7 @@ pub trait IssueTracker: Send + Sync {
 pub struct SourceControlManager {
     pub credentials: CredentialResolver,
     pub github: GitHubClient,
+    pub gitlab: GitLabClient,
     pub azure_devops: AzureDevOpsClient,
 }
 
@@ -772,6 +779,7 @@ impl Default for SourceControlManager {
         Self {
             credentials: CredentialResolver::default(),
             github: GitHubClient::new(http.clone(), None),
+            gitlab: GitLabClient::new(http.clone(), None),
             azure_devops: AzureDevOpsClient::new(http, None),
         }
     }
@@ -803,6 +811,26 @@ impl SourceControlManager {
                             account: Some(login.clone()),
                             source: Some(cred.source.to_string()),
                             detail: format!("Authenticated as {} via {}.", login, cred.source),
+                        },
+                        Err(err) => AuthProbeResult {
+                            ok: false,
+                            provider,
+                            host: normalized_host,
+                            account: None,
+                            source: Some(cred.source.to_string()),
+                            detail: err.message,
+                        },
+                    }
+                }
+                SourceControlProviderKind::Gitlab => {
+                    match self.gitlab.probe_viewer(&normalized_host, &cred).await {
+                        Ok(username) => AuthProbeResult {
+                            ok: true,
+                            provider,
+                            host: normalized_host,
+                            account: Some(username.clone()),
+                            source: Some(cred.source.to_string()),
+                            detail: format!("Authenticated as {} via {}.", username, cred.source),
                         },
                         Err(err) => AuthProbeResult {
                             ok: false,
@@ -898,7 +926,7 @@ impl SourceControlManager {
 
         let detected = detect_repository_from_dir(&project.working_dir, None).ok_or_else(|| {
             SourceControlError::invalid_config(
-                "Could not detect a GitHub or Azure DevOps git remote in this project's working directory. Configure one manually in Project Config.",
+                "Could not detect a GitHub, GitLab, or Azure DevOps git remote in this project's working directory. Configure one manually in Project Config.",
             )
         })?;
 
@@ -940,6 +968,9 @@ impl SourceControlManager {
         let mut page = match provider {
             SourceControlProviderKind::Github => {
                 self.github.list_pull_requests(&target, &cred, filter).await?
+            }
+            SourceControlProviderKind::Gitlab => {
+                self.gitlab.list_pull_requests(&target, &cred, filter).await?
             }
             SourceControlProviderKind::AzureDevops => {
                 self.azure_devops
@@ -1104,6 +1135,9 @@ impl SourceControlManager {
                                 SourceControlProviderKind::Github => {
                                     self.github.list_pull_requests(&target, &cred, &pr_filter).await
                                 }
+                                SourceControlProviderKind::Gitlab => {
+                                    self.gitlab.list_pull_requests(&target, &cred, &pr_filter).await
+                                }
                                 SourceControlProviderKind::AzureDevops => {
                                     self.azure_devops
                                         .list_pull_requests(&target, &cred, &pr_filter)
@@ -1219,6 +1253,9 @@ impl SourceControlManager {
             SourceControlProviderKind::Github => {
                 self.github.get_pull_request(&target, &cred, number).await
             }
+            SourceControlProviderKind::Gitlab => {
+                self.gitlab.get_pull_request(&target, &cred, number).await
+            }
             SourceControlProviderKind::AzureDevops => {
                 self.azure_devops
                     .get_pull_request(&target, &cred, number)
@@ -1248,6 +1285,11 @@ impl SourceControlManager {
         match provider {
             SourceControlProviderKind::Github => {
                 self.github
+                    .get_pull_request_diff(&target, &cred, number)
+                    .await
+            }
+            SourceControlProviderKind::Gitlab => {
+                self.gitlab
                     .get_pull_request_diff(&target, &cred, number)
                     .await
             }
@@ -1281,6 +1323,9 @@ impl SourceControlManager {
             SourceControlProviderKind::Github => {
                 self.github.create_pull_request(&target, &cred, input).await
             }
+            SourceControlProviderKind::Gitlab => {
+                self.gitlab.create_pull_request(&target, &cred, input).await
+            }
             SourceControlProviderKind::AzureDevops => {
                 self.azure_devops
                     .create_pull_request(&target, &cred, input)
@@ -1312,6 +1357,11 @@ impl SourceControlManager {
         match provider {
             SourceControlProviderKind::Github => {
                 self.github
+                    .comment_on_pull_request(&target, &cred, number, body, thread_id)
+                    .await
+            }
+            SourceControlProviderKind::Gitlab => {
+                self.gitlab
                     .comment_on_pull_request(&target, &cred, number, body, thread_id)
                     .await
             }
@@ -1349,6 +1399,11 @@ impl SourceControlManager {
                     .submit_review(&target, &cred, number, verdict, body)
                     .await
             }
+            SourceControlProviderKind::Gitlab => {
+                self.gitlab
+                    .submit_review(&target, &cred, number, verdict, body)
+                    .await
+            }
             SourceControlProviderKind::AzureDevops => {
                 self.azure_devops
                     .submit_review(&target, &cred, number, verdict, body)
@@ -1380,6 +1435,11 @@ impl SourceControlManager {
         match provider {
             SourceControlProviderKind::Github => {
                 self.github
+                    .merge_pull_request(&target, &cred, number, method, commit_title)
+                    .await
+            }
+            SourceControlProviderKind::Gitlab => {
+                self.gitlab
                     .merge_pull_request(&target, &cred, number, method, commit_title)
                     .await
             }
@@ -1416,6 +1476,11 @@ impl SourceControlManager {
                     .update_pull_request_state(&target, &cred, number, state)
                     .await
             }
+            SourceControlProviderKind::Gitlab => {
+                self.gitlab
+                    .update_pull_request_state(&target, &cred, number, state)
+                    .await
+            }
             SourceControlProviderKind::AzureDevops => {
                 self.azure_devops
                     .update_pull_request_state(&target, &cred, number, state)
@@ -1446,6 +1511,11 @@ impl SourceControlManager {
         match provider {
             SourceControlProviderKind::Github => {
                 self.github
+                    .set_pull_request_draft(&target, &cred, number, is_draft)
+                    .await
+            }
+            SourceControlProviderKind::Gitlab => {
+                self.gitlab
                     .set_pull_request_draft(&target, &cred, number, is_draft)
                     .await
             }
@@ -1483,6 +1553,11 @@ impl SourceControlManager {
                     .resolve_pull_request_thread(&target, &cred, number, thread_id, resolved)
                     .await
             }
+            SourceControlProviderKind::Gitlab => {
+                self.gitlab
+                    .resolve_pull_request_thread(&target, &cred, number, thread_id, resolved)
+                    .await
+            }
             SourceControlProviderKind::AzureDevops => {
                 self.azure_devops
                     .resolve_pull_request_thread(&target, &cred, number, thread_id, resolved)
@@ -1513,6 +1588,9 @@ impl SourceControlManager {
             SourceControlProviderKind::Github => {
                 self.github.list_issues(&scope, &cred, filter).await
             }
+            SourceControlProviderKind::Gitlab => {
+                self.gitlab.list_issues(&scope, &cred, filter).await
+            }
             SourceControlProviderKind::AzureDevops => {
                 self.azure_devops.list_issues(&scope, &cred, filter).await
             }
@@ -1539,6 +1617,7 @@ impl SourceControlManager {
         };
         match provider {
             SourceControlProviderKind::Github => self.github.get_issue(&scope, &cred, key).await,
+            SourceControlProviderKind::Gitlab => self.gitlab.get_issue(&scope, &cred, key).await,
             SourceControlProviderKind::AzureDevops => {
                 self.azure_devops.get_issue(&scope, &cred, key).await
             }
@@ -1566,6 +1645,9 @@ impl SourceControlManager {
         match provider {
             SourceControlProviderKind::Github => {
                 self.github.create_issue(&scope, &cred, input).await
+            }
+            SourceControlProviderKind::Gitlab => {
+                self.gitlab.create_issue(&scope, &cred, input).await
             }
             SourceControlProviderKind::AzureDevops => {
                 self.azure_devops.create_issue(&scope, &cred, input).await
@@ -1595,6 +1677,9 @@ impl SourceControlManager {
         match provider {
             SourceControlProviderKind::Github => {
                 self.github.comment_on_issue(&scope, &cred, key, body).await
+            }
+            SourceControlProviderKind::Gitlab => {
+                self.gitlab.comment_on_issue(&scope, &cred, key, body).await
             }
             SourceControlProviderKind::AzureDevops => {
                 self.azure_devops
@@ -1626,6 +1711,11 @@ impl SourceControlManager {
         match provider {
             SourceControlProviderKind::Github => {
                 self.github
+                    .update_issue_state(&scope, &cred, key, state)
+                    .await
+            }
+            SourceControlProviderKind::Gitlab => {
+                self.gitlab
                     .update_issue_state(&scope, &cred, key, state)
                     .await
             }

@@ -31,6 +31,14 @@ pub fn is_github_hostname(host: &str) -> bool {
     h == "github.com" || h.ends_with(".ghe.com")
 }
 
+pub fn is_gitlab_hostname(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    let host_only = h.split(':').next().unwrap_or(&h);
+    host_only == "gitlab.com"
+        || host_only.ends_with(".gitlab.com")
+        || host_only.starts_with("gitlab.")
+}
+
 /// Parsed Azure DevOps repository coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AzureRepoCoords {
@@ -188,6 +196,29 @@ pub fn parse_github_repo_path(repo_path: &str) -> Option<(String, String)> {
     Some((owner, repo))
 }
 
+/// Parse a GitLab `group/project` or nested `group/subgroup/project` path.
+pub fn parse_gitlab_repo_path(repo_path: &str) -> Option<String> {
+    let mut parts: Vec<String> = repo_path
+        .trim()
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    if let Some(last) = parts.last_mut() {
+        if let Some(stripped) = last.strip_suffix(".git") {
+            *last = stripped.to_string();
+        }
+    }
+    if parts.iter().any(|p| p.is_empty()) {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
 /// Parse a git remote URL (HTTPS, SSH `git@host:path`, or `ssh://...`) into a `DetectedRepository`.
 /// Supports GitHub (`github.com`, `*.ghe.com`, or custom GHE hosts when `hint_provider` is `Some(Github)`),
 /// and Azure DevOps (`dev.azure.com`, `ssh.dev.azure.com`, `*.visualstudio.com`, `vs-ssh.visualstudio.com`,
@@ -254,6 +285,20 @@ pub fn parse_remote_url(
                     default_branch: None,
                 });
             }
+        }
+    }
+
+    // 4. GitLab (gitlab.com, *.gitlab.com, gitlab.*, or hinted self-hosted GitLab host)
+    if is_gitlab_hostname(&host) || hint_provider == Some(SourceControlProviderKind::Gitlab) {
+        if let Some(repo_path) = parse_gitlab_repo_path(path) {
+            return Some(DetectedRepository {
+                provider: SourceControlProviderKind::Gitlab,
+                host,
+                repo_path: repo_path.clone(),
+                issue_scope: repo_path,
+                remote_url: trimmed.to_string(),
+                default_branch: None,
+            });
         }
     }
 
@@ -381,7 +426,7 @@ fn git_cmd(working_dir: &str) -> Command {
 }
 
 /// Inspect `working_dir` for a git remote (`origin`, falling back to the first remote) and
-/// detect its GitHub / Azure DevOps repository coordinates and default branch.
+/// detect its GitHub / GitLab / Azure DevOps repository coordinates and default branch.
 pub fn detect_repository_from_dir(
     working_dir: &str,
     hint_provider: Option<SourceControlProviderKind>,
@@ -389,6 +434,28 @@ pub fn detect_repository_from_dir(
     let remote_url = read_git_remote_url(working_dir, "origin")
         .or_else(|| read_first_git_remote_url(working_dir))?;
     let mut detected = parse_remote_url(&remote_url, hint_provider)?;
+    detected.default_branch = read_default_branch(working_dir);
+    Some(detected)
+}
+
+/// Inspect `working_dir` for a git remote and also match custom configured hostnames
+/// (such as self-hosted GitLab or GitHub Enterprise hosts) when standard hostname detection does not match.
+pub fn detect_repository_from_dir_with_hosts(
+    working_dir: &str,
+    configured_hosts: &[(String, SourceControlProviderKind)],
+) -> Option<DetectedRepository> {
+    if let Some(detected) = detect_repository_from_dir(working_dir, None) {
+        return Some(detected);
+    }
+    let remote_url = read_git_remote_url(working_dir, "origin")
+        .or_else(|| read_first_git_remote_url(working_dir))?;
+    let (raw_host, _) = extract_host_and_path(&remote_url)?;
+    let norm_host = normalize_host(&raw_host);
+    let hint = configured_hosts
+        .iter()
+        .find(|(h, _)| normalize_host(h) == norm_host)
+        .map(|(_, p)| *p)?;
+    let mut detected = parse_remote_url(&remote_url, Some(hint))?;
     detected.default_branch = read_default_branch(working_dir);
     Some(detected)
 }
@@ -544,12 +611,19 @@ pub fn checkout_branch_worktree(
                 .output()
                 .map_err(|e| format!("Failed to run git fetch: {}", e))?;
             if !ado_fetch.status.success() {
-                let stderr = String::from_utf8_lossy(&fetch_out.stderr).trim().to_string();
-                let pr_stderr = String::from_utf8_lossy(&gh_fetch.stderr).trim().to_string();
-                return Err(format!(
-                    "Failed to fetch branch '{}' or PR #{} ref from origin: {} ({})",
-                    head_branch, pr_number, stderr, pr_stderr
-                ));
+                let gl_mr_ref = format!("refs/merge-requests/{}/head", pr_number);
+                let gl_fetch = git_cmd(repo_dir)
+                    .args(["fetch", "origin", &gl_mr_ref])
+                    .output()
+                    .map_err(|e| format!("Failed to run git fetch: {}", e))?;
+                if !gl_fetch.status.success() {
+                    let stderr = String::from_utf8_lossy(&fetch_out.stderr).trim().to_string();
+                    let pr_stderr = String::from_utf8_lossy(&gh_fetch.stderr).trim().to_string();
+                    return Err(format!(
+                        "Failed to fetch branch '{}' or PR/MR #{} ref from origin: {} ({})",
+                        head_branch, pr_number, stderr, pr_stderr
+                    ));
+                }
             }
         }
     }

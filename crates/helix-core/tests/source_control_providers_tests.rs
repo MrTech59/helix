@@ -887,6 +887,7 @@ async fn list_all_pull_requests_combines_github_and_ado_with_partial_errors() {
     let mgr = SourceControlManager {
         credentials: CredentialResolver::default(),
         github: GitHubClient::new(reqwest::Client::new(), Some(gh_base)),
+        gitlab: helix_core::source_control::gitlab::GitLabClient::new(reqwest::Client::new(), None),
         azure_devops: AzureDevOpsClient::new(reqwest::Client::new(), Some(ado_base)),
     };
 
@@ -1865,6 +1866,7 @@ async fn manager_attaches_linked_sessions_and_unlinked_projects_across_single_an
     let mgr = SourceControlManager {
         credentials: CredentialResolver::default(),
         github: GitHubClient::new(reqwest::Client::new(), Some(gh_base)),
+        gitlab: helix_core::source_control::gitlab::GitLabClient::new(reqwest::Client::new(), None),
         azure_devops: AzureDevOpsClient::new(reqwest::Client::new(), None),
     };
 

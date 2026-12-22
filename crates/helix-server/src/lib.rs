@@ -2387,6 +2387,59 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "discover_external_sessions" => {
+            let res = service::discover_external_sessions(
+                opt_str_arg(args, "source"),
+                opt_str_arg(args, "projectFilter"),
+                opt_str_arg(args, "search"),
+                args.get("limit").and_then(Value::as_u64).map(|n| n as usize),
+            )?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "preview_external_session" => {
+            let res = service::preview_external_session(
+                str_arg(args, "source")?,
+                str_arg(args, "sourcePath")?,
+            )?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "import_external_sessions" => {
+            let items: Vec<helix_core::history_import::ImportExternalSessionItem> =
+                json_arg(args, "items")?;
+            let res = service::import_external_sessions(
+                db,
+                items,
+                opt_str_arg(args, "projectId"),
+                opt_str_arg(args, "agentConnectionId"),
+                args.get("matchProjectByPath").and_then(Value::as_bool),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "generate_commit_message" => {
+            let input: helix_core::git_ai::GenerateCommitMessageInput =
+                serde_json::from_value(args.get("input").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            let res = service::generate_commit_message(
+                db,
+                &state.acp_manager.secret_store,
+                input,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "generate_pr_draft" => {
+            let input: helix_core::git_ai::GeneratePrDraftInput =
+                serde_json::from_value(args.get("input").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            let res = service::generate_pr_draft(
+                db,
+                &state.acp_manager.secret_store,
+                input,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "respond_app_control" => {
             let result = args
                 .get("result")

@@ -12,10 +12,12 @@ import {
   GitCommitHorizontal,
   GitPullRequest,
   ListTree,
+  Loader2,
   Lock,
   MessageSquare,
   Scissors,
   Search,
+  Sparkles,
   UnfoldVertical,
   X,
 } from "lucide-react";
@@ -276,6 +278,7 @@ interface DiffReviewPanelProps {
   focusedPath?: string | null;
   focusRequestId?: number;
   onCommit?: (message: string) => Promise<string>;
+  onGenerateCommitMessage?: () => Promise<string>;
   onCreatePr?: () => Promise<string | void>;
   emptyMessage?: string;
   reviewScopeKey?: string;
@@ -312,6 +315,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   focusedPath,
   focusRequestId,
   onCommit,
+  onGenerateCommitMessage,
   onCreatePr,
   emptyMessage = "No file changes captured yet. Click Review on a Files Changed card in chat.",
   reviewScopeKey,
@@ -325,6 +329,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   const [fileQuery, setFileQuery] = useState("");
   const [commitMessage, setCommitMessage] = useState("");
   const [isCommitting, setIsCommitting] = useState(false);
+  const [isGeneratingCommit, setIsGeneratingCommit] = useState(false);
   const [isCreatingPr, setIsCreatingPr] = useState(false);
   const [commitStatus, setCommitStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const fileRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -629,13 +634,47 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
               placeholder="Commit message..."
               value={commitMessage}
               onChange={(e) => setCommitMessage(e.target.value)}
-              disabled={isCommitting}
+              disabled={isCommitting || isGeneratingCommit}
               className="h-9 md:h-7 text-base md:text-xs flex-1 min-w-0"
             />
+            {onGenerateCommitMessage && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={isGeneratingCommit || isCommitting}
+                aria-label="Generate Commit Message"
+                title="Generate commit message from current diff with AI"
+                onClick={async () => {
+                  setIsGeneratingCommit(true);
+                  setCommitStatus(null);
+                  try {
+                    const generated = await onGenerateCommitMessage();
+                    if (generated.trim()) {
+                      setCommitMessage(generated.trim());
+                    }
+                  } catch (err) {
+                    setCommitStatus({ ok: false, text: String(err) });
+                  } finally {
+                    setIsGeneratingCommit(false);
+                  }
+                }}
+                className="h-9 md:h-7 px-2 shrink-0"
+              >
+                {isGeneratingCommit ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5 text-primary" />
+                )}
+                <span className="hidden sm:inline">
+                  {isGeneratingCommit ? "Generating…" : "Generate"}
+                </span>
+              </Button>
+            )}
             <Button
               type="submit"
               size="xs"
-              disabled={!commitMessage.trim() || isCommitting}
+              disabled={!commitMessage.trim() || isCommitting || isGeneratingCommit}
               className="h-9 md:h-7 px-3 md:px-2 shrink-0"
             >
               <GitCommitHorizontal className="h-3.5 w-3.5" />

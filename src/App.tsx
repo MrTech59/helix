@@ -112,6 +112,7 @@ import AppContextMenu from "./components/AppContextMenu";
 import FileDownloadsTray from "./components/FileDownloadsTray";
 import McpServerPanel from "./components/McpServerPanel";
 import MemoryModal from "./components/MemoryModal";
+import ImportSessionsModal from "./components/ImportSessionsModal";
 import ProjectCreateModal, {
   type ProjectCreatePayload,
 } from "./components/ProjectCreateModal";
@@ -288,6 +289,7 @@ function App() {
   const [showBackends, setShowBackends] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
   const [showCreateProject, setShowCreateProject] = useState(false);
+  const [showImportSessions, setShowImportSessions] = useState(false);
   const [pendingNewProjectForSessionId, setPendingNewProjectForSessionId] =
     useState<string | null>(null);
   const [showMcpServers, setShowMcpServers] = useState(false);
@@ -3034,6 +3036,10 @@ function App() {
         closeSidebarOnMobile();
         openSettings("chat");
       }}
+      onOpenImportSessions={() => {
+        closeSidebarOnMobile();
+        setShowImportSessions(true);
+      }}
       activeBackendLabel={activeBackendLabel}
       darkMode={darkMode}
       onToggleDarkMode={() => setDarkMode(!darkMode)}
@@ -3956,6 +3962,45 @@ function App() {
           onClose={() => {
             setPendingNewProjectForSessionId(null);
             setShowCreateProject(false);
+          }}
+        />
+      )}
+
+      {showImportSessions && (
+        <ImportSessionsModal
+          projects={projects}
+          onClose={() => setShowImportSessions(false)}
+          onImported={async (result) => {
+            const touchedProjects = new Set<string>();
+            let touchedStandalone = false;
+            for (const item of result.imported) {
+              if (item.projectId) {
+                touchedProjects.add(item.projectId);
+              } else {
+                touchedStandalone = true;
+              }
+            }
+            for (const pid of touchedProjects) {
+              await refreshProjectSessions(pid).catch(() => {});
+            }
+            let latestStandalone: Session[] = [];
+            if (touchedStandalone) {
+              latestStandalone = await listStandaloneSessions().catch(() => []);
+              setStandaloneSessions(latestStandalone);
+            }
+            const first = result.imported[0];
+            if (first) {
+              let match: Session | undefined;
+              if (first.projectId) {
+                const list = await listSessionsForProject(first.projectId).catch(() => []);
+                match = list.find((s) => s.id === first.sessionId);
+              } else {
+                match = latestStandalone.find((s) => s.id === first.sessionId);
+              }
+              if (match) {
+                openSession(match, "focus");
+              }
+            }
           }}
         />
       )}

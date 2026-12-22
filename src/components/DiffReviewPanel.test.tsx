@@ -418,4 +418,37 @@ describe("DiffReviewPanel", () => {
       screen.queryByText(/Raw diff text for this snapshot was pruned/i),
     ).not.toBeInTheDocument();
   });
+
+  it("generates a commit message via AI when clicking Generate Commit Message", async () => {
+    const user = userEvent.setup();
+    const onCommit = vi.fn().mockResolvedValue("def5678");
+    const onGenerateCommitMessage = vi
+      .fn()
+      .mockResolvedValue("feat(diff): add AI commit message generator");
+
+    render(
+      <DiffReviewPanel
+        changes={[
+          {
+            path: "src/DiffReviewPanel.tsx",
+            status: "modified",
+            added: 10,
+            removed: 2,
+            diff: "@@ -1 +1 @@\n-old\n+new",
+          },
+        ]}
+        onCommit={onCommit}
+        onGenerateCommitMessage={onGenerateCommitMessage}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /Generate Commit Message/i }));
+    expect(onGenerateCommitMessage).toHaveBeenCalledTimes(1);
+
+    const input = screen.getByPlaceholderText("Commit message...") as HTMLInputElement;
+    expect(input.value).toBe("feat(diff): add AI commit message generator");
+
+    await user.click(screen.getByRole("button", { name: /^Commit$/i }));
+    expect(onCommit).toHaveBeenCalledWith("feat(diff): add AI commit message generator");
+  });
 });

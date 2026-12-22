@@ -37,13 +37,22 @@ import type {
   EmbeddedPairingCodeInfo,
   EmbeddedServerStatus,
   FileChangeEntry,
+  DiscoveredExternalSession,
+  ExternalSessionPreview,
   FilesystemEntry,
   FilesystemListResponse,
+  GenerateCommitMessageInput,
   GenerateCustomThemeInput,
+  GeneratedCommitMessage,
   GeneratedCustomTheme,
+  GeneratePrDraftInput,
+  GeneratedPrDraft,
   GenerateTeamPresetInput,
   GeneratedTeamPreset,
   HindsightBank,
+  ImportExternalSessionItem,
+  ImportExternalSessionsResult,
+  ImportSource,
   IssueComment,
   IssueDetail,
   IssueListFilter,
@@ -1859,6 +1868,48 @@ export const saveCustomThemes = (
 export const generateCustomTheme = (
   input: GenerateCustomThemeInput,
 ): Promise<GeneratedCustomTheme> => invoke("generate_custom_theme", { input });
+
+// On-Disk History Importers (Claude Code, Codex, Gemini CLI)
+export const discoverExternalSessions = (params?: {
+  source?: ImportSource | "all" | null;
+  projectFilter?: string | null;
+  search?: string | null;
+  limit?: number | null;
+}): Promise<DiscoveredExternalSession[]> =>
+  invoke("discover_external_sessions", {
+    source: params?.source ?? null,
+    projectFilter: params?.projectFilter ?? null,
+    search: params?.search ?? null,
+    limit: params?.limit ?? null,
+  });
+
+export const previewExternalSession = (
+  source: ImportSource,
+  sourcePath: string,
+): Promise<ExternalSessionPreview> =>
+  invoke("preview_external_session", { source, sourcePath });
+
+export const importExternalSessions = (params: {
+  items: ImportExternalSessionItem[];
+  projectId?: string | null;
+  agentConnectionId?: string | null;
+  matchProjectByPath?: boolean | null;
+}): Promise<ImportExternalSessionsResult> =>
+  invoke("import_external_sessions", {
+    items: params.items,
+    projectId: params.projectId ?? null,
+    agentConnectionId: params.agentConnectionId ?? null,
+    matchProjectByPath: params.matchProjectByPath ?? null,
+  });
+
+// AI Commit Message & PR Title/Description Generation
+export const generateCommitMessage = (
+  input: GenerateCommitMessageInput,
+): Promise<GeneratedCommitMessage> => invoke("generate_commit_message", { input });
+
+export const generatePrDraft = (
+  input: GeneratePrDraftInput,
+): Promise<GeneratedPrDraft> => invoke("generate_pr_draft", { input });
 
 // Worker Nodes (Distributed / Multi-OS / Container / SSH Workers)
 export type { SshWorkerConfig };

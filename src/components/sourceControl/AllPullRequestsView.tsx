@@ -1362,6 +1362,7 @@ export default function AllPullRequestsView({
                   choices={[
                     { value: "all", name: "All providers" },
                     { value: "github", name: "GitHub" },
+                    { value: "gitlab", name: "GitLab" },
                     { value: "azure_devops", name: "Azure DevOps" },
                   ]}
                 />

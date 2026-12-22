@@ -25,7 +25,7 @@ describe("prFilterPresets", () => {
       queue: "invalid_queue",
       stateFilter: "archived",
       projectFilter: "   ",
-      providerFilter: "gitlab",
+      providerFilter: "bitbucket",
       ciFilter: "broken",
       reviewFilter: "unknown",
       authorFilter: "",
@@ -37,6 +37,7 @@ describe("prFilterPresets", () => {
     });
 
     expect(sanitized).toEqual(DEFAULT_PR_FILTER_STATE);
+    expect(sanitizePrFilterState({ providerFilter: "gitlab" }).providerFilter).toBe("gitlab");
   });
 
   it("preserves valid values and falls back deleted projectFilter to 'all'", () => {

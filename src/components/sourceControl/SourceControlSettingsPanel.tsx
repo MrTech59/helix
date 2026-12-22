@@ -39,6 +39,7 @@ interface DraftHost {
 
 const DEFAULT_HOSTS: Array<{ provider: SourceControlProviderKind; host: string; label: string }> = [
   { provider: "github", host: "github.com", label: "GitHub (github.com)" },
+  { provider: "gitlab", host: "gitlab.com", label: "GitLab (gitlab.com)" },
   { provider: "azure_devops", host: "dev.azure.com", label: "Azure DevOps (dev.azure.com)" },
 ];
 
@@ -122,7 +123,11 @@ export default function SourceControlSettingsPanel() {
   }
   for (const c of configs) {
     const prov: SourceControlProviderKind =
-      c.provider === "azure_devops" ? "azure_devops" : "github";
+      c.provider === "azure_devops"
+        ? "azure_devops"
+        : c.provider === "gitlab"
+          ? "gitlab"
+          : "github";
     const key = `${prov}:${c.host.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -217,9 +222,9 @@ export default function SourceControlSettingsPanel() {
             Source Control &amp; Issues
           </h3>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Connect GitHub and Azure DevOps for Pull Requests, Issues / Work Items, and agent MCP tools.
+            Connect GitHub, GitLab, and Azure DevOps for Pull/Merge Requests, Issues / Work Items, and agent MCP tools.
             In Auto mode, Helix checks a saved PAT first, then environment variables, then{" "}
-            <code className="font-mono">gh</code> / <code className="font-mono">az</code> CLI auth.
+            <code className="font-mono">gh</code> / <code className="font-mono">glab</code> / <code className="font-mono">az</code> CLI auth.
           </p>
         </div>
         <Button
@@ -254,7 +259,9 @@ export default function SourceControlSettingsPanel() {
             const suggestedSecret =
               entry.provider === "github"
                 ? `github-pat-${entry.host.replace(/[^a-z0-9]/gi, "-")}`
-                : `ado-pat-${entry.host.replace(/[^a-z0-9]/gi, "-")}`;
+                : entry.provider === "gitlab"
+                  ? `gitlab-pat-${entry.host.replace(/[^a-z0-9]/gi, "-")}`
+                  : `ado-pat-${entry.host.replace(/[^a-z0-9]/gi, "-")}`;
 
             return (
               <div
@@ -264,7 +271,11 @@ export default function SourceControlSettingsPanel() {
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <Badge variant="outline" className="text-[10px] uppercase">
-                      {entry.provider === "github" ? "GitHub" : "Azure DevOps"}
+                      {entry.provider === "github"
+                        ? "GitHub"
+                        : entry.provider === "gitlab"
+                          ? "GitLab"
+                          : "Azure DevOps"}
                     </Badge>
                     <span className="text-sm font-medium text-foreground truncate">
                       {entry.host}
@@ -328,14 +339,18 @@ export default function SourceControlSettingsPanel() {
                           name:
                             entry.provider === "github"
                               ? "GitHub CLI (gh auth)"
-                              : "Azure CLI (az login)",
+                              : entry.provider === "gitlab"
+                                ? "GitLab CLI (glab auth)"
+                                : "Azure CLI (az login)",
                         },
                         {
                           value: "env",
                           name:
                             entry.provider === "github"
                               ? "Environment (GH_TOKEN)"
-                              : "Environment (AZURE_DEVOPS_EXT_PAT)",
+                              : entry.provider === "gitlab"
+                                ? "Environment (GITLAB_TOKEN)"
+                                : "Environment (AZURE_DEVOPS_EXT_PAT)",
                         },
                       ]}
                     />
@@ -353,7 +368,9 @@ export default function SourceControlSettingsPanel() {
                       placeholder={
                         entry.provider === "github"
                           ? "ghp_... or select secret"
-                          : "ADO PAT or select secret"
+                          : entry.provider === "gitlab"
+                            ? "glpat-... or select secret"
+                            : "ADO PAT or select secret"
                       }
                       onChange={(nextVal) =>
                         void handleSave({
@@ -445,7 +462,7 @@ export default function SourceControlSettingsPanel() {
 
               <div className="p-4 space-y-3">
                 <p className="text-xs text-muted-foreground">
-                  Add a GitHub Enterprise Server or Self-Hosted Azure DevOps Server hostname.
+                  Add a GitHub Enterprise Server, Self-Hosted GitLab, or Azure DevOps Server hostname.
                 </p>
                 <div className="space-y-1">
                   <label className="block text-[11px] font-medium text-muted-foreground">
@@ -460,6 +477,7 @@ export default function SourceControlSettingsPanel() {
                     triggerClassName="h-8 text-xs"
                     choices={[
                       { value: "github", name: "GitHub / GHE" },
+                      { value: "gitlab", name: "GitLab / Self-Hosted" },
                       { value: "azure_devops", name: "Azure DevOps" },
                     ]}
                   />
@@ -471,7 +489,11 @@ export default function SourceControlSettingsPanel() {
                   <Input
                     autoFocus
                     placeholder={
-                      newProvider === "github" ? "git.company.com" : "ado.company.com"
+                      newProvider === "github"
+                        ? "git.company.com"
+                        : newProvider === "gitlab"
+                          ? "gitlab.company.com"
+                          : "ado.company.com"
                     }
                     value={newHost}
                     onChange={(e) => setNewHost(e.target.value)}

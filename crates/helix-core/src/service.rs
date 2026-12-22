@@ -11698,6 +11698,79 @@ pub async fn generate_custom_theme(
 }
 
 // ---------------------------------------------------------------------------
+// On-Disk History Importers (Claude Code, Codex, Gemini CLI)
+// ---------------------------------------------------------------------------
+
+pub fn discover_external_sessions(
+    source: Option<String>,
+    project_filter: Option<String>,
+    search: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<crate::history_import::DiscoveredExternalSession>, String> {
+    let parsed_source = match source.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) if raw.eq_ignore_ascii_case("all") => None,
+        Some(raw) => Some(crate::history_import::ImportSource::parse(raw)?),
+        None => None,
+    };
+    let roots = crate::history_import::HistoryStoreRoots::default_from_home();
+    let filter = crate::history_import::DiscoverExternalSessionsFilter {
+        source: parsed_source,
+        project_filter,
+        search,
+        limit,
+    };
+    Ok(crate::history_import::discover_external_sessions(&roots, &filter))
+}
+
+pub fn preview_external_session(
+    source: String,
+    source_path: String,
+) -> Result<crate::history_import::ExternalSessionPreview, String> {
+    let parsed_source = crate::history_import::ImportSource::parse(&source)?;
+    crate::history_import::preview_external_session(
+        parsed_source,
+        std::path::Path::new(source_path.trim()),
+    )
+}
+
+pub async fn import_external_sessions(
+    db: &Db,
+    items: Vec<crate::history_import::ImportExternalSessionItem>,
+    project_id: Option<String>,
+    agent_connection_id: Option<String>,
+    match_project_by_path: Option<bool>,
+) -> Result<crate::history_import::ImportExternalSessionsResult, String> {
+    crate::history_import::import_external_sessions(
+        db,
+        items,
+        project_id,
+        agent_connection_id,
+        match_project_by_path.unwrap_or(false),
+    )
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// AI Commit Message & PR Draft Generation
+// ---------------------------------------------------------------------------
+
+pub async fn generate_commit_message(
+    db: &Db,
+    secret_store: &crate::secrets::SecretStore,
+    input: crate::git_ai::GenerateCommitMessageInput,
+) -> Result<crate::git_ai::GeneratedCommitMessage, String> {
+    crate::git_ai::generate_commit_message(db, secret_store, input).await
+}
+
+pub async fn generate_pr_draft(
+    db: &Db,
+    secret_store: &crate::secrets::SecretStore,
+    input: crate::git_ai::GeneratePrDraftInput,
+) -> Result<crate::git_ai::GeneratedPrDraft, String> {
+    crate::git_ai::generate_pr_draft(db, secret_store, input).await
+}
+
+// ---------------------------------------------------------------------------
 // App Shell Control (Opt-in AI Agent UI Control)
 // ---------------------------------------------------------------------------
 
@@ -12818,10 +12891,24 @@ pub async fn detect_project_source_control(
     if project.working_dir.trim().is_empty() {
         return Ok(None);
     }
-    Ok(crate::source_control::remote::detect_repository_from_dir(
-        &project.working_dir,
-        None,
-    ))
+    let configured_hosts: Vec<(String, crate::source_control::SourceControlProviderKind)> =
+        crate::source_control::list_source_control_configs(db)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| c.enabled)
+            .filter_map(|c| {
+                crate::source_control::SourceControlProviderKind::parse(&c.provider)
+                    .ok()
+                    .map(|p| (c.host, p))
+            })
+            .collect();
+    Ok(
+        crate::source_control::remote::detect_repository_from_dir_with_hosts(
+            &project.working_dir,
+            &configured_hosts,
+        ),
+    )
 }
 
 pub async fn get_project_git_branches(

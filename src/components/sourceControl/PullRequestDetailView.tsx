@@ -86,6 +86,7 @@ export function providerDisplayLabel(
   provider?: SourceControlProviderKind | string | null,
 ): string {
   if (provider === "azure_devops") return "Azure DevOps";
+  if (provider === "gitlab") return "GitLab";
   if (provider === "github") return "GitHub";
   return provider ? String(provider) : "";
 }

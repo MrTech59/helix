@@ -259,6 +259,7 @@ async fn ado_test_connection_infers_org_from_db_and_resolves_visualstudio_creden
     let mgr = SourceControlManager {
         credentials: CredentialResolver::default(),
         github: GitHubClient::new(reqwest::Client::new(), None),
+        gitlab: helix_core::source_control::gitlab::GitLabClient::new(reqwest::Client::new(), None),
         azure_devops: AzureDevOpsClient::new(reqwest::Client::new(), Some(base)),
     };
 

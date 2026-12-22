@@ -1010,8 +1010,8 @@ export interface FilesystemListResponse {
   entries: FilesystemEntry[];
 }
 
-// Source Control (GitHub & Azure DevOps Pull Requests & Issues / Work Items)
-export type SourceControlProviderKind = "github" | "azure_devops";
+// Source Control (GitHub, GitLab & Azure DevOps Pull/Merge Requests & Issues / Work Items)
+export type SourceControlProviderKind = "github" | "gitlab" | "azure_devops";
 
 export interface SourceControlConfig {
   id: string;
@@ -1583,6 +1583,80 @@ export interface GeneratedCustomTheme {
   tokens: Record<string, string>;
   glass?: import("./themes").ThemeGlassSettings | null;
   warnings: string[];
+  agentId?: string | null;
+}
+
+// On-Disk History Importers (Claude Code, Codex, Gemini CLI)
+export type ImportSource = "claude_code" | "codex" | "gemini_cli";
+
+export interface DiscoveredExternalSession {
+  id: string;
+  source: ImportSource;
+  sourceSessionId: string;
+  sourcePath: string;
+  title: string;
+  projectPath?: string | null;
+  messageCount: number;
+  startedAt?: string | null;
+  updatedAt?: string | null;
+  previewSnippet: string;
+}
+
+export interface ExternalSessionMessage {
+  role: "user" | "assistant" | string;
+  content: string;
+  timestamp?: string | null;
+}
+
+export interface ExternalSessionPreview {
+  session: DiscoveredExternalSession;
+  messages: ExternalSessionMessage[];
+}
+
+export interface ImportExternalSessionItem {
+  source: ImportSource;
+  sourcePath: string;
+  titleOverride?: string | null;
+}
+
+export interface ImportedSessionSummary {
+  sessionId: string;
+  title: string;
+  source: ImportSource;
+  sourcePath: string;
+  projectId?: string | null;
+  messageCount: number;
+}
+
+export interface ImportExternalSessionsResult {
+  imported: ImportedSessionSummary[];
+  skipped: number;
+  errors: string[];
+}
+
+// AI Commit Message & PR Title/Description Generation
+export interface GenerateCommitMessageInput {
+  sessionId?: string | null;
+  projectId?: string | null;
+  changes?: FileChangeEntry[] | null;
+  agentConnectionId?: string | null;
+}
+
+export interface GeneratedCommitMessage {
+  message: string;
+  agentId?: string | null;
+}
+
+export interface GeneratePrDraftInput {
+  projectId: string;
+  headBranch: string;
+  baseBranch: string;
+  agentConnectionId?: string | null;
+}
+
+export interface GeneratedPrDraft {
+  title: string;
+  body: string;
   agentId?: string | null;
 }
 

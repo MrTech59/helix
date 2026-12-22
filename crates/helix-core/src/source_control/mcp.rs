@@ -104,7 +104,7 @@ pub fn source_control_tool_definitions() -> Value {
     json!([
         {
             "name": "pr_list",
-            "description": "List pull requests for the current project (GitHub or Azure DevOps).",
+            "description": "List pull / merge requests for the current project (GitHub, GitLab, or Azure DevOps).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -202,7 +202,7 @@ pub fn source_control_tool_definitions() -> Value {
         },
         {
             "name": "issue_list",
-            "description": "List GitHub issues or Azure DevOps work items for the current project.",
+            "description": "List GitHub / GitLab issues or Azure DevOps work items for the current project.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -229,7 +229,7 @@ pub fn source_control_tool_definitions() -> Value {
         },
         {
             "name": "issue_create",
-            "description": "Create a new GitHub issue or Azure DevOps work item.",
+            "description": "Create a new GitHub / GitLab issue or Azure DevOps work item.",
             "inputSchema": {
                 "type": "object",
                 "required": ["title"],
@@ -244,7 +244,7 @@ pub fn source_control_tool_definitions() -> Value {
         },
         {
             "name": "issue_comment",
-            "description": "Add a comment to a GitHub issue or Azure DevOps work item.",
+            "description": "Add a comment to a GitHub / GitLab issue or Azure DevOps work item.",
             "inputSchema": {
                 "type": "object",
                 "required": ["key", "body"],
@@ -294,7 +294,7 @@ async fn dispatch_jsonrpc(
                     "name": "helix-source-control",
                     "version": env!("CARGO_PKG_VERSION")
                 },
-                "instructions": "Helix source control MCP server. Use pr_* and issue_* tools to inspect, review, comment on, or create pull requests and issues for the active project's GitHub or Azure DevOps repository."
+                "instructions": "Helix source control MCP server. Use pr_* and issue_* tools to inspect, review, comment on, or create pull/merge requests and issues for the active project's GitHub, GitLab, or Azure DevOps repository."
             }
         })),
         "notifications/initialized" => None,
