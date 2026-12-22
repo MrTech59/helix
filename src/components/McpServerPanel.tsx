@@ -1,20 +1,54 @@
-import { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, Pencil, Plug, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import {
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  KeyRound,
+  Link2,
+  Loader2,
+  Pencil,
+  Plug,
+  Trash2,
+  Unlink,
+  X,
+} from "lucide-react";
+import {
+  cancelLocalOAuthLoopback,
+  cancelMcpOAuth,
+  completeMcpOAuth,
   createMcpServer,
   deleteMcpServer,
+  disconnectMcpOAuth,
+  listMcpOAuthStatuses,
   listMcpServers,
   listSecrets,
+  openExternalBrowserUrl,
+  startLocalOAuthLoopback,
+  startMcpOAuth,
   updateMcpServer,
+  upsertSecret,
 } from "../api";
-import type { McpServer, McpTransport, SecretSummary } from "../types";
-import { validateServerUrl } from "../backend";
+import type {
+  McpOAuthConfig,
+  McpOAuthStartResult,
+  McpOAuthStateEvent,
+  McpOAuthStatus,
+  McpServer,
+  McpTransport,
+  SecretSummary,
+} from "../types";
+import {
+  backendListen,
+  isLocalBackend,
+  isTauriEnv,
+  validateServerUrl,
+} from "../backend";
 import KeyValueSecretsEditor, {
   kvObjectToRows,
   resolveKvRowsToRecord,
   type KvSecretRow,
 } from "./KeyValueSecretsEditor";
-import { sanitizeSecretName } from "./SecretFieldInput";
+import SecretFieldInput, { sanitizeSecretName } from "./SecretFieldInput";
 import SearchableConfigSelect from "./SearchableConfigSelect";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
@@ -101,7 +135,39 @@ const MCP_PRESETS: McpPreset[] = [
       headers: {},
     },
   },
+  {
+    id: "http-oauth",
+    label: "Remote OAuth MCP",
+    name: "remote-oauth-mcp",
+    transport: "http",
+    config: {
+      url: "https://mcp.example.com/mcp",
+      headers: {},
+      oauth: {
+        enabled: true,
+      },
+    },
+  },
 ];
+
+function parseOAuthConfig(cfg: Record<string, unknown>): McpOAuthConfig {
+  const raw = cfg.oauth;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { enabled: false };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    enabled: Boolean(obj.enabled),
+    clientId: typeof obj.clientId === "string" ? obj.clientId : "",
+    clientSecret: typeof obj.clientSecret === "string" ? obj.clientSecret : "",
+    scopes: typeof obj.scopes === "string" ? obj.scopes : "",
+  };
+}
+
+function isServerOAuthEnabled(srv: McpServer): boolean {
+  if (srv.transport !== "http") return false;
+  return parseOAuthConfig(parseConfigObject(srv.config)).enabled;
+}
 
 function parseConfigObject(raw: string): Record<string, unknown> {
   try {
@@ -137,6 +203,34 @@ export default function McpServerPanel({
   );
   const [showJson, setShowJson] = useState(false);
   const [enabledByDefault, setEnabledByDefault] = useState(false);
+  const [authMode, setAuthMode] = useState<"headers" | "oauth">("headers");
+  const [oauthClientId, setOauthClientId] = useState("");
+  const [oauthClientSecret, setOauthClientSecret] = useState("");
+  const [oauthPendingSecret, setOauthPendingSecret] = useState("");
+  const [oauthScopes, setOauthScopes] = useState("");
+  const [showAdvancedOAuth, setShowAdvancedOAuth] = useState(false);
+  const [oauthStatuses, setOauthStatuses] = useState<
+    Record<string, McpOAuthStatus>
+  >({});
+  const [activeOAuthFlow, setActiveOAuthFlow] = useState<{
+    serverId: string;
+    flowId: string;
+    authorizationUrl: string;
+    redirectUri: string;
+    usesLocalLoopback: boolean;
+    phase: string;
+    message?: string | null;
+    localLoopbackListenerId?: string | null;
+  } | null>(null);
+  const [manualCallbackInput, setManualCallbackInput] = useState("");
+  const [oauthBusyServerId, setOauthBusyServerId] = useState<string | null>(
+    null,
+  );
+  const activeFlowRef = useRef<{
+    flowId: string;
+    serverId: string;
+    localLoopbackListenerId?: string | null;
+  } | null>(null);
   const [secrets, setSecrets] = useState<SecretSummary[]>([]);
   const [kvRows, setKvRows] = useState<KvSecretRow[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -151,9 +245,28 @@ export default function McpServerPanel({
     }
   };
 
+  const loadOAuthStatuses = async () => {
+    try {
+      if (typeof listMcpOAuthStatuses !== "function") return;
+      const list = await listMcpOAuthStatuses();
+      if (!Array.isArray(list)) return;
+      const map: Record<string, McpOAuthStatus> = {};
+      for (const item of list) {
+        map[item.mcpServerId] = item;
+      }
+      setOauthStatuses(map);
+    } catch {
+      // ignore if oauth endpoint is unavailable in older mocks
+    }
+  };
+
   const loadServers = async () => {
     try {
-      const [list] = await Promise.all([listMcpServers(), loadSecrets()]);
+      const [list] = await Promise.all([
+        listMcpServers(),
+        loadSecrets(),
+        loadOAuthStatuses(),
+      ]);
       setServers(list);
     } catch (err) {
       setError(String(err));
@@ -163,6 +276,113 @@ export default function McpServerPanel({
   useEffect(() => {
     loadServers();
   }, []);
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let active = true;
+    backendListen<McpOAuthStateEvent>("mcp-oauth-state", (event) => {
+      if (!active) return;
+      const payload = event.payload;
+      if (
+        payload.phase === "connected" ||
+        payload.phase === "disconnected"
+      ) {
+        void loadOAuthStatuses();
+        if (
+          activeFlowRef.current &&
+          activeFlowRef.current.serverId === payload.mcpServerId
+        ) {
+          activeFlowRef.current = null;
+          setActiveOAuthFlow(null);
+          setManualCallbackInput("");
+        }
+        onChanged?.();
+      } else if (
+        payload.phase === "failed" ||
+        payload.phase === "cancelled"
+      ) {
+        if (payload.phase === "failed" && payload.message) {
+          setError(payload.message);
+        }
+        if (
+          activeFlowRef.current &&
+          activeFlowRef.current.serverId === payload.mcpServerId
+        ) {
+          activeFlowRef.current = null;
+          setActiveOAuthFlow(null);
+        }
+      } else if (
+        activeFlowRef.current &&
+        activeFlowRef.current.flowId === payload.flowId
+      ) {
+        setActiveOAuthFlow((prev) =>
+          prev
+            ? {
+                ...prev,
+                phase: payload.phase,
+                message: payload.message ?? prev.message,
+              }
+            : prev,
+        );
+      }
+    })
+      .then((fn) => {
+        if (!active) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        // ignore listener setup error in tests
+      });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [onChanged]);
+
+  // Listen for Tauri local loopback callbacks when connected to a remote helix-server
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    let unlisten: (() => void) | null = null;
+    let active = true;
+    import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<{ listenerId: string; callbackUrl: string }>(
+          "local-oauth-loopback-callback",
+          async (ev) => {
+            if (!active) return;
+            const current = activeFlowRef.current;
+            if (
+              !current ||
+              !current.localLoopbackListenerId ||
+              current.localLoopbackListenerId !== ev.payload.listenerId
+            ) {
+              return;
+            }
+            try {
+              await completeMcpOAuth(current.flowId, ev.payload.callbackUrl);
+              await loadOAuthStatuses();
+              activeFlowRef.current = null;
+              setActiveOAuthFlow(null);
+              setManualCallbackInput("");
+              onChanged?.();
+            } catch (err) {
+              setError(String(err));
+            }
+          },
+        ),
+      )
+      .then((fn) => {
+        if (!active) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        // ignore outside Tauri
+      });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [onChanged]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -182,6 +402,12 @@ export default function McpServerPanel({
     setCommand("");
     setArgsText("");
     setUrl("");
+    setAuthMode("headers");
+    setOauthClientId("");
+    setOauthClientSecret("");
+    setOauthPendingSecret("");
+    setOauthScopes("");
+    setShowAdvancedOAuth(false);
     setConfigJson(JSON.stringify({ command: "", args: [], env: {} }, null, 2));
     setKvRows([]);
     setEnabledByDefault(false);
@@ -199,6 +425,13 @@ export default function McpServerPanel({
       setCommand("");
       setArgsText("");
       setKvRows(kvObjectToRows(preset.config.headers));
+      const oauth = parseOAuthConfig(preset.config);
+      setAuthMode(oauth.enabled ? "oauth" : "headers");
+      setOauthClientId(oauth.clientId ?? "");
+      setOauthClientSecret(oauth.clientSecret ?? "");
+      setOauthPendingSecret("");
+      setOauthScopes(oauth.scopes ?? "");
+      setShowAdvancedOAuth(false);
     } else {
       setCommand(String(preset.config.command ?? ""));
       const args = Array.isArray(preset.config.args)
@@ -206,6 +439,12 @@ export default function McpServerPanel({
         : "";
       setArgsText(args);
       setUrl("");
+      setAuthMode("headers");
+      setOauthClientId("");
+      setOauthClientSecret("");
+      setOauthPendingSecret("");
+      setOauthScopes("");
+      setShowAdvancedOAuth(false);
       setKvRows(kvObjectToRows(preset.config.env));
     }
     setConfigJson(JSON.stringify(preset.config, null, 2));
@@ -216,6 +455,10 @@ export default function McpServerPanel({
     nextCommand: string,
     nextArgsText: string,
     nextUrl: string,
+    nextAuthMode: "headers" | "oauth" = authMode,
+    nextClientId: string = oauthClientId,
+    nextClientSecret: string = oauthClientSecret,
+    nextScopes: string = oauthScopes,
   ) => {
     const existing = parseConfigObject(configJson);
     if (nextTransport === "http") {
@@ -224,6 +467,16 @@ export default function McpServerPanel({
         url: nextUrl.trim(),
         headers: existing.headers ?? {},
       };
+      if (nextAuthMode === "oauth") {
+        const oauthObj: Record<string, unknown> = { enabled: true };
+        if (nextClientId.trim()) oauthObj.clientId = nextClientId.trim();
+        if (nextClientSecret.trim())
+          oauthObj.clientSecret = nextClientSecret.trim();
+        if (nextScopes.trim()) oauthObj.scopes = nextScopes.trim();
+        updated.oauth = oauthObj;
+      } else {
+        delete updated.oauth;
+      }
       delete updated.command;
       delete updated.args;
       setConfigJson(JSON.stringify(updated, null, 2));
@@ -240,6 +493,7 @@ export default function McpServerPanel({
       };
       delete updated.url;
       delete updated.headers;
+      delete updated.oauth;
       setConfigJson(JSON.stringify(updated, null, 2));
     }
   };
@@ -256,6 +510,15 @@ export default function McpServerPanel({
       Array.isArray(cfg.args) ? cfg.args.map(String).join(" ") : "",
     );
     setUrl(typeof cfg.url === "string" ? cfg.url : "");
+    const oauth = parseOAuthConfig(cfg);
+    setAuthMode(tr === "http" && oauth.enabled ? "oauth" : "headers");
+    setOauthClientId(oauth.clientId ?? "");
+    setOauthClientSecret(oauth.clientSecret ?? "");
+    setOauthPendingSecret("");
+    setOauthScopes(oauth.scopes ?? "");
+    setShowAdvancedOAuth(
+      Boolean(oauth.clientId || oauth.clientSecret || oauth.scopes),
+    );
     setKvRows(kvObjectToRows(tr === "http" ? cfg.headers : cfg.env));
     setConfigJson(srv.config);
     setEnabledByDefault(srv.enabled_by_default);
@@ -310,6 +573,24 @@ export default function McpServerPanel({
         );
         if (createdSecret) createdAnySecret = true;
         parsedCfg[kvKey] = record;
+      }
+      if (transport === "http" && authMode === "oauth") {
+        let finalClientSecret = oauthClientSecret.trim();
+        if (oauthPendingSecret.trim()) {
+          const secName = sanitizeSecretName(
+            `${name.trim() || "mcp"}-oauth-client-secret`,
+          );
+          await upsertSecret(secName, oauthPendingSecret.trim());
+          finalClientSecret = `{{secret:${secName}}}`;
+          createdAnySecret = true;
+        }
+        const oauthObj: Record<string, unknown> = { enabled: true };
+        if (oauthClientId.trim()) oauthObj.clientId = oauthClientId.trim();
+        if (finalClientSecret) oauthObj.clientSecret = finalClientSecret;
+        if (oauthScopes.trim()) oauthObj.scopes = oauthScopes.trim();
+        parsedCfg.oauth = oauthObj;
+      } else if (transport === "http") {
+        delete parsedCfg.oauth;
       }
       const normalizedJson = JSON.stringify(parsedCfg, null, 2);
       if (editingId) {
@@ -368,6 +649,119 @@ export default function McpServerPanel({
     }
   };
 
+  const openAuthUrl = async (authUrl: string) => {
+    if (isTauriEnv()) {
+      await openExternalBrowserUrl(authUrl);
+    } else {
+      window.open(authUrl, "_blank", "noopener,noreferrer");
+    }
+  };
+
+  const handleStartOAuth = async (srv: McpServer) => {
+    setError(null);
+    setOauthBusyServerId(srv.id);
+    let localListenerId: string | null = null;
+    try {
+      let redirectUri: string | undefined;
+      if (isTauriEnv() && !isLocalBackend()) {
+        // Tauri desktop connected to a remote helix-server: spin up client-side loopback listener.
+        const loopback = await startLocalOAuthLoopback();
+        localListenerId = loopback.listenerId;
+        redirectUri = loopback.redirectUri;
+      } else if (
+        !isTauriEnv() &&
+        typeof window !== "undefined" &&
+        window.location?.protocol === "https:"
+      ) {
+        redirectUri = `${window.location.origin}/api/mcp/oauth/callback`;
+      }
+
+      const res: McpOAuthStartResult = await startMcpOAuth(srv.id, redirectUri);
+      activeFlowRef.current = {
+        flowId: res.flowId,
+        serverId: srv.id,
+        localLoopbackListenerId: localListenerId,
+      };
+      setActiveOAuthFlow({
+        serverId: srv.id,
+        flowId: res.flowId,
+        authorizationUrl: res.authorizationUrl,
+        redirectUri: res.redirectUri,
+        usesLocalLoopback: res.usesLocalLoopback || Boolean(localListenerId),
+        phase: "waiting",
+        message: "Waiting for browser authorization…",
+        localLoopbackListenerId: localListenerId,
+      });
+      setManualCallbackInput("");
+      await openAuthUrl(res.authorizationUrl);
+    } catch (err) {
+      if (localListenerId) {
+        void cancelLocalOAuthLoopback(localListenerId).catch(() => {});
+      }
+      setError(String(err));
+    } finally {
+      setOauthBusyServerId(null);
+    }
+  };
+
+  const handleCompleteManualOAuth = async () => {
+    if (!activeOAuthFlow || !manualCallbackInput.trim()) return;
+    setError(null);
+    setOauthBusyServerId(activeOAuthFlow.serverId);
+    try {
+      await completeMcpOAuth(
+        activeOAuthFlow.flowId,
+        manualCallbackInput.trim(),
+      );
+      if (activeOAuthFlow.localLoopbackListenerId) {
+        void cancelLocalOAuthLoopback(
+          activeOAuthFlow.localLoopbackListenerId,
+        ).catch(() => {});
+      }
+      activeFlowRef.current = null;
+      setActiveOAuthFlow(null);
+      setManualCallbackInput("");
+      await loadOAuthStatuses();
+      onChanged?.();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setOauthBusyServerId(null);
+    }
+  };
+
+  const handleCancelOAuth = async () => {
+    if (!activeOAuthFlow) return;
+    const flow = activeOAuthFlow;
+    activeFlowRef.current = null;
+    setActiveOAuthFlow(null);
+    setManualCallbackInput("");
+    try {
+      await cancelMcpOAuth(flow.flowId);
+    } catch {
+      // ignore cancel errors
+    }
+    if (flow.localLoopbackListenerId) {
+      void cancelLocalOAuthLoopback(flow.localLoopbackListenerId).catch(
+        () => {},
+      );
+    }
+  };
+
+  const handleDisconnectOAuth = async (srv: McpServer) => {
+    setError(null);
+    setOauthBusyServerId(srv.id);
+    try {
+      await disconnectMcpOAuth(srv.id);
+      await loadOAuthStatuses();
+      onChanged?.();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setOauthBusyServerId(null);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4"
@@ -420,56 +814,183 @@ export default function McpServerPanel({
               </div>
             ) : (
               <div className="space-y-2">
-                {servers.map((srv) => (
-                  <div
-                    key={srv.id}
-                    className="rounded-lg border border-border bg-background/60 p-3 flex items-start justify-between gap-2"
-                  >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-medium truncate">
-                          {srv.name}
-                        </span>
-                        <Badge variant="outline" className="text-[10px]">
-                          {srv.transport}
-                        </Badge>
-                        {srv.enabled_by_default && (
-                          <Badge className="text-[10px]">
-                            Default (Quick Chats)
-                          </Badge>
-                        )}
+                {servers.map((srv) => {
+                  const oauthEnabled = isServerOAuthEnabled(srv);
+                  const oauthStatus = oauthStatuses[srv.id];
+                  const statusKind = oauthStatus?.status ?? "not_connected";
+                  const isFlowActive = activeOAuthFlow?.serverId === srv.id;
+                  const isBusy = oauthBusyServerId === srv.id;
+
+                  return (
+                    <div
+                      key={srv.id}
+                      className="rounded-lg border border-border bg-background/60 p-3 space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-medium truncate">
+                              {srv.name}
+                            </span>
+                            <Badge variant="outline" className="text-[10px]">
+                              {srv.transport}
+                            </Badge>
+                            {oauthEnabled && (
+                              <Badge
+                                variant={
+                                  statusKind === "connected"
+                                    ? "default"
+                                    : "outline"
+                                }
+                                className={
+                                  statusKind === "connected"
+                                    ? "text-[10px] bg-emerald-600/90 hover:bg-emerald-600 text-white"
+                                    : statusKind === "expired"
+                                      ? "text-[10px] border-amber-500/60 text-amber-600 dark:text-amber-400"
+                                      : "text-[10px] text-muted-foreground"
+                                }
+                              >
+                                {statusKind === "connected"
+                                  ? "OAuth Connected"
+                                  : statusKind === "expired"
+                                    ? "OAuth Expired"
+                                    : "OAuth Not Connected"}
+                              </Badge>
+                            )}
+                            {srv.enabled_by_default && (
+                              <Badge className="text-[10px]">
+                                Default (Quick Chats)
+                              </Badge>
+                            )}
+                          </div>
+                          <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={srv.enabled_by_default}
+                              onChange={() => handleToggleDefault(srv)}
+                            />
+                            <span>Enable by default for Quick Chats</span>
+                          </label>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {oauthEnabled && (
+                            <>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="h-7 px-2 text-xs gap-1"
+                                disabled={isBusy}
+                                aria-label={
+                                  statusKind === "connected"
+                                    ? `Reconnect ${srv.name}`
+                                    : `Connect ${srv.name}`
+                                }
+                                onClick={() => handleStartOAuth(srv)}
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <Link2 className="h-3 w-3" />
+                                )}
+                                {statusKind === "connected"
+                                  ? "Reconnect"
+                                  : "Connect"}
+                              </Button>
+                              {statusKind !== "not_connected" && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-7 w-7"
+                                  disabled={isBusy}
+                                  aria-label={`Disconnect ${srv.name}`}
+                                  title="Disconnect OAuth"
+                                  onClick={() => handleDisconnectOAuth(srv)}
+                                >
+                                  <Unlink className="h-3.5 w-3.5 text-muted-foreground" />
+                                </Button>
+                              )}
+                            </>
+                          )}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Edit ${srv.name}`}
+                            onClick={() => startEdit(srv)}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Delete ${srv.name}`}
+                            onClick={() => handleDelete(srv)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                          </Button>
+                        </div>
                       </div>
-                      <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={srv.enabled_by_default}
-                          onChange={() => handleToggleDefault(srv)}
-                        />
-                        <span>Enable by default for Quick Chats</span>
-                      </label>
+
+                      {isFlowActive && activeOAuthFlow && (
+                        <div className="rounded-md border border-primary/30 bg-primary/5 p-2.5 space-y-2 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                              {activeOAuthFlow.message ||
+                                "Waiting for browser authorization…"}
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-6 px-2 text-[11px] gap-1"
+                                onClick={() =>
+                                  openAuthUrl(activeOAuthFlow.authorizationUrl)
+                                }
+                              >
+                                <ExternalLink className="h-3 w-3" />
+                                Open Login
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-6 px-2 text-[11px]"
+                                onClick={handleCancelOAuth}
+                              >
+                                Cancel
+                              </Button>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Input
+                              aria-label="Paste OAuth callback URL or code"
+                              value={manualCallbackInput}
+                              onChange={(e) =>
+                                setManualCallbackInput(e.target.value)
+                              }
+                              placeholder="Fallback: paste redirected callback URL or code"
+                              className="h-7 text-xs"
+                            />
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="h-7 px-2.5 text-xs shrink-0"
+                              disabled={!manualCallbackInput.trim() || isBusy}
+                              onClick={handleCompleteManualOAuth}
+                            >
+                              Complete
+                            </Button>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        aria-label={`Edit ${srv.name}`}
-                        onClick={() => startEdit(srv)}
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        aria-label={`Delete ${srv.name}`}
-                        onClick={() => handleDelete(srv)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                      </Button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -578,19 +1099,140 @@ export default function McpServerPanel({
                 </div>
               </div>
             ) : (
-              <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1">
-                  Server URL
-                </label>
-                <Input
-                  aria-label="MCP URL"
-                  value={url}
-                  onChange={(e) => {
-                    setUrl(e.target.value);
-                    syncQuickToJson("http", command, argsText, e.target.value);
-                  }}
-                  placeholder="http://127.0.0.1:3000/mcp"
-                />
+              <div className="space-y-2.5">
+                <div>
+                  <label className="block text-xs font-medium text-muted-foreground mb-1">
+                    Server URL
+                  </label>
+                  <Input
+                    aria-label="MCP URL"
+                    value={url}
+                    onChange={(e) => {
+                      setUrl(e.target.value);
+                      syncQuickToJson("http", command, argsText, e.target.value);
+                    }}
+                    placeholder="https://mcp.example.com/mcp"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-muted-foreground mb-1">
+                    Authentication
+                  </label>
+                  <SearchableConfigSelect
+                    ariaLabel="MCP Authentication"
+                    optionName="MCP Authentication"
+                    choices={[
+                      { value: "headers", name: "None / Custom Headers" },
+                      { value: "oauth", name: "OAuth 2.1" },
+                    ]}
+                    value={authMode}
+                    variant="form"
+                    triggerClassName="text-sm"
+                    onChange={(val) => {
+                      const nextMode = val === "oauth" ? "oauth" : "headers";
+                      setAuthMode(nextMode);
+                      syncQuickToJson("http", command, argsText, url, nextMode);
+                    }}
+                  />
+                </div>
+                {authMode === "oauth" && (
+                  <div className="rounded-md border border-border/80 bg-muted/20 p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                        <KeyRound className="h-3.5 w-3.5 text-primary" />
+                        Uses automatic discovery &amp; Dynamic Client Registration.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowAdvancedOAuth((s) => !s)}
+                        className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground shrink-0"
+                      >
+                        {showAdvancedOAuth ? (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        )}
+                        Advanced
+                      </button>
+                    </div>
+                    {showAdvancedOAuth && (
+                      <div className="space-y-2 pt-1">
+                        <div>
+                          <label className="block text-xs font-medium text-muted-foreground mb-1">
+                            Client ID (optional)
+                          </label>
+                          <Input
+                            aria-label="OAuth Client ID"
+                            value={oauthClientId}
+                            onChange={(e) => {
+                              setOauthClientId(e.target.value);
+                              syncQuickToJson(
+                                "http",
+                                command,
+                                argsText,
+                                url,
+                                "oauth",
+                                e.target.value,
+                                oauthClientSecret,
+                                oauthScopes,
+                              );
+                            }}
+                            placeholder="Leave blank for Dynamic Client Registration"
+                          />
+                        </div>
+                        <SecretFieldInput
+                          label="Client Secret (optional)"
+                          ariaLabel="OAuth Client Secret"
+                          value={oauthClientSecret}
+                          pendingValue={oauthPendingSecret}
+                          onPendingValueChange={setOauthPendingSecret}
+                          secrets={secrets}
+                          suggestedName={sanitizeSecretName(
+                            `${name || presetId || "mcp"}-oauth-client-secret`,
+                          )}
+                          placeholder="Leave blank for public PKCE client"
+                          onChange={(nextVal) => {
+                            setOauthClientSecret(nextVal);
+                            syncQuickToJson(
+                              "http",
+                              command,
+                              argsText,
+                              url,
+                              "oauth",
+                              oauthClientId,
+                              nextVal,
+                              oauthScopes,
+                            );
+                          }}
+                          onSecretCreated={loadSecrets}
+                        />
+                        <div>
+                          <label className="block text-xs font-medium text-muted-foreground mb-1">
+                            Scopes (optional, space-separated)
+                          </label>
+                          <Input
+                            aria-label="OAuth Scopes"
+                            value={oauthScopes}
+                            onChange={(e) => {
+                              setOauthScopes(e.target.value);
+                              syncQuickToJson(
+                                "http",
+                                command,
+                                argsText,
+                                url,
+                                "oauth",
+                                oauthClientId,
+                                oauthClientSecret,
+                                e.target.value,
+                              );
+                            }}
+                            placeholder="Leave blank for server defaults"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 

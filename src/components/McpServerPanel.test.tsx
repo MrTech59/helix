@@ -5,10 +5,18 @@ import McpServerPanel from "./McpServerPanel";
 import * as api from "../api";
 
 vi.mock("../api", () => ({
+  cancelLocalOAuthLoopback: vi.fn(),
+  cancelMcpOAuth: vi.fn(),
+  completeMcpOAuth: vi.fn(),
   createMcpServer: vi.fn(),
   deleteMcpServer: vi.fn(),
+  disconnectMcpOAuth: vi.fn(),
+  listMcpOAuthStatuses: vi.fn(),
   listMcpServers: vi.fn(),
   listSecrets: vi.fn(),
+  openExternalBrowserUrl: vi.fn(),
+  startLocalOAuthLoopback: vi.fn(),
+  startMcpOAuth: vi.fn(),
   updateMcpServer: vi.fn(),
   upsertSecret: vi.fn(),
 }));
@@ -17,6 +25,7 @@ describe("McpServerPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(api.listSecrets).mockResolvedValue([]);
+    vi.mocked(api.listMcpOAuthStatuses).mockResolvedValue([]);
     vi.mocked(api.upsertSecret).mockResolvedValue({
       id: "sec-1",
       name: "github-github_personal_access_token",
@@ -172,5 +181,112 @@ describe("McpServerPanel", () => {
         /Give agents access to local files, GitHub, databases, or custom APIs/i,
       ),
     ).toBeInTheDocument();
+  });
+
+  it("creates an OAuth HTTP MCP server from the Remote OAuth MCP preset and supports Connect/Complete/Disconnect", async () => {
+    const user = userEvent.setup();
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+
+    const oauthServer = {
+      id: "m-oauth",
+      name: "cloudflare",
+      transport: "http",
+      config: JSON.stringify({
+        url: "https://observability.mcp.cloudflare.com/mcp",
+        headers: {},
+        oauth: { enabled: true },
+      }),
+      enabled_by_default: false,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    vi.mocked(api.listMcpServers).mockResolvedValue([oauthServer]);
+    vi.mocked(api.listMcpOAuthStatuses).mockResolvedValue([
+      {
+        mcpServerId: "m-oauth",
+        status: "not_connected",
+        hasRefreshToken: false,
+      },
+    ]);
+    vi.mocked(api.createMcpServer).mockResolvedValue(oauthServer);
+    vi.mocked(api.startMcpOAuth).mockResolvedValue({
+      flowId: "flow-1",
+      mcpServerId: "m-oauth",
+      authorizationUrl: "https://auth.example.com/authorize?state=xyz",
+      redirectUri: "http://127.0.0.1:4321/callback",
+      usesLocalLoopback: true,
+    });
+    vi.mocked(api.completeMcpOAuth).mockResolvedValue({
+      mcpServerId: "m-oauth",
+      status: "connected",
+      hasRefreshToken: true,
+    });
+    vi.mocked(api.disconnectMcpOAuth).mockResolvedValue(undefined);
+
+    render(<McpServerPanel onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("cloudflare")).toBeInTheDocument();
+      expect(screen.getByText("OAuth Not Connected")).toBeInTheDocument();
+    });
+
+    // Test Remote OAuth MCP preset populates HTTP + OAuth 2.1 config
+    await user.click(screen.getByLabelText("MCP Preset"));
+    await user.click(screen.getByRole("option", { name: /Remote OAuth MCP/i }));
+    expect(screen.getByLabelText("MCP Server Name")).toHaveValue(
+      "remote-oauth-mcp",
+    );
+    await user.click(screen.getByRole("button", { name: "Add MCP Server" }));
+    await waitFor(() => {
+      expect(api.createMcpServer).toHaveBeenCalledWith(
+        "remote-oauth-mcp",
+        "http",
+        expect.stringContaining('"enabled": true'),
+        false,
+      );
+    });
+
+    // Click Connect -> opens auth URL and shows manual fallback input
+    await user.click(screen.getByRole("button", { name: "Connect cloudflare" }));
+    await waitFor(() => {
+      expect(api.startMcpOAuth).toHaveBeenCalledWith("m-oauth", undefined);
+      expect(openSpy).toHaveBeenCalledWith(
+        "https://auth.example.com/authorize?state=xyz",
+        "_blank",
+        "noopener,noreferrer",
+      );
+    });
+
+    // Complete via pasted callback URL
+    vi.mocked(api.listMcpOAuthStatuses).mockResolvedValue([
+      {
+        mcpServerId: "m-oauth",
+        status: "connected",
+        hasRefreshToken: true,
+      },
+    ]);
+    await user.type(
+      screen.getByLabelText("Paste OAuth callback URL or code"),
+      "http://127.0.0.1:4321/callback?code=ok&state=xyz",
+    );
+    await user.click(screen.getByRole("button", { name: "Complete" }));
+    await waitFor(() => {
+      expect(api.completeMcpOAuth).toHaveBeenCalledWith(
+        "flow-1",
+        "http://127.0.0.1:4321/callback?code=ok&state=xyz",
+      );
+      expect(screen.getByText("OAuth Connected")).toBeInTheDocument();
+    });
+
+    // Disconnect clears credentials
+    await user.click(
+      screen.getByRole("button", { name: "Disconnect cloudflare" }),
+    );
+    await waitFor(() => {
+      expect(api.disconnectMcpOAuth).toHaveBeenCalledWith("m-oauth");
+    });
+
+    openSpy.mockRestore();
   });
 });

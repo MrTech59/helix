@@ -64,6 +64,9 @@ import type {
   IssueListFilter,
   IssuePage,
   IssueSummary,
+  LocalOAuthLoopbackResult,
+  McpOAuthStartResult,
+  McpOAuthStatus,
   McpServer,
   MemoryConfig,
   MemoryContext,
@@ -885,6 +888,41 @@ export const updateMcpServer = (
 
 export const deleteMcpServer = (id: string): Promise<void> =>
   invoke("delete_mcp_server", { id });
+
+export const listMcpOAuthStatuses = (): Promise<McpOAuthStatus[]> =>
+  invoke("list_mcp_oauth_statuses");
+
+export const getMcpOAuthStatus = (
+  mcpServerId: string,
+): Promise<McpOAuthStatus> =>
+  invoke("get_mcp_oauth_status", { mcpServerId });
+
+export const startMcpOAuth = (
+  mcpServerId: string,
+  redirectUri?: string | null,
+): Promise<McpOAuthStartResult> =>
+  invoke("start_mcp_oauth", {
+    mcpServerId,
+    redirectUri: redirectUri?.trim() || null,
+  });
+
+export const completeMcpOAuth = (
+  flowId: string,
+  callbackUrlOrCode: string,
+): Promise<McpOAuthStatus> =>
+  invoke("complete_mcp_oauth", { flowId, callbackUrlOrCode });
+
+export const cancelMcpOAuth = (flowId: string): Promise<void> =>
+  invoke("cancel_mcp_oauth", { flowId });
+
+export const disconnectMcpOAuth = (mcpServerId: string): Promise<void> =>
+  invoke("disconnect_mcp_oauth", { mcpServerId });
+
+export const startLocalOAuthLoopback = (): Promise<LocalOAuthLoopbackResult> =>
+  tauriInvoke("start_local_oauth_loopback");
+
+export const cancelLocalOAuthLoopback = (listenerId: string): Promise<void> =>
+  tauriInvoke("cancel_local_oauth_loopback", { listenerId });
 
 // Secrets Vault
 export const listSecrets = (): Promise<SecretSummary[]> =>

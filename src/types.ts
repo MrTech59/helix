@@ -97,6 +97,52 @@ export interface McpServer {
   updated_at: string;
 }
 
+export interface McpOAuthConfig {
+  enabled: boolean;
+  clientId?: string;
+  clientSecret?: string;
+  scopes?: string;
+}
+
+export interface McpOAuthStatus {
+  mcpServerId: string;
+  status: "not_connected" | "connected" | "expired" | string;
+  expiresAt?: string | null;
+  scope?: string | null;
+  hasRefreshToken: boolean;
+  updatedAt?: string | null;
+}
+
+export interface McpOAuthStartResult {
+  flowId: string;
+  mcpServerId: string;
+  authorizationUrl: string;
+  redirectUri: string;
+  usesLocalLoopback: boolean;
+}
+
+export interface McpOAuthStateEvent {
+  flowId: string;
+  mcpServerId: string;
+  phase:
+    | "starting"
+    | "waiting"
+    | "exchanging"
+    | "connected"
+    | "failed"
+    | "cancelled"
+    | "disconnected"
+    | string;
+  message?: string | null;
+  authorizationUrl?: string | null;
+  redirectUri?: string | null;
+}
+
+export interface LocalOAuthLoopbackResult {
+  listenerId: string;
+  redirectUri: string;
+}
+
 export interface BrowserConfig {
   enabled: boolean;
   headless: boolean;

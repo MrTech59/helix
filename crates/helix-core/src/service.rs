@@ -195,6 +195,8 @@ pub struct AcpSessionManager {
     pub ssh_tunnels: Arc<crate::worker::SshTunnelManager>,
     pub remote_delegations: Arc<crate::worker::RemoteDelegationTracker>,
     pub worker_mcp: TokioMutex<Option<Arc<crate::worker::WorkerMcpServer>>>,
+    pub mcp_oauth: Arc<crate::mcp_oauth::McpOAuthManager>,
+    pub mcp_oauth_proxy: TokioMutex<Option<Arc<crate::mcp_oauth_proxy::McpOAuthProxyServer>>>,
     pub provider_quota: Arc<crate::provider_quota::ProviderQuotaService>,
 }
 
@@ -245,6 +247,8 @@ impl Default for AcpSessionManager {
             ssh_tunnels: Arc::new(crate::worker::SshTunnelManager::default()),
             remote_delegations: Arc::new(crate::worker::RemoteDelegationTracker::default()),
             worker_mcp: TokioMutex::new(None),
+            mcp_oauth: Arc::new(crate::mcp_oauth::McpOAuthManager::default()),
+            mcp_oauth_proxy: TokioMutex::new(None),
             provider_quota: Arc::new(crate::provider_quota::ProviderQuotaService::default()),
         }
     }
@@ -3303,6 +3307,35 @@ async fn ensure_acp_session(
             );
             for srv in all_mcp {
                 if effective_ids.iter().any(|id| id == &srv.id) {
+                    if crate::mcp_oauth::is_mcp_oauth_enabled(&srv) {
+                        match ensure_mcp_oauth_proxy(db, acp_manager).await {
+                            Ok(proxy) => {
+                                let proxy_url = proxy.url_for(&srv.id);
+                                mcp_servers.push(
+                                    crate::mcp_proxy::build_internal_mcp_descriptor_with_bearer(
+                                        &srv.name,
+                                        &proxy_url,
+                                        Some(proxy.bearer_token()),
+                                        supports_mcp_http,
+                                    ),
+                                );
+                            }
+                            Err(e) => {
+                                emit_console(
+                                    sink,
+                                    Some(&acp_manager.session_console_logs),
+                                    session_id,
+                                    "mcp",
+                                    Some(srv.name.clone()),
+                                    format!(
+                                        "Skipped OAuth MCP server '{}': {}",
+                                        srv.name, e
+                                    ),
+                                );
+                            }
+                        }
+                        continue;
+                    }
                     match build_acp_mcp_server_descriptor_resolved(
                         db,
                         &acp_manager.secret_store,
@@ -11318,6 +11351,137 @@ pub async fn delete_mcp_server(db: &Db, id: String) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+pub async fn ensure_mcp_oauth_proxy(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+) -> Result<Arc<crate::mcp_oauth_proxy::McpOAuthProxyServer>, String> {
+    let mut guard = acp_manager.mcp_oauth_proxy.lock().await;
+    if let Some(ref existing) = *guard {
+        return Ok(Arc::clone(existing));
+    }
+    let started = Arc::new(
+        crate::mcp_oauth_proxy::McpOAuthProxyServer::start(
+            db.clone(),
+            Arc::clone(&acp_manager.secret_store),
+            Arc::clone(&acp_manager.mcp_oauth),
+        )
+        .await?,
+    );
+    *guard = Some(Arc::clone(&started));
+    Ok(started)
+}
+
+pub async fn list_mcp_oauth_statuses(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+) -> Result<Vec<crate::models::McpOAuthStatus>, String> {
+    acp_manager.mcp_oauth.list_statuses(db).await
+}
+
+pub async fn get_mcp_oauth_status(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    mcp_server_id: String,
+) -> Result<crate::models::McpOAuthStatus, String> {
+    acp_manager.mcp_oauth.get_status(db, &mcp_server_id).await
+}
+
+pub async fn start_mcp_oauth(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    mcp_server_id: String,
+    redirect_uri: Option<String>,
+    sink: Option<Arc<dyn EventSink>>,
+) -> Result<crate::models::McpOAuthStartResult, String> {
+    let srv = sqlx::query_as::<_, crate::models::McpServer>(
+        "SELECT * FROM mcp_servers WHERE id = ?",
+    )
+    .bind(&mcp_server_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| format!("MCP server '{}' not found", mcp_server_id))?;
+
+    acp_manager
+        .mcp_oauth
+        .start_flow(
+            db.clone(),
+            Arc::clone(&acp_manager.secret_store),
+            &srv,
+            redirect_uri,
+            sink,
+        )
+        .await
+}
+
+pub async fn complete_mcp_oauth(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    flow_id: String,
+    callback_url_or_code: String,
+    sink: Option<Arc<dyn EventSink>>,
+) -> Result<crate::models::McpOAuthStatus, String> {
+    acp_manager
+        .mcp_oauth
+        .complete_flow_by_id(
+            db,
+            &acp_manager.secret_store,
+            &flow_id,
+            &callback_url_or_code,
+            sink.as_ref(),
+        )
+        .await
+}
+
+pub async fn complete_mcp_oauth_callback(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    state: String,
+    code: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+    sink: Option<Arc<dyn EventSink>>,
+) -> Result<(crate::models::McpOAuthStatus, String), String> {
+    acp_manager
+        .mcp_oauth
+        .complete_flow_by_state(
+            db,
+            &acp_manager.secret_store,
+            &state,
+            code.as_deref(),
+            error.as_deref(),
+            error_description.as_deref(),
+            sink.as_ref(),
+        )
+        .await
+}
+
+pub async fn cancel_mcp_oauth(
+    acp_manager: &AcpSessionManager,
+    flow_id: String,
+    sink: Option<Arc<dyn EventSink>>,
+) -> Result<(), String> {
+    acp_manager
+        .mcp_oauth
+        .cancel_flow(&flow_id, sink.as_ref())
+        .await
+}
+
+pub async fn disconnect_mcp_oauth(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    mcp_server_id: String,
+    sink: Option<Arc<dyn EventSink>>,
+) -> Result<(), String> {
+    if let Some(ref proxy) = *acp_manager.mcp_oauth_proxy.lock().await {
+        proxy.clear_upstream_session(&mcp_server_id).await;
+    }
+    acp_manager
+        .mcp_oauth
+        .disconnect(db, &mcp_server_id, sink.as_ref())
+        .await
 }
 
 pub async fn update_project_mcp_servers(

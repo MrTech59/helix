@@ -243,6 +243,7 @@ pub type AssetLookup = Arc<dyn Fn(&str) -> Option<(Vec<u8>, String)> + Send + Sy
 fn build_api_router(state: Arc<ServerState>) -> Router {
     Router::new()
         .route("/api/health", get(health))
+        .route("/api/mcp/oauth/callback", get(mcp_oauth_callback))
         .route("/api/auth/pair", post(pair))
         .route("/api/auth/pairing-code", post(create_pairing_code))
         .route("/api/auth/ws-ticket", post(create_ws_ticket))
@@ -358,6 +359,66 @@ async fn health(State(state): State<Arc<ServerState>>) -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "selfUpdateSupported": state.self_update_supported,
     }))
+}
+
+#[derive(Deserialize)]
+struct McpOAuthCallbackQuery {
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    error_description: Option<String>,
+}
+
+async fn mcp_oauth_callback(
+    State(state): State<Arc<ServerState>>,
+    Query(query): Query<McpOAuthCallbackQuery>,
+) -> impl IntoResponse {
+    let Some(oauth_state) = query
+        .state
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+    else {
+        let html = helix_core::mcp_oauth::McpOAuthManager::render_error_html(
+            "Missing OAuth state parameter.",
+        );
+        return (
+            StatusCode::BAD_REQUEST,
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            html,
+        );
+    };
+
+    match service::complete_mcp_oauth_callback(
+        &state.db,
+        &state.acp_manager,
+        oauth_state,
+        query.code,
+        query.error,
+        query.error_description,
+        Some(state.event_sink.clone()),
+    )
+    .await
+    {
+        Ok((_status, html)) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            html,
+        ),
+        Err(err) => {
+            let html = helix_core::mcp_oauth::McpOAuthManager::render_error_html(&err);
+            (
+                StatusCode::BAD_REQUEST,
+                [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                html,
+            )
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -2103,6 +2164,60 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         }
         "delete_mcp_server" => {
             service::delete_mcp_server(db, str_arg(args, "id")?).await?;
+            Ok(Value::Null)
+        }
+        "list_mcp_oauth_statuses" => {
+            let res = service::list_mcp_oauth_statuses(db, &state.acp_manager).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_mcp_oauth_status" => {
+            let res = service::get_mcp_oauth_status(
+                db,
+                &state.acp_manager,
+                str_arg(args, "mcpServerId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "start_mcp_oauth" => {
+            let res = service::start_mcp_oauth(
+                db,
+                &state.acp_manager,
+                str_arg(args, "mcpServerId")?,
+                opt_str_arg(args, "redirectUri"),
+                Some(state.event_sink.clone()),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "complete_mcp_oauth" => {
+            let res = service::complete_mcp_oauth(
+                db,
+                &state.acp_manager,
+                str_arg(args, "flowId")?,
+                str_arg(args, "callbackUrlOrCode")?,
+                Some(state.event_sink.clone()),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "cancel_mcp_oauth" => {
+            service::cancel_mcp_oauth(
+                &state.acp_manager,
+                str_arg(args, "flowId")?,
+                Some(state.event_sink.clone()),
+            )
+            .await?;
+            Ok(Value::Null)
+        }
+        "disconnect_mcp_oauth" => {
+            service::disconnect_mcp_oauth(
+                db,
+                &state.acp_manager,
+                str_arg(args, "mcpServerId")?,
+                Some(state.event_sink.clone()),
+            )
+            .await?;
             Ok(Value::Null)
         }
         // Secrets

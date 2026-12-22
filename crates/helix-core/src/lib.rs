@@ -10,6 +10,8 @@ pub mod filesystem;
 pub mod git_ai;
 pub mod history_import;
 pub mod internal_mcp_http;
+pub mod mcp_oauth;
+pub mod mcp_oauth_proxy;
 pub mod mcp_proxy;
 pub mod memory;
 pub mod models;

@@ -867,6 +867,207 @@ pub async fn delete_mcp_server(db: State<'_, Db>, id: String) -> Result<(), Stri
 }
 
 #[tauri::command]
+pub async fn list_mcp_oauth_statuses(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<Vec<helix_core::models::McpOAuthStatus>, String> {
+    service::list_mcp_oauth_statuses(&db, &acp_manager).await
+}
+
+#[tauri::command]
+pub async fn get_mcp_oauth_status(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    mcp_server_id: String,
+) -> Result<helix_core::models::McpOAuthStatus, String> {
+    service::get_mcp_oauth_status(&db, &acp_manager, mcp_server_id).await
+}
+
+#[tauri::command]
+pub async fn start_mcp_oauth(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    sink: State<'_, Arc<dyn EventSink>>,
+    mcp_server_id: String,
+    redirect_uri: Option<String>,
+) -> Result<helix_core::models::McpOAuthStartResult, String> {
+    service::start_mcp_oauth(
+        &db,
+        &acp_manager,
+        mcp_server_id,
+        redirect_uri,
+        Some(sink.inner().clone()),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn complete_mcp_oauth(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    sink: State<'_, Arc<dyn EventSink>>,
+    flow_id: String,
+    callback_url_or_code: String,
+) -> Result<helix_core::models::McpOAuthStatus, String> {
+    service::complete_mcp_oauth(
+        &db,
+        &acp_manager,
+        flow_id,
+        callback_url_or_code,
+        Some(sink.inner().clone()),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn cancel_mcp_oauth(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    sink: State<'_, Arc<dyn EventSink>>,
+    flow_id: String,
+) -> Result<(), String> {
+    service::cancel_mcp_oauth(&acp_manager, flow_id, Some(sink.inner().clone())).await
+}
+
+#[tauri::command]
+pub async fn disconnect_mcp_oauth(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    sink: State<'_, Arc<dyn EventSink>>,
+    mcp_server_id: String,
+) -> Result<(), String> {
+    service::disconnect_mcp_oauth(&db, &acp_manager, mcp_server_id, Some(sink.inner().clone()))
+        .await
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalOAuthLoopbackResult {
+    pub listener_id: String,
+    pub redirect_uri: String,
+}
+
+static LOCAL_OAUTH_LOOPBACK_CANCELS: std::sync::OnceLock<
+    tokio::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<()>>>,
+> = std::sync::OnceLock::new();
+
+fn loopback_cancel_map(
+) -> &'static tokio::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<()>>>
+{
+    LOCAL_OAUTH_LOOPBACK_CANCELS.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Start an ephemeral local `127.0.0.1:<port>/callback` listener inside the Tauri desktop app.
+/// Used when the desktop app is connected to a remote `helix-server` so browser redirects
+/// land locally and are forwarded to the remote server via `complete_mcp_oauth`.
+#[tauri::command]
+pub async fn start_local_oauth_loopback(
+    app: AppHandle,
+) -> Result<LocalOAuthLoopbackResult, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("Failed to bind local OAuth loopback listener: {}", e))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Failed to read local OAuth loopback port: {}", e))?
+        .port();
+    let listener_id = uuid::Uuid::new_v4().to_string();
+    let redirect_uri = format!("http://127.0.0.1:{}/callback", port);
+
+    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
+    {
+        let mut map = loopback_cancel_map().lock().await;
+        map.insert(listener_id.clone(), cancel_tx);
+    }
+
+    let lid = listener_id.clone();
+    tokio::spawn(async move {
+        let accept_fut = async {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut reader = BufReader::new(&mut stream);
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).await.is_err() {
+                    continue;
+                }
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            if line == "\r\n" || line == "\n" {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let target = request_line.split_whitespace().nth(1).unwrap_or("/");
+                let stream_ref = reader.into_inner();
+                if !target.starts_with("/callback") {
+                    let html = helix_core::mcp_oauth::McpOAuthManager::render_error_html(
+                        "Unknown callback path.",
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 404 Not Found\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        html.len(),
+                        html
+                    );
+                    let _ = stream_ref.write_all(resp.as_bytes()).await;
+                    let _ = stream_ref.flush().await;
+                    continue;
+                }
+
+                let callback_url = format!("http://127.0.0.1:{}{}", port, target);
+                let html = "<!doctype html><html><body style=\"font-family:system-ui;background:#0f172a;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;\"><div style=\"background:#1e293b;border:1px solid #334155;border-radius:12px;padding:24px;text-align:center;\"><h2 style=\"color:#16a34a;margin:0 0 8px;\">Authorization Captured</h2><p style=\"margin:0;color:#cbd5e1;\">Completing connection in Helix… You can close this tab.</p></div></body></html>";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    html.len(),
+                    html
+                );
+                let _ = stream_ref.write_all(resp.as_bytes()).await;
+                let _ = stream_ref.flush().await;
+
+                let _ = app.emit(
+                    "local-oauth-loopback-callback",
+                    serde_json::json!({
+                        "listenerId": lid,
+                        "callbackUrl": callback_url,
+                    }),
+                );
+                break;
+            }
+        };
+
+        tokio::select! {
+            _ = accept_fut => {}
+            _ = cancel_rx => {}
+            _ = tokio::time::sleep(std::time::Duration::from_secs(300)) => {}
+        }
+
+        let mut map = loopback_cancel_map().lock().await;
+        map.remove(&lid);
+    });
+
+    Ok(LocalOAuthLoopbackResult {
+        listener_id,
+        redirect_uri,
+    })
+}
+
+#[tauri::command]
+pub async fn cancel_local_oauth_loopback(listener_id: String) -> Result<(), String> {
+    let mut map = loopback_cancel_map().lock().await;
+    if let Some(tx) = map.remove(&listener_id) {
+        let _ = tx.send(());
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn list_secrets(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
