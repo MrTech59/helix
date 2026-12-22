@@ -3480,6 +3480,7 @@ function App() {
                     onOpenSession={(sid) =>
                       void handleOpenSessionById(sid, sess.project_id)
                     }
+                    onOpenUsageReport={() => setShowUsageReport(true)}
                     onOpenPullRequest={
                       sess.project_id
                         ? (link) => {

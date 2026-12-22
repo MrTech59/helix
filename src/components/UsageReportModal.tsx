@@ -1,9 +1,23 @@
-import { useEffect, useState } from "react";
-import { BarChart3, Clock, Database, Gauge, MessageSquare, X } from "lucide-react";
-import { getUsageReport } from "../api";
-import type { UsageReport, UsageTimeframe } from "../types";
+import { useCallback, useEffect, useState } from "react";
+import {
+  Activity,
+  BarChart3,
+  Clock,
+  Database,
+  Gauge,
+  MessageSquare,
+  RefreshCw,
+  X,
+} from "lucide-react";
+import { getProviderQuotas, getUsageReport } from "../api";
+import type {
+  ProviderQuotaReport,
+  UsageReport,
+  UsageTimeframe,
+} from "../types";
 import { cn } from "../lib/utils";
 import { formatCompactTokens, formatStatDuration } from "../utils/sessionStats";
+import { formatQuotaCountdown, getQuotaStatusTone } from "../utils/quotaFormat";
 import { Button } from "./ui/button";
 
 interface UsageReportModalProps {
@@ -26,6 +40,28 @@ export default function UsageReportModal({
   const [report, setReport] = useState<UsageReport | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [quotaReport, setQuotaReport] = useState<ProviderQuotaReport | null>(
+    null,
+  );
+  const [isLoadingQuotas, setIsLoadingQuotas] = useState(true);
+  const [quotaError, setQuotaError] = useState<string | null>(null);
+
+  const loadQuotas = useCallback(async (forceRefresh = false) => {
+    setIsLoadingQuotas(true);
+    setQuotaError(null);
+    try {
+      const data = await getProviderQuotas(forceRefresh);
+      setQuotaReport(data);
+    } catch (err) {
+      setQuotaError(String(err));
+    } finally {
+      setIsLoadingQuotas(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadQuotas(false);
+  }, [loadQuotas]);
 
   useEffect(() => {
     let cancelled = false;
@@ -112,7 +148,7 @@ export default function UsageReportModal({
               Loading usage report…
             </div>
           ) : report && report.totalTurns === 0 ? (
-            <div className="py-16 text-center space-y-1.5">
+            <div className="py-10 text-center space-y-1.5">
               <p className="text-sm font-medium">No recorded turns yet</p>
               <p className="text-xs text-muted-foreground">
                 Send prompts in any session to start tracking turns, steps,
@@ -295,6 +331,190 @@ export default function UsageReportModal({
               </div>
             </>
           ) : null}
+
+          <section
+            className="rounded-lg border border-border/70 bg-background/40 p-3.5 space-y-3"
+            aria-label="Provider Rate Limits & Quotas"
+            data-testid="usage-modal-quotas"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Activity className="h-3.5 w-3.5 text-primary" />
+                <h3 className="text-xs font-semibold">
+                  Provider Rate Limits &amp; Quotas
+                </h3>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label="Refresh provider quotas"
+                onClick={() => void loadQuotas(true)}
+                disabled={isLoadingQuotas}
+                className="h-7 px-2 text-[11px] gap-1.5"
+              >
+                <RefreshCw
+                  className={cn("h-3 w-3", isLoadingQuotas && "animate-spin")}
+                />
+                Refresh
+              </Button>
+            </div>
+
+            {quotaError && (
+              <div className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive">
+                {quotaError}
+              </div>
+            )}
+
+            {isLoadingQuotas && !quotaReport ? (
+              <div className="py-4 text-center text-xs text-muted-foreground">
+                Checking provider quota windows…
+              </div>
+            ) : quotaReport ? (() => {
+              const activeProviders = quotaReport.providers.filter(
+                (p) => p.windows.length > 0 || p.status === "rate_limited" || p.status === "error",
+              );
+              const unavailableProviders = quotaReport.providers.filter(
+                (p) => p.windows.length === 0 && p.status === "unavailable",
+              );
+
+              return (
+                <div className="space-y-3">
+                  {activeProviders.length > 0 ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {activeProviders.map((provider) => {
+                        const tone = getQuotaStatusTone(
+                          provider.status,
+                          provider.primaryUsedPercent,
+                        );
+                        const backoffCountdown = formatQuotaCountdown(
+                          null,
+                          provider.backoffUntil,
+                        );
+                        return (
+                          <div
+                            key={provider.provider}
+                            className="rounded-lg border border-border/60 bg-card/60 p-3 space-y-2.5"
+                            data-testid={`quota-card-${provider.provider}`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span
+                                  className={cn(
+                                    "h-2 w-2 rounded-full shrink-0",
+                                    tone.dotClass,
+                                  )}
+                                />
+                                <span className="text-xs font-semibold truncate">
+                                  {provider.label}
+                                </span>
+                                {provider.plan && (
+                                  <span className="px-1.5 py-0.5 rounded bg-muted text-[10px] font-medium text-muted-foreground uppercase">
+                                    {provider.plan}
+                                  </span>
+                                )}
+                              </div>
+                              <span
+                                className={cn(
+                                  "px-1.5 py-0.5 rounded-full border text-[10px] font-mono capitalize shrink-0",
+                                  tone.badgeClass,
+                                )}
+                              >
+                                {provider.status === "rate_limited"
+                                  ? "rate limited"
+                                  : typeof provider.primaryRemainingPercent ===
+                                      "number"
+                                    ? `${Math.round(provider.primaryRemainingPercent)}% left`
+                                    : provider.status}
+                              </span>
+                            </div>
+
+                            {provider.windows.length > 0 ? (
+                              <div className="space-y-2">
+                                {provider.windows.map((w) => {
+                                  const wTone = getQuotaStatusTone(
+                                    provider.status,
+                                    w.usedPercent,
+                                  );
+                                  const resetLabel = formatQuotaCountdown(
+                                    w.resetInSeconds,
+                                    w.resetsAt,
+                                  );
+                                  return (
+                                    <div key={w.id} className="space-y-1">
+                                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                                        <span className="text-muted-foreground truncate">
+                                          {w.label}
+                                        </span>
+                                        <span className="font-mono tabular-nums shrink-0 text-foreground/90">
+                                          {Math.round(w.usedPercent)}% used
+                                          {resetLabel
+                                            ? ` · resets in ${resetLabel}`
+                                            : ""}
+                                        </span>
+                                      </div>
+                                      <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                                        <div
+                                          className={cn(
+                                            "h-full rounded-full transition-all",
+                                            wTone.barClass,
+                                          )}
+                                          style={{
+                                            width: `${Math.min(100, Math.max(0, w.usedPercent))}%`,
+                                          }}
+                                        />
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <p className="text-[11px] text-muted-foreground">
+                                {provider.error ?? "No active quota windows."}
+                              </p>
+                            )}
+
+                            <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground pt-0.5">
+                              <span>
+                                Source: {provider.source.replace(/_/g, " ")}
+                                {provider.cached ? " (cached)" : ""}
+                              </span>
+                              {backoffCountdown && (
+                                <span className="text-amber-600 dark:text-amber-400">
+                                  Backoff: {backoffCountdown}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      No active provider quota credentials detected locally. Sign
+                      in to Claude Code, Codex, Gemini CLI, or Antigravity to view
+                      rate-limit windows.
+                    </p>
+                  )}
+
+                  {unavailableProviders.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] text-muted-foreground">
+                      <span>Not configured:</span>
+                      {unavailableProviders.map((p) => (
+                        <span
+                          key={p.provider}
+                          className="px-1.5 py-0.5 rounded bg-muted/50 text-[10px]"
+                          title={p.error ?? `${p.label} credentials not found`}
+                        >
+                          {p.label}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })() : null}
+          </section>
         </div>
       </div>
     </div>

@@ -87,6 +87,8 @@ import type {
   AttachmentDataResponse,
   AttachmentStorageStats,
   PromptAttachment,
+  ProviderQuotaReport,
+  ProviderQuotaSnapshot,
   PullRequestComment,
   PullRequestDetail,
   PullRequestListFilter,
@@ -2069,4 +2071,23 @@ export const updateServerUpdateConfig = (
   invoke("update_server_update_config", {
     autoUpdateEnabled,
     checkIntervalMinutes,
+  });
+
+// Provider Rate-Limit & Quota Inspection
+export const getProviderQuotas = (
+  forceRefresh = false,
+  provider?: string | null,
+): Promise<ProviderQuotaReport> =>
+  invoke("get_provider_quotas", {
+    forceRefresh,
+    provider: provider ?? null,
+  });
+
+export const getAgentProviderQuota = (
+  agentConnectionId: string,
+  forceRefresh = false,
+): Promise<ProviderQuotaSnapshot | null> =>
+  invoke("get_agent_provider_quota", {
+    agentConnectionId,
+    forceRefresh,
   });

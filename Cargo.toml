@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/helix-core", "crates/helix-server", "src-tauri"]
+members = ["crates/helix-core", "crates/helix-server", "crates/helix-cli", "src-tauri"]
 resolver = "2"
 
 [profile.dev]

@@ -195,6 +195,7 @@ pub struct AcpSessionManager {
     pub ssh_tunnels: Arc<crate::worker::SshTunnelManager>,
     pub remote_delegations: Arc<crate::worker::RemoteDelegationTracker>,
     pub worker_mcp: TokioMutex<Option<Arc<crate::worker::WorkerMcpServer>>>,
+    pub provider_quota: Arc<crate::provider_quota::ProviderQuotaService>,
 }
 
 impl Default for AcpSessionManager {
@@ -244,6 +245,7 @@ impl Default for AcpSessionManager {
             ssh_tunnels: Arc::new(crate::worker::SshTunnelManager::default()),
             remote_delegations: Arc::new(crate::worker::RemoteDelegationTracker::default()),
             worker_mcp: TokioMutex::new(None),
+            provider_quota: Arc::new(crate::provider_quota::ProviderQuotaService::default()),
         }
     }
 }
@@ -14465,4 +14467,394 @@ pub async fn list_remote_delegations(
         .remote_delegations
         .list_for_parent(&parent_session_id)
         .await
+}
+
+pub async fn get_provider_quotas(
+    acp_manager: &AcpSessionManager,
+    force_refresh: bool,
+    provider: Option<String>,
+) -> Result<crate::provider_quota::ProviderQuotaReport, String> {
+    let filter = match provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(
+            crate::provider_quota::ProviderQuotaKind::parse(raw)
+                .ok_or_else(|| format!("Unsupported quota provider '{}'", raw))?,
+        ),
+        None => None,
+    };
+    Ok(acp_manager
+        .provider_quota
+        .get_report(force_refresh, filter)
+        .await)
+}
+
+pub async fn get_agent_provider_quota(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    agent_connection_id: String,
+    force_refresh: bool,
+) -> Result<Option<crate::provider_quota::ProviderQuotaSnapshot>, String> {
+    let agent = fetch_agent_connection(db, &agent_connection_id).await?;
+    let Some(provider) = crate::provider_quota::detect_provider_for_agent(&agent) else {
+        return Ok(None);
+    };
+    Ok(Some(
+        acp_manager
+            .provider_quota
+            .get_provider_snapshot(provider, force_refresh)
+            .await,
+    ))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeadlessPermissionPolicy {
+    AllowAll,
+    ReadOnly,
+    DenyAll,
+    AllowTools(Vec<String>),
+}
+
+impl HeadlessPermissionPolicy {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let trimmed = raw.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        match lower.as_str() {
+            "allow-all" | "allow_all" | "allow" | "auto" => Ok(Self::AllowAll),
+            "read-only" | "read_only" | "readonly" => Ok(Self::ReadOnly),
+            "deny-all" | "deny_all" | "deny" | "none" => Ok(Self::DenyAll),
+            _ if lower.starts_with("allow:") => {
+                let tools: Vec<String> = trimmed[6..]
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if tools.is_empty() {
+                    Err("Permission policy 'allow:' requires at least one tool name".to_string())
+                } else {
+                    Ok(Self::AllowTools(tools))
+                }
+            }
+            _ => Err(format!(
+                "Invalid permission policy '{}'. Expected one of: allow-all, read-only, deny-all, allow:<tool1,tool2>",
+                raw
+            )),
+        }
+    }
+
+    pub fn allows(&self, kind: Option<&str>, tool_key: &str) -> bool {
+        match self {
+            Self::AllowAll => true,
+            Self::DenyAll => false,
+            Self::ReadOnly => is_read_only_tool(kind, tool_key),
+            Self::AllowTools(allowed) => {
+                let lower = tool_key.to_ascii_lowercase();
+                allowed.iter().any(|pattern| {
+                    let p = pattern.to_ascii_lowercase();
+                    p == "*" || p == lower || lower.contains(&p)
+                })
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeadlessPermissionDecision {
+    pub tool: String,
+    pub allowed: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeadlessPromptResult {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub acp_session_id: String,
+    pub output_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+    #[serde(default)]
+    pub permission_decisions: Vec<HeadlessPermissionDecision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Value>,
+}
+
+pub async fn resolve_agent_by_id_or_name(
+    db: &Db,
+    agent_selector: Option<&str>,
+) -> Result<AgentConnection, String> {
+    let connections = list_agent_connections(db).await?;
+    if let Some(sel) = agent_selector.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(found) = connections.iter().find(|a| a.id == sel) {
+            return Ok(found.clone());
+        }
+        let lower = sel.to_ascii_lowercase();
+        if let Some(found) = connections
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase() == lower)
+        {
+            return Ok(found.clone());
+        }
+        if let Some(found) = connections
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase().contains(&lower))
+        {
+            return Ok(found.clone());
+        }
+        return Err(format!(
+            "No configured agent matched '{}'. Available agents: {}",
+            sel,
+            if connections.is_empty() {
+                "(none)".to_string()
+            } else {
+                connections
+                    .iter()
+                    .map(|a| format!("{} ({})", a.name, a.id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        ));
+    }
+
+    if let Some(default_id) = fetch_default_agent_id(db).await {
+        if let Some(found) = connections.iter().find(|a| a.id == default_id) {
+            return Ok(found.clone());
+        }
+    }
+    connections
+        .into_iter()
+        .next()
+        .ok_or_else(|| "No agent connection configured. Add an agent in Helix first.".to_string())
+}
+
+pub async fn run_headless_acp_prompt<F>(
+    db: &Db,
+    secret_store: &crate::secrets::SecretStore,
+    agent: &AgentConnection,
+    working_dir: String,
+    prompt: String,
+    permission_policy: HeadlessPermissionPolicy,
+    config_overrides: HashMap<String, String>,
+    timeout: std::time::Duration,
+    on_update: F,
+) -> Result<HeadlessPromptResult, String>
+where
+    F: Fn(&SessionUpdate) + Send + Sync + 'static,
+{
+    let stderr_tail: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+    let stderr_buf = stderr_tail.clone();
+    let on_stderr: StderrCallback = Arc::new(move |line: String| {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = stderr_buf.lock() {
+            guard.push(trimmed.to_string());
+            if guard.len() > 8 {
+                let overflow = guard.len() - 8;
+                guard.drain(0..overflow);
+            }
+        }
+    });
+
+    let format_stderr_suffix = || -> String {
+        let lines = stderr_tail
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        if lines.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " (last stderr: {})",
+                lines.last().cloned().unwrap_or_default()
+            )
+        }
+    };
+
+    let client = build_acp_client(
+        db,
+        secret_store,
+        agent,
+        Some(working_dir.clone()),
+        Some(on_stderr),
+    )
+    .await?;
+
+    let init_timeout = std::time::Duration::from_secs(30);
+    match tokio::time::timeout(init_timeout, client.initialize()).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => {
+            let _ = client.close().await;
+            return Err(format!("{}{}", e, format_stderr_suffix()));
+        }
+        Err(_) => {
+            let _ = client.close().await;
+            return Err(format!(
+                "Timed out waiting for ACP initialize after {}s{}",
+                init_timeout.as_secs(),
+                format_stderr_suffix()
+            ));
+        }
+    }
+
+    let new_res = match tokio::time::timeout(init_timeout, client.session_new(working_dir)).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(e)) => {
+            let _ = client.close().await;
+            return Err(format!("{}{}", e, format_stderr_suffix()));
+        }
+        Err(_) => {
+            let _ = client.close().await;
+            return Err(format!(
+                "ACP initialize succeeded, but session/new timed out after {}s{}",
+                init_timeout.as_secs(),
+                format_stderr_suffix()
+            ));
+        }
+    };
+
+    for (config_id, value) in config_overrides {
+        let _ = client
+            .set_config_option(new_res.session_id.clone(), config_id, value)
+            .await;
+    }
+
+    let reply_buf: Arc<StdMutex<String>> = Arc::new(StdMutex::new(String::new()));
+    let usage_buf: Arc<StdMutex<Option<Value>>> = Arc::new(StdMutex::new(None));
+    let decisions_buf: Arc<StdMutex<Vec<HeadlessPermissionDecision>>> =
+        Arc::new(StdMutex::new(Vec::new()));
+
+    let reply_buf_cb = reply_buf.clone();
+    let usage_buf_cb = usage_buf.clone();
+    let decisions_cb = decisions_buf.clone();
+    let policy_cb = permission_policy.clone();
+
+    let on_server_request: ServerRequestHandler =
+        Arc::new(move |method: String, params: Value| {
+            let decisions = decisions_cb.clone();
+            let policy = policy_cb.clone();
+            Box::pin(async move {
+                if method == "session/request_permission" {
+                    let parsed: PermissionRequestParams =
+                        serde_json::from_value(params).unwrap_or(PermissionRequestParams {
+                            session_id: String::new(),
+                            tool_call: None,
+                            options: Vec::new(),
+                        });
+                    let tool_name = parsed
+                        .tool_call
+                        .as_ref()
+                        .and_then(|tc| tc.get("name").or_else(|| tc.get("title")))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown_tool")
+                        .to_string();
+                    let kind = parsed
+                        .tool_call
+                        .as_ref()
+                        .and_then(|tc| tc.get("kind"))
+                        .and_then(|v| v.as_str());
+
+                    let allowed = policy.allows(kind, &tool_name);
+                    if let Ok(mut guard) = decisions.lock() {
+                        guard.push(HeadlessPermissionDecision {
+                            tool: tool_name.clone(),
+                            allowed,
+                            reason: format!("{:?}", policy),
+                        });
+                    }
+
+                    if allowed {
+                        let option_id = parsed
+                            .options
+                            .iter()
+                            .find(|o| {
+                                o.kind
+                                    .as_deref()
+                                    .map(|k| k.contains("allow"))
+                                    .unwrap_or(false)
+                            })
+                            .or_else(|| parsed.options.first())
+                            .map(|o| o.option_id.clone());
+                        if let Some(opt_id) = option_id {
+                            return Ok(serde_json::json!({
+                                "outcome": {
+                                    "outcome": "selected",
+                                    "optionId": opt_id
+                                }
+                            }));
+                        }
+                    }
+
+                    if let Some(reject_id) = pick_reject_option_id(&parsed.options) {
+                        return Ok(serde_json::json!({
+                            "outcome": {
+                                "outcome": "selected",
+                                "optionId": reject_id
+                            }
+                        }));
+                    }
+                    Ok(serde_json::json!({
+                        "outcome": {
+                            "outcome": "cancelled"
+                        }
+                    }))
+                } else {
+                    Err((-32601, format!("Method not supported: {}", method)))
+                }
+            })
+        });
+
+    let acp_session_id = new_res.session_id.clone();
+    let prompt_res = tokio::time::timeout(
+        timeout,
+        client.prompt_streaming_with_handlers(
+            new_res.session_id,
+            prompt,
+            move |update| {
+                match &update {
+                    SessionUpdate::TextDelta { delta } => {
+                        if let Ok(mut guard) = reply_buf_cb.lock() {
+                            guard.push_str(delta);
+                        }
+                    }
+                    SessionUpdate::Usage { usage } => {
+                        if let Ok(mut guard) = usage_buf_cb.lock() {
+                            *guard = Some(usage.clone());
+                        }
+                    }
+                    _ => {}
+                }
+                on_update(&update);
+            },
+            Some(on_server_request),
+            None,
+        ),
+    )
+    .await;
+
+    let _ = client.close().await;
+
+    match prompt_res {
+        Ok(Ok(res)) => {
+            let output_text = reply_buf.lock().map(|g| g.clone()).unwrap_or_default();
+            let usage = usage_buf.lock().map(|g| g.clone()).unwrap_or(None);
+            let permission_decisions = decisions_buf.lock().map(|g| g.clone()).unwrap_or_default();
+            Ok(HeadlessPromptResult {
+                agent_id: agent.id.clone(),
+                agent_name: agent.name.clone(),
+                acp_session_id,
+                output_text,
+                stop_reason: res.stop_reason,
+                permission_decisions,
+                usage,
+            })
+        }
+        Ok(Err(e)) => Err(format!("{}{}", e, format_stderr_suffix())),
+        Err(_) => Err(format!(
+            "Timed out waiting for agent response after {}s{}",
+            timeout.as_secs(),
+            format_stderr_suffix()
+        )),
+    }
 }

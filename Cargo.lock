@@ -2125,6 +2125,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "helix-cli"
+version = "0.1.87"
+dependencies = [
+ "axum",
+ "chrono",
+ "futures",
+ "helix-core",
+ "helix-server",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.26.2",
+ "uuid",
+]
+
+[[package]]
 name = "helix-core"
 version = "0.1.87"
 dependencies = [

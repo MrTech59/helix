@@ -630,6 +630,8 @@ pub fn run() {
             commands::set_coordinator_advertise_url,
             commands::delegate_remote_task,
             commands::list_remote_delegations,
+            commands::get_provider_quotas,
+            commands::get_agent_provider_quota,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

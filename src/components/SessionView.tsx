@@ -111,6 +111,7 @@ import VoiceInputButton, {
   type VoiceInputState,
 } from "./VoiceInputButton";
 import VoiceWaveform from "./VoiceWaveform";
+import ProviderQuotaBadge from "./ProviderQuotaBadge";
 import TeamworkDagGraph, {
   computeDagStages,
 } from "./teamwork/TeamworkDagGraph";
@@ -461,6 +462,7 @@ interface SessionViewProps {
   initialTeamwork?: boolean;
   onConsumeInitialDraft?: () => void;
   onOpenAgents?: () => void;
+  onOpenUsageReport?: () => void;
   onOpenSettingsTab?: (tab: "macros" | "skills") => void;
   onOpenSession?: (sessionId: string) => void;
   onOpenPullRequest?: (link: import("../types").SessionSourceControlLink) => void;
@@ -744,6 +746,7 @@ export default function SessionView({
   initialTeamwork,
   onConsumeInitialDraft,
   onOpenAgents,
+  onOpenUsageReport,
   onOpenSettingsTab,
   onOpenSession,
   onOpenPullRequest,
@@ -8722,12 +8725,13 @@ export default function SessionView({
                 sessionStats.totalTokens > 0 ||
                 sessionStats.contextSize !== null ||
                 hasDevinInsights;
-              if (!hasStats) return null;
+              if (!hasStats && !selectedAgentId) return null;
               const derived = computeDerivedStats(sessionStats);
               const turnsLabel = `${sessionStats.turns} ${sessionStats.turns === 1 ? "turn" : "turns"}`;
               const stepsLabel = `${sessionStats.steps} ${sessionStats.steps === 1 ? "step" : "steps"}`;
               return (
-                <div className="w-full flex flex-wrap items-center justify-between sm:justify-start gap-x-2.5 gap-y-0.5 sm:gap-3 px-1.5 pt-1.5 text-[10px] sm:text-[11px] text-muted-foreground">
+                <div className="w-full flex flex-wrap items-center justify-between sm:justify-start gap-x-2.5 gap-y-0.5 sm:gap-3 px-1.5 pt-1.5 text-[10px] sm:text-[11px] text-muted-foreground empty:hidden">
+                  {hasStats && (
                   <div className="relative">
                     <button
                       type="button"
@@ -8868,6 +8872,7 @@ export default function SessionView({
                       </div>
                     )}
                   </div>
+                  )}
 
                   {sessionStats.totalTokens > 0 && (
                     <span className="inline-flex items-center gap-1 font-mono">
@@ -8944,6 +8949,11 @@ export default function SessionView({
                       <span>{derived.contextPercent}%</span>
                     </span>
                   )}
+
+                  <ProviderQuotaBadge
+                    agentConnectionId={selectedAgentId}
+                    onOpenUsageReport={onOpenUsageReport}
+                  />
                 </div>
               );
             })()}

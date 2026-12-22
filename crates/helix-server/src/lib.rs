@@ -2440,6 +2440,20 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "get_provider_quotas" => {
+            let force_refresh = opt_bool_arg(args, "forceRefresh")?.unwrap_or(false);
+            let provider = opt_str_arg(args, "provider");
+            let res = service::get_provider_quotas(acp, force_refresh, provider).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_agent_provider_quota" => {
+            let agent_connection_id = str_arg(args, "agentConnectionId")?;
+            let force_refresh = opt_bool_arg(args, "forceRefresh")?.unwrap_or(false);
+            let res =
+                service::get_agent_provider_quota(db, acp, agent_connection_id, force_refresh)
+                    .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "respond_app_control" => {
             let result = args
                 .get("result")

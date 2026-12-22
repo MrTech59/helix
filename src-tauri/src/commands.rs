@@ -3439,3 +3439,28 @@ pub async fn list_remote_delegations(
 ) -> Result<Vec<helix_core::worker::RemoteDelegationSnapshot>, String> {
     Ok(service::list_remote_delegations(&acp_manager, parent_session_id).await)
 }
+
+#[tauri::command]
+pub async fn get_provider_quotas(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    force_refresh: Option<bool>,
+    provider: Option<String>,
+) -> Result<helix_core::provider_quota::ProviderQuotaReport, String> {
+    service::get_provider_quotas(&acp_manager, force_refresh.unwrap_or(false), provider).await
+}
+
+#[tauri::command]
+pub async fn get_agent_provider_quota(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    agent_connection_id: String,
+    force_refresh: Option<bool>,
+) -> Result<Option<helix_core::provider_quota::ProviderQuotaSnapshot>, String> {
+    service::get_agent_provider_quota(
+        &db,
+        &acp_manager,
+        agent_connection_id,
+        force_refresh.unwrap_or(false),
+    )
+    .await
+}

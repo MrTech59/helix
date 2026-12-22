@@ -12,6 +12,7 @@ pub mod internal_mcp_http;
 pub mod mcp_proxy;
 pub mod memory;
 pub mod models;
+pub mod provider_quota;
 pub mod secrets;
 pub mod secrets_mcp;
 pub mod service;

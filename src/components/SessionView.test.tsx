@@ -40,6 +40,7 @@ vi.mock("../api", () => ({
   deleteTeamPreset: vi.fn(),
   deleteTeamworkTask: vi.fn(),
   forkSession: vi.fn(),
+  getAgentProviderQuota: vi.fn().mockResolvedValue(null),
   generateTeamPreset: vi.fn(),
   getTeamworkRunSnapshot: vi.fn(),
   listTeamPresets: vi.fn().mockResolvedValue([]),

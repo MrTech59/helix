@@ -613,6 +613,50 @@ export interface UsageReport {
   topSessions: SessionUsageSummary[];
 }
 
+export type ProviderQuotaKind = "claude" | "codex" | "gemini" | "antigravity";
+
+export type QuotaStatus =
+  | "ok"
+  | "warning"
+  | "exhausted"
+  | "rate_limited"
+  | "unavailable"
+  | "error";
+
+export interface QuotaWindow {
+  id: string;
+  label: string;
+  usedPercent: number;
+  remainingPercent: number;
+  resetsAt?: string | null;
+  resetInSeconds?: number | null;
+  limit?: number | null;
+  remaining?: number | null;
+  unit?: string | null;
+}
+
+export interface ProviderQuotaSnapshot {
+  provider: ProviderQuotaKind;
+  label: string;
+  status: QuotaStatus;
+  plan?: string | null;
+  accountLabel?: string | null;
+  source: string;
+  windows: QuotaWindow[];
+  primaryUsedPercent?: number | null;
+  primaryRemainingPercent?: number | null;
+  primaryResetsAt?: string | null;
+  fetchedAt: string;
+  cached: boolean;
+  backoffUntil?: string | null;
+  error?: string | null;
+}
+
+export interface ProviderQuotaReport {
+  providers: ProviderQuotaSnapshot[];
+  updatedAt: string;
+}
+
 export interface MemoryConfig {
   provider: "local" | "hindsight" | "none" | string;
   retrievalMode: "mcp" | "auto_recall" | "both" | "manual" | string;
