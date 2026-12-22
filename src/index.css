@@ -130,8 +130,6 @@ html[data-glass="true"] .bg-popover {
 }
 
 html[data-glass="true"] [role="dialog"].bg-card,
-html[data-glass="true"] [role="dialog"].bg-background,
-html[data-glass="true"] [role="dialog"] > .bg-background,
 html[data-glass="true"] [role="dialog"] > .bg-card {
   background-color: hsl(var(--popover) / var(--glass-popover-opacity, 0.78));
   backdrop-filter: blur(calc(var(--glass-blur, 14px) * 1.25)) saturate(1.35);
@@ -139,6 +137,13 @@ html[data-glass="true"] [role="dialog"] > .bg-card {
   box-shadow:
     inset 0 1px 0 hsl(var(--foreground) / 0.08),
     0 24px 48px -12px rgb(0 0 0 / 0.45);
+}
+
+/* Full-height settings/dialog panels keep an opaque background even under
+   glass themes so scrollable content stays readable on small screens. */
+html[data-glass="true"] [role="dialog"].bg-background,
+html[data-glass="true"] [role="dialog"] > .bg-background {
+  background-color: hsl(var(--background));
 }
 
 html[data-glass="true"] .border-border {

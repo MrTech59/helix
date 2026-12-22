@@ -649,10 +649,25 @@ export default function SettingsModal({
         </div>
 
         <div className="flex flex-1 min-h-0 flex-col sm:flex-row">
+          <div className="sm:hidden shrink-0 border-b border-border bg-muted/20 p-2">
+            <SearchableConfigSelect
+              ariaLabel="Settings section"
+              optionName="Settings section"
+              choices={tabs.map((tab) => ({
+                value: tab.id,
+                name: tab.label,
+              }))}
+              value={activeTab}
+              alwaysShowSearch
+              variant="compact"
+              triggerClassName="h-9 w-full px-2.5 rounded-md border-border text-xs"
+              onChange={(value) => setActiveTab(value as SettingsTab)}
+            />
+          </div>
           <nav
             role="tablist"
             aria-label="Settings sections"
-            className="w-full sm:w-44 shrink-0 border-b sm:border-b-0 sm:border-r border-border bg-muted/20 p-2 flex sm:flex-col gap-1 overflow-x-auto no-scrollbar sm:overflow-visible whitespace-nowrap"
+            className="hidden sm:flex sm:w-44 shrink-0 border-r border-border bg-muted/20 p-2 sm:flex-col gap-1 whitespace-nowrap"
           >
             {tabs.map((tab) => {
               const Icon = tab.icon;

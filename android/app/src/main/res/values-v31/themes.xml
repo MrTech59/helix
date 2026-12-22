@@ -6,4 +6,11 @@
         <item name="android:windowSplashScreenIconBackgroundColor">@color/helix_background</item>
         <item name="android:windowSplashScreenAnimationDuration">300</item>
     </style>
+
+    <style name="Theme.Helix.Light" parent="Theme.Helix.Light.Base">
+        <item name="android:windowSplashScreenBackground">@color/helix_background_light</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_helix_logo</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/helix_background_light</item>
+        <item name="android:windowSplashScreenAnimationDuration">300</item>
+    </style>
 </resources>

@@ -85,6 +85,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  delete window.HelixAndroid;
   resetDocumentState();
 });
 
@@ -681,6 +682,48 @@ describe("applyThemeToDocument", () => {
     unsubscribe();
     applyThemeToDocument(DEFAULT_APPEARANCE, { prefersDark: true });
     expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it("pushes resolved polarity and background color to the Android host", () => {
+    const setTheme = vi.fn();
+    window.HelixAndroid = { setTheme };
+
+    applyThemeToDocument(DEFAULT_APPEARANCE, { prefersDark: true });
+    expect(setTheme).toHaveBeenLastCalledWith(true, "#060b14");
+
+    applyThemeToDocument(
+      { ...DEFAULT_APPEARANCE, colorMode: "light" },
+      { prefersDark: true },
+    );
+    expect(setTheme).toHaveBeenLastCalledWith(false, "#ffffff");
+
+    applyThemeToDocument(
+      { ...DEFAULT_APPEARANCE, darkPreset: "tokyo-night" },
+      { prefersDark: true },
+    );
+    expect(setTheme).toHaveBeenLastCalledWith(true, "#161722");
+  });
+
+  it("pushes previewed custom theme backgrounds and ignores bridge failures", () => {
+    const setTheme = vi.fn();
+    window.HelixAndroid = { setTheme };
+
+    const custom = clonePresetToCustomTheme("tron-grid", "Android Custom");
+    custom.overrides = { background: "220 50% 10%" };
+    previewCustomThemeOnDocument(custom, DEFAULT_APPEARANCE);
+    expect(setTheme).toHaveBeenLastCalledWith(true, hslToHex("220 50% 10%"));
+
+    setTheme.mockImplementation(() => {
+      throw new Error("bridge unavailable");
+    });
+    expect(() =>
+      applyThemeToDocument(DEFAULT_APPEARANCE, { prefersDark: true }),
+    ).not.toThrow();
+
+    delete window.HelixAndroid;
+    expect(() =>
+      applyThemeToDocument(DEFAULT_APPEARANCE, { prefersDark: true }),
+    ).not.toThrow();
   });
 
   it("reset then apply restores default theme and accent overrides", () => {

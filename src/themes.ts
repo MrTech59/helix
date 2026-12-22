@@ -8,6 +8,8 @@
  * token contract in tailwind.config.js (`hsl(var(--token))`).
  */
 
+import { getAndroidBridge } from "./androidBridge";
+
 export type ColorMode = "system" | "dark" | "light";
 export type ThemePolarity = "dark" | "light";
 
@@ -1338,6 +1340,24 @@ function setMetaThemeColor(hex: string): void {
   meta.setAttribute("content", hex);
 }
 
+/**
+ * Push the resolved background/polarity to the Android host so status bar
+ * icons, navigation bar, WebView background, and cold-start chrome match the
+ * active Helix theme.
+ */
+function syncNativeAndroidTheme(
+  polarity: ThemePolarity,
+  metaThemeColor: string,
+): void {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.setTheme !== "function") return;
+  try {
+    bridge.setTheme(polarity === "dark", metaThemeColor);
+  } catch {
+    // Native chrome sync is best-effort; DOM theming already succeeded.
+  }
+}
+
 function applyResolvedPresetToDom(
   preset: ThemePreset,
   polarity: ThemePolarity,
@@ -1382,6 +1402,7 @@ function applyResolvedPresetToDom(
     }
     setMetaThemeColor(preset.metaThemeColor);
   }
+  syncNativeAndroidTheme(polarity, preset.metaThemeColor);
 
   themeRevision += 1;
   lastResolved = { polarity, preset, accent, revision: themeRevision };

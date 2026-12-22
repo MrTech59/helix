@@ -23,6 +23,12 @@
       var root = document.documentElement;
       var body = document.body;
       var dark = root.classList.contains("dark");
+      var meta = document.querySelector('meta[name="theme-color"]');
+      var hex = meta ? String(meta.getAttribute("content") || "") : "";
+      if (/^#[0-9a-f]{6}$/i.test(hex)) {
+        bridge.setTheme(dark, hex);
+        return;
+      }
       var color =
         parseRgb(body ? window.getComputedStyle(body).backgroundColor : "") ||
         parseRgb(root ? window.getComputedStyle(root).backgroundColor : "");

@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -75,14 +76,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val savedTheme = HelixThemePreferences.load(applicationContext)
+        if (savedTheme != null && !savedTheme.dark) {
+            setTheme(R.style.Theme_Helix_Light)
+        }
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         window.isNavigationBarContrastEnforced = false
+        savedTheme?.let { window.setBackgroundDrawable(ColorDrawable(it.color)) }
         setContentView(R.layout.activity_main)
         root = findViewById(R.id.root)
         notifications = HelixNotifications(applicationContext)
         applyWindowInsets()
         createWebView()
+        savedTheme?.let { applyThemeChrome(it.dark, it.color) }
         webView.addJavascriptInterface(HelixBridge(this, notifications), "HelixAndroid")
         setupBackHandling()
         loadInitialContent(intent, savedInstanceState == null)
@@ -479,19 +486,25 @@ class MainActivity : AppCompatActivity() {
 
     fun applyWebTheme(dark: Boolean, cssColor: String) {
         val color = ThemeColorParser.parse(cssColor) ?: return
+        HelixThemePreferences.save(applicationContext, dark, color)
         runOnUiThread {
-            root.setBackgroundColor(color)
-            window.decorView.setBackgroundColor(color)
-            webView.setBackgroundColor(color)
-            val controller = WindowCompat.getInsetsController(window, window.decorView)
-            controller.isAppearanceLightStatusBars = !dark
-            controller.isAppearanceLightNavigationBars = !dark
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                @Suppress("DEPRECATION")
-                window.statusBarColor = color
-                @Suppress("DEPRECATION")
-                window.navigationBarColor = color
-            }
+            applyThemeChrome(dark, color)
+        }
+    }
+
+    private fun applyThemeChrome(dark: Boolean, color: Int) {
+        root.setBackgroundColor(color)
+        window.decorView.setBackgroundColor(color)
+        window.setBackgroundDrawable(ColorDrawable(color))
+        webView.setBackgroundColor(color)
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = !dark
+        controller.isAppearanceLightNavigationBars = !dark
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            @Suppress("DEPRECATION")
+            window.statusBarColor = color
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = color
         }
     }
 

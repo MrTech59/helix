@@ -18,6 +18,15 @@
 
     <style name="Theme.Helix" parent="Theme.Helix.Base" />
 
+    <style name="Theme.Helix.Light.Base" parent="Theme.Helix.Base">
+        <item name="android:windowBackground">@drawable/launch_background_light</item>
+        <item name="android:colorBackground">@color/helix_background_light</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+
+    <style name="Theme.Helix.Light" parent="Theme.Helix.Light.Base" />
+
     <style name="Theme.Helix.Scanner" parent="Theme.Helix.Base">
         <item name="android:windowBackground">@android:color/black</item>
         <item name="android:colorBackground">@android:color/black</item>

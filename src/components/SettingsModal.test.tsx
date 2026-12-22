@@ -161,6 +161,32 @@ vi.mock("../api", () => ({
 }));
 
 describe("SettingsModal", () => {
+  it("provides a mobile settings section picker that reaches Appearance", async () => {
+    const user = userEvent.setup();
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Settings section" }));
+    await user.click(screen.getByRole("option", { name: "Appearance" }));
+
+    expect(
+      screen.getByText(
+        "Customize color mode, theme palette, accent color, and interface scale.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Tron Grid" })).toBeInTheDocument();
+  });
+
   it("switches tabs, toggles chat settings, configures memory provider, and resets defaults", async () => {
     const user = userEvent.setup();
     const onUpdateSettings = vi.fn();
