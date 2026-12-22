@@ -12,6 +12,7 @@ vi.mock("../../api", async () => {
     updateIssueState: vi.fn(),
     commentIssue: vi.fn(),
     startSessionFromIssue: vi.fn(),
+    listSourceControlRateLimits: vi.fn(),
   };
 });
 
@@ -27,6 +28,7 @@ const ADO_CAPS = {
 describe("IssuesPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(api.listSourceControlRateLimits).mockResolvedValue([]);
     vi.mocked(api.listIssues).mockResolvedValue({
       items: [
         {
@@ -159,5 +161,63 @@ describe("IssuesPanel", () => {
     expect(await screen.findByRole("heading", { level: 2, name: "Repro Steps" })).toBeInTheDocument();
     expect(screen.queryByText(/hidden/)).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 3, name: "Followup" })).toBeInTheDocument();
+  });
+
+  it("passes forceRefresh: true on manual Refresh in list and detail views and displays rate-limit status", async () => {
+    vi.mocked(api.listSourceControlRateLimits).mockResolvedValue([
+      {
+        provider: "azure_devops",
+        host: "dev.azure.com",
+        resource: "rest",
+        limit: 1000,
+        remaining: 50,
+        resetAt: null,
+        isRateLimited: false,
+        retryAfterSecs: null,
+        updatedAt: new Date().toISOString(),
+      },
+    ]);
+
+    render(
+      <IssuesPanel
+        projectId="proj-1"
+        binding={{
+          projectId: "proj-1",
+          provider: "azure_devops",
+          host: "dev.azure.com",
+          repoPath: "myorg/MyProj/my-repo",
+          issueScope: "myorg/MyProj",
+          defaultBranch: "main",
+          autoDetected: true,
+          enabled: true,
+          updatedAt: "",
+        }}
+      />,
+    );
+
+    expect(await screen.findByText("Fix billing timeout")).toBeInTheDocument();
+    expect(api.listIssues).toHaveBeenCalledWith(
+      "proj-1",
+      expect.objectContaining({ state: "open" }),
+    );
+    expect(await screen.findByRole("status")).toHaveTextContent(/50\/1,000 remaining/i);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh issues" }));
+    await waitFor(() => {
+      expect(api.listIssues).toHaveBeenLastCalledWith(
+        "proj-1",
+        expect.objectContaining({ state: "open" }),
+        true,
+      );
+    });
+
+    fireEvent.click(screen.getByText("Fix billing timeout"));
+    expect(await screen.findByText("Repro steps for timeout")).toBeInTheDocument();
+    expect(api.getIssue).toHaveBeenCalledWith("proj-1", "1001");
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh issue" }));
+    await waitFor(() => {
+      expect(api.getIssue).toHaveBeenLastCalledWith("proj-1", "1001", true);
+    });
   });
 });

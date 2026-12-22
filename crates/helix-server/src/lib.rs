@@ -3254,14 +3254,20 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 str_arg(args, "host")?,
                 opt_str_arg(args, "authMode").unwrap_or_else(|| "auto".to_string()),
                 opt_str_arg(args, "tokenRef").unwrap_or_default(),
+                opt_str_arg(args, "appId"),
+                opt_str_arg(args, "installationId"),
                 args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "delete_source_control_config" => {
-            service::delete_source_control_config(db, str_arg(args, "id")?).await?;
+            service::delete_source_control_config(db, acp, str_arg(args, "id")?).await?;
             Ok(Value::Null)
+        }
+        "list_source_control_rate_limits" => {
+            let res = service::list_source_control_rate_limits(acp).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "test_source_control_connection" => {
             let res = service::test_source_control_connection(
@@ -3299,6 +3305,7 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         "update_project_source_control" => {
             let res = service::update_project_source_control(
                 db,
+                acp,
                 str_arg(args, "projectId")?,
                 str_arg(args, "provider")?,
                 str_arg(args, "host")?,
@@ -3311,22 +3318,30 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "delete_project_source_control" => {
-            service::delete_project_source_control(db, str_arg(args, "projectId")?).await?;
+            service::delete_project_source_control(db, acp, str_arg(args, "projectId")?).await?;
             Ok(Value::Null)
         }
         "list_pull_requests" => {
             let filter: Option<helix_core::source_control::PullRequestListFilter> = args
                 .get("filter")
                 .and_then(|v| serde_json::from_value(v.clone()).ok());
-            let res =
-                service::list_pull_requests(db, acp, str_arg(args, "projectId")?, filter).await?;
+            let force_refresh = args.get("forceRefresh").and_then(|v| v.as_bool());
+            let res = service::list_pull_requests(
+                db,
+                acp,
+                str_arg(args, "projectId")?,
+                filter,
+                force_refresh,
+            )
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "list_all_pull_requests" => {
             let filter: Option<helix_core::source_control::CrossProjectPullRequestFilter> = args
                 .get("filter")
                 .and_then(|v| serde_json::from_value(v.clone()).ok());
-            let res = service::list_all_pull_requests(db, acp, filter).await?;
+            let force_refresh = args.get("forceRefresh").and_then(|v| v.as_bool());
+            let res = service::list_all_pull_requests(db, acp, filter, force_refresh).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "get_pull_request" => {
@@ -3334,8 +3349,15 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 .get("number")
                 .and_then(|v| v.as_u64())
                 .ok_or_else(|| "Missing 'number'".to_string())?;
-            let res =
-                service::get_pull_request(db, acp, str_arg(args, "projectId")?, number).await?;
+            let force_refresh = args.get("forceRefresh").and_then(|v| v.as_bool());
+            let res = service::get_pull_request(
+                db,
+                acp,
+                str_arg(args, "projectId")?,
+                number,
+                force_refresh,
+            )
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "get_pull_request_diff" => {
@@ -3343,9 +3365,15 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 .get("number")
                 .and_then(|v| v.as_u64())
                 .ok_or_else(|| "Missing 'number'".to_string())?;
-            let res =
-                service::get_pull_request_diff(db, acp, str_arg(args, "projectId")?, number)
-                    .await?;
+            let force_refresh = args.get("forceRefresh").and_then(|v| v.as_bool());
+            let res = service::get_pull_request_diff(
+                db,
+                acp,
+                str_arg(args, "projectId")?,
+                number,
+                force_refresh,
+            )
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "create_pull_request" => {
@@ -3512,15 +3540,25 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let filter: Option<helix_core::source_control::IssueListFilter> = args
                 .get("filter")
                 .and_then(|v| serde_json::from_value(v.clone()).ok());
-            let res = service::list_issues(db, acp, str_arg(args, "projectId")?, filter).await?;
+            let force_refresh = args.get("forceRefresh").and_then(|v| v.as_bool());
+            let res = service::list_issues(
+                db,
+                acp,
+                str_arg(args, "projectId")?,
+                filter,
+                force_refresh,
+            )
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "get_issue" => {
+            let force_refresh = args.get("forceRefresh").and_then(|v| v.as_bool());
             let res = service::get_issue(
                 db,
                 acp,
                 str_arg(args, "projectId")?,
                 str_arg(args, "key")?,
+                force_refresh,
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

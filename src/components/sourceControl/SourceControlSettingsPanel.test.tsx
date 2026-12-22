@@ -123,4 +123,119 @@ describe("SourceControlSettingsPanel", () => {
       );
     });
   });
+
+  it("configures GitHub App auth via SearchableConfigSelect, saves App ID, Installation ID, and PEM secret, and runs Test Connection", async () => {
+    vi.mocked(api.listSecrets).mockResolvedValue([
+      {
+        id: "sec-pem-1",
+        name: "github-app-pem",
+        description: "GitHub App private key",
+        created_at: "",
+        updated_at: "",
+        used_by: [],
+      },
+    ]);
+
+    let savedConfig = {
+      id: "cfg-gh-1",
+      provider: "github",
+      host: "github.com",
+      authMode: "auto",
+      tokenRef: "",
+      appId: null as string | null,
+      installationId: null as string | null,
+      enabled: true,
+      createdAt: "",
+      updatedAt: "",
+    };
+
+    vi.mocked(api.listSourceControlConfigs).mockImplementation(async () => [savedConfig]);
+    vi.mocked(api.upsertSourceControlConfig).mockImplementation(
+      async (provider, host, authMode, tokenRef, enabled, appId, installationId) => {
+        savedConfig = {
+          ...savedConfig,
+          provider,
+          host,
+          authMode,
+          tokenRef,
+          enabled,
+          appId: appId ?? null,
+          installationId: installationId ?? null,
+        };
+        return savedConfig;
+      },
+    );
+    vi.mocked(api.testSourceControlConnection).mockResolvedValue({
+      ok: true,
+      provider: "github",
+      host: "github.com",
+      account: "github-app",
+      source: "github_app",
+      detail: "Authenticated via GitHub App installation token.",
+    });
+
+    const { container } = render(<SourceControlSettingsPanel />);
+    expect(await screen.findByText("github.com")).toBeInTheDocument();
+    expect(container.querySelectorAll("select")).toHaveLength(0);
+
+    // Select GitHub App auth mode via SearchableConfigSelect
+    fireEvent.click(screen.getByRole("button", { name: "Auth mode for github.com" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "GitHub App (Installation Token)" }),
+    );
+
+    await waitFor(() => {
+      expect(api.upsertSourceControlConfig).toHaveBeenCalledWith(
+        "github",
+        "github.com",
+        "github_app",
+        "",
+        true,
+        null,
+        null,
+      );
+    });
+
+    // App ID, Installation ID, and Private Key PEM fields should now be visible
+    const appIdInput = await screen.findByLabelText("GitHub App ID for github.com");
+    const installIdInput = screen.getByLabelText("GitHub App Installation ID for github.com");
+    fireEvent.change(appIdInput, { target: { value: "123456" } });
+    fireEvent.change(installIdInput, { target: { value: "98765432" } });
+
+    // Select existing PEM secret via SecretFieldInput
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Select existing secret for Private Key PEM for github\.com/i,
+      }),
+    );
+    fireEvent.click(await screen.findByRole("option", { name: "github-app-pem" }));
+
+    await waitFor(() => {
+      expect(api.upsertSourceControlConfig).toHaveBeenLastCalledWith(
+        "github",
+        "github.com",
+        "github_app",
+        "{{secret:github-app-pem}}",
+        true,
+        "123456",
+        "98765432",
+      );
+    });
+
+    // Run Test Connection
+    const testButtons = screen.getAllByRole("button", { name: /Test Connection/i });
+    fireEvent.click(testButtons[0]);
+
+    await waitFor(() => {
+      expect(api.testSourceControlConnection).toHaveBeenCalledWith(
+        "github",
+        "github.com",
+        null,
+      );
+    });
+    expect(
+      await screen.findByText(/Authenticated via GitHub App installation token/i),
+    ).toBeInTheDocument();
+    expect(container.querySelectorAll("select")).toHaveLength(0);
+  });
 });

@@ -4,6 +4,7 @@ import type { SecretSummary } from "../types";
 import { upsertSecret } from "../api";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { Textarea } from "./ui/textarea";
 
 export interface ParsedSecretRef {
   prefix: string;
@@ -37,6 +38,7 @@ interface SecretFieldInputProps {
   secrets: SecretSummary[];
   suggestedName: string;
   placeholder?: string;
+  multiline?: boolean;
   prefix?: string;
   pendingValue?: string;
   onPendingValueChange?: (raw: string) => void;
@@ -51,6 +53,7 @@ export default function SecretFieldInput({
   secrets,
   suggestedName,
   placeholder = "Enter secret value…",
+  multiline = false,
   prefix = "",
   pendingValue,
   onPendingValueChange,
@@ -67,6 +70,7 @@ export default function SecretFieldInput({
   const [error, setError] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const draft = pendingValue !== undefined ? pendingValue : localDraft;
   const setDraft = (next: string) => {
@@ -197,15 +201,26 @@ export default function SecretFieldInput({
           </div>
 
           {isRotating && (
-            <div className="flex items-center gap-1.5">
-              <Input
-                type="password"
-                aria-label={`New value for ${parsed.secretName}`}
-                className="h-8 text-xs font-mono flex-1"
-                placeholder={`New value for ${parsed.secretName}…`}
-                value={rotateDraft}
-                onChange={(e) => setRotateDraft(e.target.value)}
-              />
+            <div className="flex items-start gap-1.5">
+              {multiline ? (
+                <Textarea
+                  aria-label={`New value for ${parsed.secretName}`}
+                  className="text-xs font-mono flex-1 min-h-[72px]"
+                  rows={3}
+                  placeholder={`New value for ${parsed.secretName}…`}
+                  value={rotateDraft}
+                  onChange={(e) => setRotateDraft(e.target.value)}
+                />
+              ) : (
+                <Input
+                  type="password"
+                  aria-label={`New value for ${parsed.secretName}`}
+                  className="h-8 text-xs font-mono flex-1"
+                  placeholder={`New value for ${parsed.secretName}…`}
+                  value={rotateDraft}
+                  onChange={(e) => setRotateDraft(e.target.value)}
+                />
+              )}
               <Button
                 type="button"
                 size="sm"
@@ -220,16 +235,28 @@ export default function SecretFieldInput({
         </div>
       ) : (
         <div className="space-y-1.5">
-          <div className="flex items-center gap-1.5">
-            <Input
-              ref={inputRef}
-              type="password"
-              aria-label={ariaLabel ?? label ?? "Secret value"}
-              className="h-9 text-xs font-mono flex-1"
-              placeholder={placeholder}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-            />
+          <div className={multiline ? "flex items-start gap-1.5" : "flex items-center gap-1.5"}>
+            {multiline ? (
+              <Textarea
+                ref={textareaRef}
+                aria-label={ariaLabel ?? label ?? "Secret value"}
+                className="text-xs font-mono flex-1 min-h-[72px]"
+                rows={3}
+                placeholder={placeholder}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+              />
+            ) : (
+              <Input
+                ref={inputRef}
+                type="password"
+                aria-label={ariaLabel ?? label ?? "Secret value"}
+                className="h-9 text-xs font-mono flex-1"
+                placeholder={placeholder}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+              />
+            )}
             {draft && (
               <Button
                 type="button"
@@ -247,7 +274,7 @@ export default function SecretFieldInput({
               <div className="relative shrink-0" ref={menuRef}>
                 <button
                   type="button"
-                  aria-label={`Select existing secret for ${label ?? "field"}`}
+                  aria-label={`Select existing secret for ${label ?? ariaLabel ?? "field"}`}
                   aria-expanded={menuOpen}
                   aria-haspopup="listbox"
                   onClick={() => setMenuOpen((o) => !o)}
@@ -280,7 +307,11 @@ export default function SecretFieldInput({
                       type="button"
                       onClick={() => {
                         setMenuOpen(false);
-                        inputRef.current?.focus();
+                        if (multiline) {
+                          textareaRef.current?.focus();
+                        } else {
+                          inputRef.current?.focus();
+                        }
                       }}
                       className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-left text-primary hover:bg-accent transition-colors"
                     >

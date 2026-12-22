@@ -114,6 +114,7 @@ import type {
   PullRequestListFilter,
   PullRequestPage,
   PullRequestSummary,
+  RateLimitBudgetSnapshot,
   SaveAgentSkillInput,
   SecretMetadata,
   SecretStoreInfo,
@@ -1509,14 +1510,22 @@ export const upsertSourceControlConfig = (
   authMode: string,
   tokenRef: string,
   enabled: boolean,
+  appId?: string | null,
+  installationId?: string | null,
 ): Promise<SourceControlConfig> =>
   invoke("upsert_source_control_config", {
     provider,
     host,
     authMode,
     tokenRef,
+    appId: appId ?? null,
+    installationId: installationId ?? null,
     enabled,
   });
+
+export const listSourceControlRateLimits = (): Promise<
+  RateLimitBudgetSnapshot[]
+> => invoke("list_source_control_rate_limits");
 
 export const deleteSourceControlConfig = (id: string): Promise<void> =>
   invoke("delete_source_control_config", { id });
@@ -1578,13 +1587,22 @@ export const deleteProjectSourceControl = (projectId: string): Promise<void> =>
 export const listPullRequests = (
   projectId: string,
   filter?: PullRequestListFilter,
+  forceRefresh?: boolean,
 ): Promise<PullRequestPage> =>
-  invoke("list_pull_requests", { projectId, filter: filter ?? null });
+  invoke("list_pull_requests", {
+    projectId,
+    filter: filter ?? null,
+    forceRefresh: forceRefresh ?? null,
+  });
 
 export const listAllPullRequests = (
   filter?: CrossProjectPullRequestFilter,
+  forceRefresh?: boolean,
 ): Promise<CrossProjectPullRequestPage> =>
-  invoke("list_all_pull_requests", { filter: filter ?? null });
+  invoke("list_all_pull_requests", {
+    filter: filter ?? null,
+    forceRefresh: forceRefresh ?? null,
+  });
 
 export const getPrViewState = (
   scopeKey: string,
@@ -1619,14 +1637,24 @@ export const deletePrFilterPreset = (id: string): Promise<void> =>
 export const getPullRequest = (
   projectId: string,
   number: number,
+  forceRefresh?: boolean,
 ): Promise<PullRequestDetail> =>
-  invoke("get_pull_request", { projectId, number });
+  invoke("get_pull_request", {
+    projectId,
+    number,
+    forceRefresh: forceRefresh ?? null,
+  });
 
 export const getPullRequestDiff = (
   projectId: string,
   number: number,
+  forceRefresh?: boolean,
 ): Promise<FileChangeEntry[]> =>
-  invoke("get_pull_request_diff", { projectId, number });
+  invoke("get_pull_request_diff", {
+    projectId,
+    number,
+    forceRefresh: forceRefresh ?? null,
+  });
 
 export const createPullRequest = (
   projectId: string,
@@ -1730,13 +1758,24 @@ export const pushSessionGitBranch = (
 export const listIssues = (
   projectId: string,
   filter?: IssueListFilter,
+  forceRefresh?: boolean,
 ): Promise<IssuePage> =>
-  invoke("list_issues", { projectId, filter: filter ?? null });
+  invoke("list_issues", {
+    projectId,
+    filter: filter ?? null,
+    forceRefresh: forceRefresh ?? null,
+  });
 
 export const getIssue = (
   projectId: string,
   key: string,
-): Promise<IssueDetail> => invoke("get_issue", { projectId, key });
+  forceRefresh?: boolean,
+): Promise<IssueDetail> =>
+  invoke("get_issue", {
+    projectId,
+    key,
+    forceRefresh: forceRefresh ?? null,
+  });
 
 export const createIssue = (
   projectId: string,

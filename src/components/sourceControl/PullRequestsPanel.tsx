@@ -48,6 +48,7 @@ import {
 import PullRequestDetailView, {
   providerDisplayLabel,
 } from "./PullRequestDetailView";
+import RateLimitIndicator from "./RateLimitIndicator";
 import {
   CreatePullRequestModal,
   LinkRepositoryModal,
@@ -110,6 +111,7 @@ export default function PullRequestsPanel({
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [rateLimitTick, setRateLimitTick] = useState(0);
 
   const [queue, setQueue] = useState<PrQueueId>(DEFAULT_PR_FILTER_STATE.queue);
   const [stateFilter, setStateFilter] = useState<"open" | "merged" | "closed" | "all">(
@@ -264,16 +266,19 @@ export default function PullRequestsPanel({
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  const loadList = useCallback(async () => {
+  const loadList = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     setError(null);
     try {
-      const page = await listPullRequests(projectId, {
+      const filter = {
         state: stateFilter,
-        involvement: "all",
+        involvement: "all" as const,
         limit: 30,
         page: 1,
-      });
+      };
+      const page = forceRefresh
+        ? await listPullRequests(projectId, filter, true)
+        : await listPullRequests(projectId, filter);
       setItems(page.items);
       setHasMore(page.hasMore);
       setNextCursor(page.nextCursor ?? null);
@@ -287,6 +292,7 @@ export default function PullRequestsPanel({
       setTotalCount(null);
     } finally {
       setLoading(false);
+      setRateLimitTick((t) => t + 1);
     }
   }, [projectId, stateFilter]);
 
@@ -599,7 +605,7 @@ export default function PullRequestsPanel({
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => void loadList()}
+            onClick={() => void loadList(true)}
             disabled={loading}
             aria-label="Refresh pull requests"
           >
@@ -618,6 +624,13 @@ export default function PullRequestsPanel({
       </div>
 
       {/* Onboarding state when project has no linked repository */}
+      <RateLimitIndicator
+        provider={localBinding?.provider}
+        host={localBinding?.host}
+        refreshKey={rateLimitTick}
+        onOpenSettings={onOpenSettings}
+      />
+
       {showUnlinkedOnboarding ? (
         <div className="rounded-xl border border-dashed border-border bg-card/30 p-8 text-center space-y-3">
           <Link2 className="h-7 w-7 mx-auto text-primary/70" />

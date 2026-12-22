@@ -1236,4 +1236,69 @@ describe("api Tauri invoke wrappers", () => {
       request: req,
     });
   });
+
+  it("uses camelCase keys for source control forceRefresh, rate limits, and GitHub App config", async () => {
+    await api.upsertSourceControlConfig(
+      "github",
+      "github.com",
+      "github_app",
+      "{{secret:github-app-key}}",
+      true,
+      "123456",
+      "98765432",
+    );
+    expect(mockedInvoke).toHaveBeenCalledWith("upsert_source_control_config", {
+      provider: "github",
+      host: "github.com",
+      authMode: "github_app",
+      tokenRef: "{{secret:github-app-key}}",
+      appId: "123456",
+      installationId: "98765432",
+      enabled: true,
+    });
+
+    await api.listSourceControlRateLimits();
+    expect(mockedInvoke).toHaveBeenCalledWith("list_source_control_rate_limits");
+
+    await api.listPullRequests("proj-1", { state: "open" }, true);
+    expect(mockedInvoke).toHaveBeenCalledWith("list_pull_requests", {
+      projectId: "proj-1",
+      filter: { state: "open" },
+      forceRefresh: true,
+    });
+
+    await api.listAllPullRequests({ state: "open" }, true);
+    expect(mockedInvoke).toHaveBeenCalledWith("list_all_pull_requests", {
+      filter: { state: "open" },
+      forceRefresh: true,
+    });
+
+    await api.getPullRequest("proj-1", 42, true);
+    expect(mockedInvoke).toHaveBeenCalledWith("get_pull_request", {
+      projectId: "proj-1",
+      number: 42,
+      forceRefresh: true,
+    });
+
+    await api.getPullRequestDiff("proj-1", 42, true);
+    expect(mockedInvoke).toHaveBeenCalledWith("get_pull_request_diff", {
+      projectId: "proj-1",
+      number: 42,
+      forceRefresh: true,
+    });
+
+    await api.listIssues("proj-1", { state: "open" }, true);
+    expect(mockedInvoke).toHaveBeenCalledWith("list_issues", {
+      projectId: "proj-1",
+      filter: { state: "open" },
+      forceRefresh: true,
+    });
+
+    await api.getIssue("proj-1", "101", true);
+    expect(mockedInvoke).toHaveBeenCalledWith("get_issue", {
+      projectId: "proj-1",
+      key: "101",
+      forceRefresh: true,
+    });
+  });
 });

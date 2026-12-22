@@ -584,6 +584,7 @@ pub fn run() {
             commands::list_source_control_configs,
             commands::upsert_source_control_config,
             commands::delete_source_control_config,
+            commands::list_source_control_rate_limits,
             commands::test_source_control_connection,
             commands::detect_project_source_control,
             commands::get_project_git_branches,

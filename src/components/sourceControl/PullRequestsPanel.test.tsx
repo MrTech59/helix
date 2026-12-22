@@ -26,6 +26,7 @@ vi.mock("../../api", async () => {
     createPrFilterPreset: vi.fn(),
     updatePrFilterPreset: vi.fn(),
     deletePrFilterPreset: vi.fn(),
+    listSourceControlRateLimits: vi.fn(),
   };
 });
 
@@ -43,6 +44,7 @@ const SAMPLE_CAPS = {
 describe("PullRequestsPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(api.listSourceControlRateLimits).mockResolvedValue([]);
     vi.mocked(api.getPrViewState).mockResolvedValue(null);
     vi.mocked(api.listPrFilterPresets).mockResolvedValue([]);
     vi.mocked(api.savePrViewState).mockImplementation(
@@ -521,5 +523,54 @@ describe("PullRequestsPanel", () => {
     expect(
       await screen.findByRole("button", { name: /Preset Smallest Compact/i }),
     ).toBeInTheDocument();
+  });
+
+  it("passes forceRefresh: true on manual Refresh button click and displays rate-limit indicator", async () => {
+    vi.mocked(api.listSourceControlRateLimits).mockResolvedValue([
+      {
+        provider: "github",
+        host: "github.com",
+        resource: "core",
+        limit: 5000,
+        remaining: 15,
+        resetAt: null,
+        isRateLimited: false,
+        retryAfterSecs: null,
+        updatedAt: new Date().toISOString(),
+      },
+    ]);
+
+    render(
+      <PullRequestsPanel
+        projectId="proj-1"
+        binding={{
+          projectId: "proj-1",
+          provider: "github",
+          host: "github.com",
+          repoPath: "acme/app",
+          issueScope: "acme/app",
+          defaultBranch: "main",
+          autoDetected: true,
+          enabled: true,
+          updatedAt: "",
+        }}
+      />,
+    );
+
+    expect(await screen.findByText("Add GitHub & ADO integration")).toBeInTheDocument();
+    expect(api.listPullRequests).toHaveBeenCalledWith(
+      "proj-1",
+      expect.objectContaining({ state: "open" }),
+    );
+    expect(await screen.findByRole("status")).toHaveTextContent(/15\/5,000 remaining/i);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh pull requests" }));
+    await waitFor(() => {
+      expect(api.listPullRequests).toHaveBeenLastCalledWith(
+        "proj-1",
+        expect.objectContaining({ state: "open" }),
+        true,
+      );
+    });
   });
 });

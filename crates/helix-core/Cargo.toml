@@ -18,7 +18,8 @@ tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
 futures = "0.3"
 async-trait = "0.1"
 thiserror = "2"
-sha2 = "0.10"
+sha2 = { version = "0.10", features = ["oid"] }
+rsa = { version = "0.9", features = ["sha2", "pem"] }
 hex = "0.4"
 aes-gcm = "0.10"
 zeroize = { version = "1", features = ["derive"] }

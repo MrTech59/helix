@@ -18,6 +18,7 @@ vi.mock("../../api", async () => {
     reviewPullRequest: vi.fn(),
     mergePullRequest: vi.fn(),
     updatePullRequestState: vi.fn(),
+    listSourceControlRateLimits: vi.fn(),
   };
 });
 
@@ -95,6 +96,7 @@ function makeDetail(overrides: Partial<PullRequestDetail> = {}): PullRequestDeta
 describe("PullRequestDetailView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(api.listSourceControlRateLimits).mockResolvedValue([]);
     vi.mocked(api.listSessionsForPullRequest).mockResolvedValue([]);
     vi.mocked(api.resolvePullRequestThread).mockResolvedValue();
     vi.mocked(api.getPullRequestDiff).mockResolvedValue([
@@ -438,6 +440,27 @@ describe("PullRequestDetailView", () => {
     fireEvent.click(screen.getByRole("button", { name: /Reactivate PR/i }));
     await waitFor(() => {
       expect(api.updatePullRequestState).toHaveBeenCalledWith("proj-ado", 84, "open");
+    });
+  });
+
+  it("passes forceRefresh: true to getPullRequest and getPullRequestDiff on manual Refresh", async () => {
+    vi.mocked(api.getPullRequest).mockResolvedValue(makeDetail());
+
+    render(<PullRequestDetailView projectId="proj-1" prNumber={5} />);
+    await screen.findByText("Feat/voice live controller");
+    expect(api.getPullRequest).toHaveBeenCalledWith("proj-1", 5);
+
+    // Switch to Files Changed tab (cached read)
+    fireEvent.click(screen.getByRole("button", { name: /Files Changed/i }));
+    await waitFor(() => {
+      expect(api.getPullRequestDiff).toHaveBeenCalledWith("proj-1", 5);
+    });
+
+    // Click manual Refresh while on Files tab -> both detail and diff force-refresh
+    fireEvent.click(screen.getByRole("button", { name: "Refresh pull request" }));
+    await waitFor(() => {
+      expect(api.getPullRequest).toHaveBeenLastCalledWith("proj-1", 5, true);
+      expect(api.getPullRequestDiff).toHaveBeenLastCalledWith("proj-1", 5, true);
     });
   });
 });

@@ -718,7 +718,6 @@ async fn source_control_mcp_server_lists_tools() {
 
 #[tokio::test]
 async fn list_all_pull_requests_combines_github_and_ado_with_partial_errors() {
-    use helix_core::source_control::credentials::CredentialResolver;
     use helix_core::source_control::{
         upsert_project_source_control, upsert_source_control_config, CrossProjectPullRequestFilter,
         SourceControlProviderKind,
@@ -884,12 +883,13 @@ async fn list_all_pull_requests_combines_github_and_ado_with_partial_errors() {
     .await
     .unwrap();
 
-    let mgr = SourceControlManager {
-        credentials: CredentialResolver::default(),
-        github: GitHubClient::new(reqwest::Client::new(), Some(gh_base)),
-        gitlab: helix_core::source_control::gitlab::GitLabClient::new(reqwest::Client::new(), None),
-        azure_devops: AzureDevOpsClient::new(reqwest::Client::new(), Some(ado_base)),
-    };
+    let mgr = SourceControlManager::with_clients(
+        GitHubClient::new(reqwest::Client::new(), Some(gh_base)),
+        helix_core::source_control::gitlab::GitLabClient::new(reqwest::Client::new(), None),
+        AzureDevOpsClient::new(reqwest::Client::new(), Some(ado_base)),
+        helix_core::source_control::SourceControlCache::default(),
+        helix_core::source_control::HttpResilience::shared_default(),
+    );
 
     let page = mgr
         .list_all_pull_requests(
@@ -1746,7 +1746,6 @@ async fn azure_devops_viewer_flags_threads_pagination_and_actions() {
 #[tokio::test]
 async fn manager_attaches_linked_sessions_and_unlinked_projects_across_single_and_all_lists() {
     use helix_core::service::{create_project, create_session};
-    use helix_core::source_control::credentials::CredentialResolver;
     use helix_core::source_control::{
         upsert_project_source_control, upsert_session_source_control_link,
         upsert_source_control_config, CrossProjectPullRequestFilter, SourceControlProviderKind,
@@ -1863,12 +1862,13 @@ async fn manager_attaches_linked_sessions_and_unlinked_projects_across_single_an
         .unwrap();
     }
 
-    let mgr = SourceControlManager {
-        credentials: CredentialResolver::default(),
-        github: GitHubClient::new(reqwest::Client::new(), Some(gh_base)),
-        gitlab: helix_core::source_control::gitlab::GitLabClient::new(reqwest::Client::new(), None),
-        azure_devops: AzureDevOpsClient::new(reqwest::Client::new(), None),
-    };
+    let mgr = SourceControlManager::with_clients(
+        GitHubClient::new(reqwest::Client::new(), Some(gh_base)),
+        helix_core::source_control::gitlab::GitLabClient::new(reqwest::Client::new(), None),
+        AzureDevOpsClient::new(reqwest::Client::new(), None),
+        helix_core::source_control::SourceControlCache::default(),
+        helix_core::source_control::HttpResilience::shared_default(),
+    );
 
     // Single-project list_pull_requests attaches linked_session_count
     let single = mgr

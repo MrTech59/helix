@@ -1,9 +1,14 @@
 pub mod azure_devops;
+pub mod cache;
 pub mod credentials;
 pub mod github;
 pub mod gitlab;
+pub mod http_resilience;
 pub mod mcp;
 pub mod remote;
+
+pub use cache::{CacheTtlConfig, SourceControlCache};
+pub use http_resilience::{HttpResilience, RateLimitBudgetSnapshot, RetryPolicy};
 
 use std::sync::Arc;
 
@@ -18,6 +23,10 @@ use crate::secrets::SecretStore;
 use crate::service::FileChangeEntry;
 
 use self::azure_devops::AzureDevOpsClient;
+use self::cache::{
+    cross_project_pr_filter_key, issue_list_filter_key, pr_list_filter_key, CacheEntryMeta,
+    CacheKey, CacheLookup, CachedPayload,
+};
 use self::credentials::{CredentialResolver, ResolvedCredential};
 use self::github::GitHubClient;
 use self::gitlab::GitLabClient;
@@ -166,6 +175,10 @@ pub struct SourceControlConfig {
     pub host: String,
     pub auth_mode: String,
     pub token_ref: String,
+    #[serde(default)]
+    pub app_id: Option<String>,
+    #[serde(default)]
+    pub installation_id: Option<String>,
     pub enabled: bool,
     pub created_at: String,
     pub updated_at: String,
@@ -767,6 +780,8 @@ pub struct SourceControlManager {
     pub github: GitHubClient,
     pub gitlab: GitLabClient,
     pub azure_devops: AzureDevOpsClient,
+    pub cache: SourceControlCache,
+    pub resilience: Arc<HttpResilience>,
 }
 
 impl Default for SourceControlManager {
@@ -776,16 +791,64 @@ impl Default for SourceControlManager {
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let resilience = HttpResilience::shared_default();
         Self {
             credentials: CredentialResolver::default(),
-            github: GitHubClient::new(http.clone(), None),
-            gitlab: GitLabClient::new(http.clone(), None),
-            azure_devops: AzureDevOpsClient::new(http, None),
+            github: GitHubClient::new(http.clone(), None).with_resilience(Arc::clone(&resilience)),
+            gitlab: GitLabClient::new(http.clone(), None).with_resilience(Arc::clone(&resilience)),
+            azure_devops: AzureDevOpsClient::new(http, None)
+                .with_resilience(Arc::clone(&resilience)),
+            cache: SourceControlCache::default(),
+            resilience,
         }
     }
 }
 
 impl SourceControlManager {
+    pub fn with_clients(
+        github: GitHubClient,
+        gitlab: GitLabClient,
+        azure_devops: AzureDevOpsClient,
+        cache: SourceControlCache,
+        resilience: Arc<HttpResilience>,
+    ) -> Self {
+        Self {
+            credentials: CredentialResolver::default(),
+            github: github.with_resilience(Arc::clone(&resilience)),
+            gitlab: gitlab.with_resilience(Arc::clone(&resilience)),
+            azure_devops: azure_devops.with_resilience(Arc::clone(&resilience)),
+            cache,
+            resilience,
+        }
+    }
+
+    pub async fn list_rate_limit_budgets(&self) -> Vec<RateLimitBudgetSnapshot> {
+        self.resilience.list_rate_limit_budgets().await
+    }
+
+    pub async fn get_rate_limit_budget(
+        &self,
+        provider: SourceControlProviderKind,
+        host: &str,
+    ) -> Option<RateLimitBudgetSnapshot> {
+        self.resilience.get_rate_limit_budget(provider, host).await
+    }
+
+    pub async fn invalidate_host(&self, provider: SourceControlProviderKind, host: &str) {
+        self.cache.invalidate_host(provider, host);
+        self.resilience.invalidate_etags_for_host(provider, host).await;
+    }
+
+    pub async fn invalidate_project(&self, project_id: &str) {
+        self.cache.invalidate_project(project_id);
+        self.resilience.invalidate_all_etags().await;
+    }
+
+    pub async fn invalidate_all_caches(&self) {
+        self.cache.invalidate_all();
+        self.resilience.invalidate_all_etags().await;
+    }
+
     pub async fn test_connection(
         &self,
         db: &Db,
@@ -796,6 +859,7 @@ impl SourceControlManager {
     ) -> AuthProbeResult {
         let normalized_host = normalize_host(host);
         self.credentials.invalidate(provider, &normalized_host).await;
+        self.invalidate_host(provider, &normalized_host).await;
         match self
             .credentials
             .resolve(db, secret_store, provider, &normalized_host)
@@ -803,23 +867,37 @@ impl SourceControlManager {
         {
             Ok(cred) => match provider {
                 SourceControlProviderKind::Github => {
-                    match self.github.probe_viewer(&normalized_host, &cred).await {
-                        Ok(login) => AuthProbeResult {
+                    if cred.source == "github_app" {
+                        AuthProbeResult {
                             ok: true,
                             provider,
-                            host: normalized_host,
-                            account: Some(login.clone()),
+                            host: normalized_host.clone(),
+                            account: Some("GitHub App Installation".to_string()),
                             source: Some(cred.source.to_string()),
-                            detail: format!("Authenticated as {} via {}.", login, cred.source),
-                        },
-                        Err(err) => AuthProbeResult {
-                            ok: false,
-                            provider,
-                            host: normalized_host,
-                            account: None,
-                            source: Some(cred.source.to_string()),
-                            detail: err.message,
-                        },
+                            detail: format!(
+                                "Authenticated GitHub App installation on {} via {}.",
+                                normalized_host, cred.source
+                            ),
+                        }
+                    } else {
+                        match self.github.probe_viewer(&normalized_host, &cred).await {
+                            Ok(login) => AuthProbeResult {
+                                ok: true,
+                                provider,
+                                host: normalized_host,
+                                account: Some(login.clone()),
+                                source: Some(cred.source.to_string()),
+                                detail: format!("Authenticated as {} via {}.", login, cred.source),
+                            },
+                            Err(err) => AuthProbeResult {
+                                ok: false,
+                                provider,
+                                host: normalized_host,
+                                account: None,
+                                source: Some(cred.source.to_string()),
+                                detail: err.message,
+                            },
+                        }
                     }
                 }
                 SourceControlProviderKind::Gitlab => {
@@ -954,6 +1032,211 @@ impl SourceControlManager {
         project_id: &str,
         filter: &PullRequestListFilter,
     ) -> Result<PullRequestPage, SourceControlError> {
+        self.list_pull_requests_with_refresh(db, secret_store, project_id, filter, false)
+            .await
+    }
+
+    pub async fn list_pull_requests_with_refresh(
+        &self,
+        db: &Db,
+        secret_store: &Arc<SecretStore>,
+        project_id: &str,
+        filter: &PullRequestListFilter,
+        force_refresh: bool,
+    ) -> Result<PullRequestPage, SourceControlError> {
+        let cache_key = CacheKey::PrList {
+            project_id: project_id.to_string(),
+            filter_key: pr_list_filter_key(filter),
+        };
+
+        if !force_refresh {
+            match self.cache.lookup(&cache_key) {
+                CacheLookup::Fresh(CachedPayload::PrPage(mut page)) => {
+                    apply_project_linked_session_counts(db, project_id, &mut page.items).await;
+                    return Ok(page);
+                }
+                CacheLookup::Stale(CachedPayload::PrPage(mut page)) => {
+                    if let Some(guard) = self.cache.try_begin_refresh(&cache_key) {
+                        if let Ok((provider, target, cred)) =
+                            self.resolve_repo_context(db, secret_store, project_id).await
+                        {
+                            let start_gen = self.cache.generation();
+                            let cache = self.cache.clone();
+                            let meta = CacheEntryMeta::for_project(provider, &target.host, project_id);
+                            let github = self.github.clone();
+                            let gitlab = self.gitlab.clone();
+                            let azure_devops = self.azure_devops.clone();
+                            let filter_owned = filter.clone();
+                            let key_owned = cache_key.clone();
+                            tokio::spawn(async move {
+                                let _guard = guard;
+                                if let Ok(fresh) = dispatch_list_pull_requests(
+                                    &github,
+                                    &gitlab,
+                                    &azure_devops,
+                                    provider,
+                                    &target,
+                                    &cred,
+                                    &filter_owned,
+                                )
+                                .await
+                                {
+                                    cache.insert_if_current(
+                                        key_owned,
+                                        start_gen,
+                                        meta,
+                                        CachedPayload::PrPage(fresh),
+                                    );
+                                }
+                            });
+                        }
+                    }
+                    apply_project_linked_session_counts(db, project_id, &mut page.items).await;
+                    return Ok(page);
+                }
+                _ => {}
+            }
+        }
+
+        let start_gen = self.cache.generation();
+        let (provider, target, cred) =
+            self.resolve_repo_context(db, secret_store, project_id).await?;
+        let mut page = dispatch_list_pull_requests(
+            &self.github,
+            &self.gitlab,
+            &self.azure_devops,
+            provider,
+            &target,
+            &cred,
+            filter,
+        )
+        .await?;
+
+        let meta = CacheEntryMeta::for_project(provider, &target.host, project_id);
+        if force_refresh {
+            self.cache
+                .insert(cache_key, meta, CachedPayload::PrPage(page.clone()));
+        } else {
+            self.cache.insert_if_current(
+                cache_key,
+                start_gen,
+                meta,
+                CachedPayload::PrPage(page.clone()),
+            );
+        }
+
+        apply_project_linked_session_counts(db, project_id, &mut page.items).await;
+        Ok(page)
+    }
+
+    pub async fn list_all_pull_requests(
+        &self,
+        db: &Db,
+        secret_store: &Arc<SecretStore>,
+        filter: &CrossProjectPullRequestFilter,
+    ) -> Result<CrossProjectPullRequestPage, SourceControlError> {
+        self.list_all_pull_requests_with_refresh(db, secret_store, filter, false)
+            .await
+    }
+
+    pub async fn list_all_pull_requests_with_refresh(
+        &self,
+        db: &Db,
+        secret_store: &Arc<SecretStore>,
+        filter: &CrossProjectPullRequestFilter,
+        force_refresh: bool,
+    ) -> Result<CrossProjectPullRequestPage, SourceControlError> {
+        let cache_key = CacheKey::CrossProjectPrList {
+            filter_key: cross_project_pr_filter_key(filter),
+        };
+
+        if !force_refresh {
+            match self.cache.lookup(&cache_key) {
+                CacheLookup::Fresh(CachedPayload::CrossProjectPrPage(mut page)) => {
+                    apply_cross_project_linked_session_counts(db, &mut page.items).await;
+                    return Ok(page);
+                }
+                CacheLookup::Stale(CachedPayload::CrossProjectPrPage(mut page)) => {
+                    if let Some(guard) = self.cache.try_begin_refresh(&cache_key) {
+                        if let Ok((resolved_targets, unlinked_projects, pr_filter)) = self
+                            .prepare_cross_project_targets(db, secret_store, filter)
+                            .await
+                        {
+                            let start_gen = self.cache.generation();
+                            let cache = self.cache.clone();
+                            let github = self.github.clone();
+                            let gitlab = self.gitlab.clone();
+                            let azure_devops = self.azure_devops.clone();
+                            let db_owned = db.clone();
+                            let key_owned = cache_key.clone();
+                            tokio::spawn(async move {
+                                let _guard = guard;
+                                let fresh = fetch_cross_project_pull_requests(
+                                    &db_owned,
+                                    &github,
+                                    &gitlab,
+                                    &azure_devops,
+                                    resolved_targets,
+                                    unlinked_projects,
+                                    pr_filter,
+                                )
+                                .await;
+                                cache.insert_if_current(
+                                    key_owned,
+                                    start_gen,
+                                    CacheEntryMeta::cross_project(),
+                                    CachedPayload::CrossProjectPrPage(fresh),
+                                );
+                            });
+                        }
+                    }
+                    apply_cross_project_linked_session_counts(db, &mut page.items).await;
+                    return Ok(page);
+                }
+                _ => {}
+            }
+        }
+
+        let start_gen = self.cache.generation();
+        let (resolved_targets, unlinked_projects, pr_filter) = self
+            .prepare_cross_project_targets(db, secret_store, filter)
+            .await?;
+        let page = fetch_cross_project_pull_requests(
+            db,
+            &self.github,
+            &self.gitlab,
+            &self.azure_devops,
+            resolved_targets,
+            unlinked_projects,
+            pr_filter,
+        )
+        .await;
+
+        if force_refresh {
+            self.cache.insert(
+                cache_key,
+                CacheEntryMeta::cross_project(),
+                CachedPayload::CrossProjectPrPage(page.clone()),
+            );
+        } else {
+            self.cache.insert_if_current(
+                cache_key,
+                start_gen,
+                CacheEntryMeta::cross_project(),
+                CachedPayload::CrossProjectPrPage(page.clone()),
+            );
+        }
+
+        Ok(page)
+    }
+
+    async fn resolve_repo_context(
+        &self,
+        db: &Db,
+        secret_store: &Arc<SecretStore>,
+        project_id: &str,
+    ) -> Result<(SourceControlProviderKind, RepoTarget, ResolvedCredential), SourceControlError>
+    {
         let binding = self.resolve_project_binding(db, project_id).await?;
         let provider = SourceControlProviderKind::parse(&binding.provider)
             .map_err(SourceControlError::invalid_config)?;
@@ -965,44 +1248,59 @@ impl SourceControlManager {
             host: binding.host,
             repo_path: binding.repo_path,
         };
-        let mut page = match provider {
-            SourceControlProviderKind::Github => {
-                self.github.list_pull_requests(&target, &cred, filter).await?
-            }
-            SourceControlProviderKind::Gitlab => {
-                self.gitlab.list_pull_requests(&target, &cred, filter).await?
-            }
-            SourceControlProviderKind::AzureDevops => {
-                self.azure_devops
-                    .list_pull_requests(&target, &cred, filter)
-                    .await?
-            }
-        };
-        if let Ok(linked_counts) = count_linked_sessions_for_project(db, project_id).await {
-            for pr in &mut page.items {
-                let count = linked_counts
-                    .get(&pr.number.to_string())
-                    .copied()
-                    .unwrap_or(0);
-                pr.linked_session_count = Some(count);
-            }
-        }
-        Ok(page)
+        Ok((provider, target, cred))
     }
 
-    pub async fn list_all_pull_requests(
+    async fn resolve_issue_context(
+        &self,
+        db: &Db,
+        secret_store: &Arc<SecretStore>,
+        project_id: &str,
+    ) -> Result<(SourceControlProviderKind, IssueScope, ResolvedCredential), SourceControlError>
+    {
+        let binding = self.resolve_project_binding(db, project_id).await?;
+        let provider = SourceControlProviderKind::parse(&binding.provider)
+            .map_err(SourceControlError::invalid_config)?;
+        let cred = self
+            .credentials
+            .resolve(db, secret_store, provider, &binding.host)
+            .await?;
+        let scope = IssueScope {
+            host: binding.host,
+            scope: binding.issue_scope,
+        };
+        Ok((provider, scope, cred))
+    }
+
+    async fn prepare_cross_project_targets(
         &self,
         db: &Db,
         secret_store: &Arc<SecretStore>,
         filter: &CrossProjectPullRequestFilter,
-    ) -> Result<CrossProjectPullRequestPage, SourceControlError> {
-        use futures::stream::{self, StreamExt};
-
+    ) -> Result<
+        (
+            Vec<(
+                String,
+                String,
+                ProjectSourceControl,
+                SourceControlProviderKind,
+                Result<ResolvedCredential, SourceControlError>,
+            )>,
+            Vec<CrossProjectUnlinkedProject>,
+            PullRequestListFilter,
+        ),
+        SourceControlError,
+    > {
         let projects = crate::service::list_projects(db)
             .await
             .map_err(SourceControlError::internal)?;
 
-        let provider_filter = match filter.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let provider_filter = match filter
+            .provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             Some(raw) if raw.eq_ignore_ascii_case("all") => None,
             Some(raw) => Some(
                 SourceControlProviderKind::parse(raw)
@@ -1051,7 +1349,8 @@ impl SourceControlManager {
                         });
                         continue;
                     }
-                    let Some(detected) = detect_repository_from_dir(&project.working_dir, None) else {
+                    let Some(detected) = detect_repository_from_dir(&project.working_dir, None)
+                    else {
                         unlinked_projects.push(CrossProjectUnlinkedProject {
                             project_id: project.id,
                             project_name: project.name,
@@ -1100,7 +1399,15 @@ impl SourceControlManager {
             targets.push((project.id, project.name, binding, provider));
         }
 
-        let configured_project_count = targets.len();
+        let mut resolved_targets = Vec::with_capacity(targets.len());
+        for (project_id, project_name, binding, provider) in targets {
+            let cred_res = self
+                .credentials
+                .resolve(db, secret_store, provider, &binding.host)
+                .await;
+            resolved_targets.push((project_id, project_name, binding, provider, cred_res));
+        }
+
         let pr_filter = PullRequestListFilter {
             state: filter.state.clone(),
             involvement: filter.involvement.clone(),
@@ -1111,124 +1418,7 @@ impl SourceControlManager {
             cursor: None,
         };
 
-        let results: Vec<(
-            String,
-            String,
-            ProjectSourceControl,
-            SourceControlProviderKind,
-            Result<PullRequestPage, SourceControlError>,
-        )> = stream::iter(targets)
-            .map(|(project_id, project_name, binding, provider)| {
-                let pr_filter = pr_filter.clone();
-                async move {
-                    let res = match self
-                        .credentials
-                        .resolve(db, secret_store, provider, &binding.host)
-                        .await
-                    {
-                        Ok(cred) => {
-                            let target = RepoTarget {
-                                host: binding.host.clone(),
-                                repo_path: binding.repo_path.clone(),
-                            };
-                            match provider {
-                                SourceControlProviderKind::Github => {
-                                    self.github.list_pull_requests(&target, &cred, &pr_filter).await
-                                }
-                                SourceControlProviderKind::Gitlab => {
-                                    self.gitlab.list_pull_requests(&target, &cred, &pr_filter).await
-                                }
-                                SourceControlProviderKind::AzureDevops => {
-                                    self.azure_devops
-                                        .list_pull_requests(&target, &cred, &pr_filter)
-                                        .await
-                                }
-                            }
-                        }
-                        Err(err) => Err(err),
-                    };
-                    (project_id, project_name, binding, provider, res)
-                }
-            })
-            .buffer_unordered(6)
-            .collect()
-            .await;
-
-        let linked_counts = count_linked_sessions_by_pr(db).await.unwrap_or_default();
-
-        let mut items = Vec::new();
-        let mut errors = Vec::new();
-        let mut linked_projects = Vec::new();
-
-        for (project_id, project_name, binding, provider, res) in results {
-            match res {
-                Ok(page) => {
-                    let pr_count = page.items.len();
-                    let has_more = page.has_more;
-                    linked_projects.push(CrossProjectLinkedProject {
-                        project_id: project_id.clone(),
-                        project_name: project_name.clone(),
-                        provider: provider.as_str().to_string(),
-                        host: binding.host.clone(),
-                        repo_path: binding.repo_path.clone(),
-                        default_branch: binding.default_branch.clone(),
-                        pr_count,
-                        has_more,
-                        next_cursor: page.next_cursor,
-                        total_count: page.total_count,
-                    });
-                    for mut pr in page.items {
-                        let linked_session_count = linked_counts
-                            .get(&(project_id.clone(), pr.number.to_string()))
-                            .copied()
-                            .unwrap_or(0);
-                        pr.linked_session_count = Some(linked_session_count);
-                        items.push(CrossProjectPullRequestItem {
-                            project_id: project_id.clone(),
-                            project_name: project_name.clone(),
-                            repo_path: binding.repo_path.clone(),
-                            host: binding.host.clone(),
-                            pr,
-                            linked_session_count,
-                        });
-                    }
-                }
-                Err(err) => {
-                    linked_projects.push(CrossProjectLinkedProject {
-                        project_id: project_id.clone(),
-                        project_name: project_name.clone(),
-                        provider: provider.as_str().to_string(),
-                        host: binding.host.clone(),
-                        repo_path: binding.repo_path.clone(),
-                        default_branch: binding.default_branch.clone(),
-                        pr_count: 0,
-                        has_more: false,
-                        next_cursor: None,
-                        total_count: None,
-                    });
-                    errors.push(CrossProjectPullRequestError {
-                        project_id,
-                        project_name,
-                        provider: provider.as_str().to_string(),
-                        repo_path: binding.repo_path,
-                        message: err.message,
-                    });
-                }
-            }
-        }
-
-        items.sort_by(|a, b| b.pr.updated_at.cmp(&a.pr.updated_at));
-        errors.sort_by(|a, b| a.project_name.cmp(&b.project_name));
-        linked_projects.sort_by(|a, b| a.project_name.cmp(&b.project_name));
-        unlinked_projects.sort_by(|a, b| a.project_name.cmp(&b.project_name));
-
-        Ok(CrossProjectPullRequestPage {
-            items,
-            errors,
-            configured_project_count,
-            linked_projects,
-            unlinked_projects,
-        })
+        Ok((resolved_targets, unlinked_projects, pr_filter))
     }
 
     pub async fn get_pull_request(
@@ -1238,30 +1428,94 @@ impl SourceControlManager {
         project_id: &str,
         number: u64,
     ) -> Result<PullRequestDetail, SourceControlError> {
-        let binding = self.resolve_project_binding(db, project_id).await?;
-        let provider = SourceControlProviderKind::parse(&binding.provider)
-            .map_err(SourceControlError::invalid_config)?;
-        let cred = self
-            .credentials
-            .resolve(db, secret_store, provider, &binding.host)
-            .await?;
-        let target = RepoTarget {
-            host: binding.host,
-            repo_path: binding.repo_path,
+        self.get_pull_request_with_refresh(db, secret_store, project_id, number, false)
+            .await
+    }
+
+    pub async fn get_pull_request_with_refresh(
+        &self,
+        db: &Db,
+        secret_store: &Arc<SecretStore>,
+        project_id: &str,
+        number: u64,
+        force_refresh: bool,
+    ) -> Result<PullRequestDetail, SourceControlError> {
+        let cache_key = CacheKey::PrDetail {
+            project_id: project_id.to_string(),
+            number,
         };
-        match provider {
-            SourceControlProviderKind::Github => {
-                self.github.get_pull_request(&target, &cred, number).await
-            }
-            SourceControlProviderKind::Gitlab => {
-                self.gitlab.get_pull_request(&target, &cred, number).await
-            }
-            SourceControlProviderKind::AzureDevops => {
-                self.azure_devops
-                    .get_pull_request(&target, &cred, number)
-                    .await
+
+        if !force_refresh {
+            match self.cache.lookup(&cache_key) {
+                CacheLookup::Fresh(CachedPayload::PrDetail(detail)) => return Ok(detail),
+                CacheLookup::Stale(CachedPayload::PrDetail(detail)) => {
+                    if let Some(guard) = self.cache.try_begin_refresh(&cache_key) {
+                        if let Ok((provider, target, cred)) =
+                            self.resolve_repo_context(db, secret_store, project_id).await
+                        {
+                            let start_gen = self.cache.generation();
+                            let cache = self.cache.clone();
+                            let meta = CacheEntryMeta::for_project(provider, &target.host, project_id);
+                            let github = self.github.clone();
+                            let gitlab = self.gitlab.clone();
+                            let azure_devops = self.azure_devops.clone();
+                            let key_owned = cache_key.clone();
+                            tokio::spawn(async move {
+                                let _guard = guard;
+                                if let Ok(fresh) = dispatch_get_pull_request(
+                                    &github,
+                                    &gitlab,
+                                    &azure_devops,
+                                    provider,
+                                    &target,
+                                    &cred,
+                                    number,
+                                )
+                                .await
+                                {
+                                    cache.insert_if_current(
+                                        key_owned,
+                                        start_gen,
+                                        meta,
+                                        CachedPayload::PrDetail(fresh),
+                                    );
+                                }
+                            });
+                        }
+                    }
+                    return Ok(detail);
+                }
+                _ => {}
             }
         }
+
+        let start_gen = self.cache.generation();
+        let (provider, target, cred) =
+            self.resolve_repo_context(db, secret_store, project_id).await?;
+        let detail = dispatch_get_pull_request(
+            &self.github,
+            &self.gitlab,
+            &self.azure_devops,
+            provider,
+            &target,
+            &cred,
+            number,
+        )
+        .await?;
+
+        let meta = CacheEntryMeta::for_project(provider, &target.host, project_id);
+        if force_refresh {
+            self.cache
+                .insert(cache_key, meta, CachedPayload::PrDetail(detail.clone()));
+        } else {
+            self.cache.insert_if_current(
+                cache_key,
+                start_gen,
+                meta,
+                CachedPayload::PrDetail(detail.clone()),
+            );
+        }
+        Ok(detail)
     }
 
     pub async fn get_pull_request_diff(
@@ -1271,34 +1525,94 @@ impl SourceControlManager {
         project_id: &str,
         number: u64,
     ) -> Result<Vec<FileChangeEntry>, SourceControlError> {
-        let binding = self.resolve_project_binding(db, project_id).await?;
-        let provider = SourceControlProviderKind::parse(&binding.provider)
-            .map_err(SourceControlError::invalid_config)?;
-        let cred = self
-            .credentials
-            .resolve(db, secret_store, provider, &binding.host)
-            .await?;
-        let target = RepoTarget {
-            host: binding.host,
-            repo_path: binding.repo_path,
+        self.get_pull_request_diff_with_refresh(db, secret_store, project_id, number, false)
+            .await
+    }
+
+    pub async fn get_pull_request_diff_with_refresh(
+        &self,
+        db: &Db,
+        secret_store: &Arc<SecretStore>,
+        project_id: &str,
+        number: u64,
+        force_refresh: bool,
+    ) -> Result<Vec<FileChangeEntry>, SourceControlError> {
+        let cache_key = CacheKey::PrDiff {
+            project_id: project_id.to_string(),
+            number,
         };
-        match provider {
-            SourceControlProviderKind::Github => {
-                self.github
-                    .get_pull_request_diff(&target, &cred, number)
-                    .await
-            }
-            SourceControlProviderKind::Gitlab => {
-                self.gitlab
-                    .get_pull_request_diff(&target, &cred, number)
-                    .await
-            }
-            SourceControlProviderKind::AzureDevops => {
-                self.azure_devops
-                    .get_pull_request_diff(&target, &cred, number)
-                    .await
+
+        if !force_refresh {
+            match self.cache.lookup(&cache_key) {
+                CacheLookup::Fresh(CachedPayload::PrDiff(diff)) => return Ok(diff),
+                CacheLookup::Stale(CachedPayload::PrDiff(diff)) => {
+                    if let Some(guard) = self.cache.try_begin_refresh(&cache_key) {
+                        if let Ok((provider, target, cred)) =
+                            self.resolve_repo_context(db, secret_store, project_id).await
+                        {
+                            let start_gen = self.cache.generation();
+                            let cache = self.cache.clone();
+                            let meta = CacheEntryMeta::for_project(provider, &target.host, project_id);
+                            let github = self.github.clone();
+                            let gitlab = self.gitlab.clone();
+                            let azure_devops = self.azure_devops.clone();
+                            let key_owned = cache_key.clone();
+                            tokio::spawn(async move {
+                                let _guard = guard;
+                                if let Ok(fresh) = dispatch_get_pull_request_diff(
+                                    &github,
+                                    &gitlab,
+                                    &azure_devops,
+                                    provider,
+                                    &target,
+                                    &cred,
+                                    number,
+                                )
+                                .await
+                                {
+                                    cache.insert_if_current(
+                                        key_owned,
+                                        start_gen,
+                                        meta,
+                                        CachedPayload::PrDiff(fresh),
+                                    );
+                                }
+                            });
+                        }
+                    }
+                    return Ok(diff);
+                }
+                _ => {}
             }
         }
+
+        let start_gen = self.cache.generation();
+        let (provider, target, cred) =
+            self.resolve_repo_context(db, secret_store, project_id).await?;
+        let diff = dispatch_get_pull_request_diff(
+            &self.github,
+            &self.gitlab,
+            &self.azure_devops,
+            provider,
+            &target,
+            &cred,
+            number,
+        )
+        .await?;
+
+        let meta = CacheEntryMeta::for_project(provider, &target.host, project_id);
+        if force_refresh {
+            self.cache
+                .insert(cache_key, meta, CachedPayload::PrDiff(diff.clone()));
+        } else {
+            self.cache.insert_if_current(
+                cache_key,
+                start_gen,
+                meta,
+                CachedPayload::PrDiff(diff.clone()),
+            );
+        }
+        Ok(diff)
     }
 
     pub async fn create_pull_request(
@@ -1308,18 +1622,9 @@ impl SourceControlManager {
         project_id: &str,
         input: &CreatePullRequestInput,
     ) -> Result<PullRequestSummary, SourceControlError> {
-        let binding = self.resolve_project_binding(db, project_id).await?;
-        let provider = SourceControlProviderKind::parse(&binding.provider)
-            .map_err(SourceControlError::invalid_config)?;
-        let cred = self
-            .credentials
-            .resolve(db, secret_store, provider, &binding.host)
-            .await?;
-        let target = RepoTarget {
-            host: binding.host,
-            repo_path: binding.repo_path,
-        };
-        match provider {
+        let (provider, target, cred) =
+            self.resolve_repo_context(db, secret_store, project_id).await?;
+        let res = match provider {
             SourceControlProviderKind::Github => {
                 self.github.create_pull_request(&target, &cred, input).await
             }
@@ -1331,7 +1636,12 @@ impl SourceControlManager {
                     .create_pull_request(&target, &cred, input)
                     .await
             }
-        }
+        }?;
+        self.cache.invalidate_project_pr_lists(project_id);
+        self.resilience
+            .invalidate_etags_for_host(provider, &target.host)
+            .await;
+        Ok(res)
     }
 
     pub async fn comment_on_pull_request(
@@ -1343,18 +1653,9 @@ impl SourceControlManager {
         body: &str,
         thread_id: Option<&str>,
     ) -> Result<PullRequestComment, SourceControlError> {
-        let binding = self.resolve_project_binding(db, project_id).await?;
-        let provider = SourceControlProviderKind::parse(&binding.provider)
-            .map_err(SourceControlError::invalid_config)?;
-        let cred = self
-            .credentials
-            .resolve(db, secret_store, provider, &binding.host)
-            .await?;
-        let target = RepoTarget {
-            host: binding.host,
-            repo_path: binding.repo_path,
-        };
-        match provider {
+        let (provider, target, cred) =
+            self.resolve_repo_context(db, secret_store, project_id).await?;
+        let res = match provider {
             SourceControlProviderKind::Github => {
                 self.github
                     .comment_on_pull_request(&target, &cred, number, body, thread_id)
@@ -1370,7 +1671,12 @@ impl SourceControlManager {
                     .comment_on_pull_request(&target, &cred, number, body, thread_id)
                     .await
             }
-        }
+        }?;
+        self.cache.invalidate_pr(project_id, number);
+        self.resilience
+            .invalidate_etags_for_host(provider, &target.host)
+            .await;
+        Ok(res)
     }
 
     pub async fn submit_review(
@@ -1382,17 +1688,8 @@ impl SourceControlManager {
         verdict: ReviewVerdict,
         body: Option<&str>,
     ) -> Result<(), SourceControlError> {
-        let binding = self.resolve_project_binding(db, project_id).await?;
-        let provider = SourceControlProviderKind::parse(&binding.provider)
-            .map_err(SourceControlError::invalid_config)?;
-        let cred = self
-            .credentials
-            .resolve(db, secret_store, provider, &binding.host)
-            .await?;
-        let target = RepoTarget {
-            host: binding.host,
-            repo_path: binding.repo_path,
-        };
+        let (provider, target, cred) =
+            self.resolve_repo_context(db, secret_store, project_id).await?;
         match provider {
             SourceControlProviderKind::Github => {
                 self.github
@@ -1409,7 +1706,12 @@ impl SourceControlManager {
                     .submit_review(&target, &cred, number, verdict, body)
                     .await
             }
-        }
+        }?;
+        self.cache.invalidate_pr(project_id, number);
+        self.resilience
+            .invalidate_etags_for_host(provider, &target.host)
+            .await;
+        Ok(())
     }
 
     pub async fn merge_pull_request(
@@ -1421,17 +1723,8 @@ impl SourceControlManager {
         method: MergeMethod,
         commit_title: Option<&str>,
     ) -> Result<(), SourceControlError> {
-        let binding = self.resolve_project_binding(db, project_id).await?;
-        let provider = SourceControlProviderKind::parse(&binding.provider)
-            .map_err(SourceControlError::invalid_config)?;
-        let cred = self
-            .credentials
-            .resolve(db, secret_store, provider, &binding.host)
-            .await?;
-        let target = RepoTarget {
-            host: binding.host,
-            repo_path: binding.repo_path,
-        };
+        let (provider, target, cred) =
+            self.resolve_repo_context(db, secret_store, project_id).await?;
         match provider {
             SourceControlProviderKind::Github => {
                 self.github
@@ -1448,7 +1741,12 @@ impl SourceControlManager {
                     .merge_pull_request(&target, &cred, number, method, commit_title)
                     .await
             }
-        }
+        }?;
+        self.cache.invalidate_pr(project_id, number);
+        self.resilience
+            .invalidate_etags_for_host(provider, &target.host)
+            .await;
+        Ok(())
     }
 
     pub async fn update_pull_request_state(
@@ -1459,18 +1757,9 @@ impl SourceControlManager {
         number: u64,
         state: &str,
     ) -> Result<PullRequestSummary, SourceControlError> {
-        let binding = self.resolve_project_binding(db, project_id).await?;
-        let provider = SourceControlProviderKind::parse(&binding.provider)
-            .map_err(SourceControlError::invalid_config)?;
-        let cred = self
-            .credentials
-            .resolve(db, secret_store, provider, &binding.host)
-            .await?;
-        let target = RepoTarget {
-            host: binding.host,
-            repo_path: binding.repo_path,
-        };
-        match provider {
+        let (provider, target, cred) =
+            self.resolve_repo_context(db, secret_store, project_id).await?;
+        let res = match provider {
             SourceControlProviderKind::Github => {
                 self.github
                     .update_pull_request_state(&target, &cred, number, state)
@@ -1486,7 +1775,12 @@ impl SourceControlManager {
                     .update_pull_request_state(&target, &cred, number, state)
                     .await
             }
-        }
+        }?;
+        self.cache.invalidate_pr(project_id, number);
+        self.resilience
+            .invalidate_etags_for_host(provider, &target.host)
+            .await;
+        Ok(res)
     }
 
     pub async fn set_pull_request_draft(
@@ -1497,18 +1791,9 @@ impl SourceControlManager {
         number: u64,
         is_draft: bool,
     ) -> Result<PullRequestSummary, SourceControlError> {
-        let binding = self.resolve_project_binding(db, project_id).await?;
-        let provider = SourceControlProviderKind::parse(&binding.provider)
-            .map_err(SourceControlError::invalid_config)?;
-        let cred = self
-            .credentials
-            .resolve(db, secret_store, provider, &binding.host)
-            .await?;
-        let target = RepoTarget {
-            host: binding.host,
-            repo_path: binding.repo_path,
-        };
-        match provider {
+        let (provider, target, cred) =
+            self.resolve_repo_context(db, secret_store, project_id).await?;
+        let res = match provider {
             SourceControlProviderKind::Github => {
                 self.github
                     .set_pull_request_draft(&target, &cred, number, is_draft)
@@ -1524,7 +1809,12 @@ impl SourceControlManager {
                     .set_pull_request_draft(&target, &cred, number, is_draft)
                     .await
             }
-        }
+        }?;
+        self.cache.invalidate_pr(project_id, number);
+        self.resilience
+            .invalidate_etags_for_host(provider, &target.host)
+            .await;
+        Ok(res)
     }
 
     pub async fn resolve_pull_request_thread(
@@ -1536,17 +1826,8 @@ impl SourceControlManager {
         thread_id: &str,
         resolved: bool,
     ) -> Result<(), SourceControlError> {
-        let binding = self.resolve_project_binding(db, project_id).await?;
-        let provider = SourceControlProviderKind::parse(&binding.provider)
-            .map_err(SourceControlError::invalid_config)?;
-        let cred = self
-            .credentials
-            .resolve(db, secret_store, provider, &binding.host)
-            .await?;
-        let target = RepoTarget {
-            host: binding.host,
-            repo_path: binding.repo_path,
-        };
+        let (provider, target, cred) =
+            self.resolve_repo_context(db, secret_store, project_id).await?;
         match provider {
             SourceControlProviderKind::Github => {
                 self.github
@@ -1563,7 +1844,12 @@ impl SourceControlManager {
                     .resolve_pull_request_thread(&target, &cred, number, thread_id, resolved)
                     .await
             }
-        }
+        }?;
+        self.cache.invalidate_pr(project_id, number);
+        self.resilience
+            .invalidate_etags_for_host(provider, &target.host)
+            .await;
+        Ok(())
     }
 
     pub async fn list_issues(
@@ -1573,28 +1859,95 @@ impl SourceControlManager {
         project_id: &str,
         filter: &IssueListFilter,
     ) -> Result<IssuePage, SourceControlError> {
-        let binding = self.resolve_project_binding(db, project_id).await?;
-        let provider = SourceControlProviderKind::parse(&binding.provider)
-            .map_err(SourceControlError::invalid_config)?;
-        let cred = self
-            .credentials
-            .resolve(db, secret_store, provider, &binding.host)
-            .await?;
-        let scope = IssueScope {
-            host: binding.host,
-            scope: binding.issue_scope,
+        self.list_issues_with_refresh(db, secret_store, project_id, filter, false)
+            .await
+    }
+
+    pub async fn list_issues_with_refresh(
+        &self,
+        db: &Db,
+        secret_store: &Arc<SecretStore>,
+        project_id: &str,
+        filter: &IssueListFilter,
+        force_refresh: bool,
+    ) -> Result<IssuePage, SourceControlError> {
+        let cache_key = CacheKey::IssueList {
+            project_id: project_id.to_string(),
+            filter_key: issue_list_filter_key(filter),
         };
-        match provider {
-            SourceControlProviderKind::Github => {
-                self.github.list_issues(&scope, &cred, filter).await
-            }
-            SourceControlProviderKind::Gitlab => {
-                self.gitlab.list_issues(&scope, &cred, filter).await
-            }
-            SourceControlProviderKind::AzureDevops => {
-                self.azure_devops.list_issues(&scope, &cred, filter).await
+
+        if !force_refresh {
+            match self.cache.lookup(&cache_key) {
+                CacheLookup::Fresh(CachedPayload::IssuePage(page)) => return Ok(page),
+                CacheLookup::Stale(CachedPayload::IssuePage(page)) => {
+                    if let Some(guard) = self.cache.try_begin_refresh(&cache_key) {
+                        if let Ok((provider, scope, cred)) =
+                            self.resolve_issue_context(db, secret_store, project_id).await
+                        {
+                            let start_gen = self.cache.generation();
+                            let cache = self.cache.clone();
+                            let meta = CacheEntryMeta::for_project(provider, &scope.host, project_id);
+                            let github = self.github.clone();
+                            let gitlab = self.gitlab.clone();
+                            let azure_devops = self.azure_devops.clone();
+                            let filter_owned = filter.clone();
+                            let key_owned = cache_key.clone();
+                            tokio::spawn(async move {
+                                let _guard = guard;
+                                if let Ok(fresh) = dispatch_list_issues(
+                                    &github,
+                                    &gitlab,
+                                    &azure_devops,
+                                    provider,
+                                    &scope,
+                                    &cred,
+                                    &filter_owned,
+                                )
+                                .await
+                                {
+                                    cache.insert_if_current(
+                                        key_owned,
+                                        start_gen,
+                                        meta,
+                                        CachedPayload::IssuePage(fresh),
+                                    );
+                                }
+                            });
+                        }
+                    }
+                    return Ok(page);
+                }
+                _ => {}
             }
         }
+
+        let start_gen = self.cache.generation();
+        let (provider, scope, cred) =
+            self.resolve_issue_context(db, secret_store, project_id).await?;
+        let page = dispatch_list_issues(
+            &self.github,
+            &self.gitlab,
+            &self.azure_devops,
+            provider,
+            &scope,
+            &cred,
+            filter,
+        )
+        .await?;
+
+        let meta = CacheEntryMeta::for_project(provider, &scope.host, project_id);
+        if force_refresh {
+            self.cache
+                .insert(cache_key, meta, CachedPayload::IssuePage(page.clone()));
+        } else {
+            self.cache.insert_if_current(
+                cache_key,
+                start_gen,
+                meta,
+                CachedPayload::IssuePage(page.clone()),
+            );
+        }
+        Ok(page)
     }
 
     pub async fn get_issue(
@@ -1604,24 +1957,95 @@ impl SourceControlManager {
         project_id: &str,
         key: &str,
     ) -> Result<IssueDetail, SourceControlError> {
-        let binding = self.resolve_project_binding(db, project_id).await?;
-        let provider = SourceControlProviderKind::parse(&binding.provider)
-            .map_err(SourceControlError::invalid_config)?;
-        let cred = self
-            .credentials
-            .resolve(db, secret_store, provider, &binding.host)
-            .await?;
-        let scope = IssueScope {
-            host: binding.host,
-            scope: binding.issue_scope,
+        self.get_issue_with_refresh(db, secret_store, project_id, key, false)
+            .await
+    }
+
+    pub async fn get_issue_with_refresh(
+        &self,
+        db: &Db,
+        secret_store: &Arc<SecretStore>,
+        project_id: &str,
+        key: &str,
+        force_refresh: bool,
+    ) -> Result<IssueDetail, SourceControlError> {
+        let cache_key = CacheKey::IssueDetail {
+            project_id: project_id.to_string(),
+            key: key.to_string(),
         };
-        match provider {
-            SourceControlProviderKind::Github => self.github.get_issue(&scope, &cred, key).await,
-            SourceControlProviderKind::Gitlab => self.gitlab.get_issue(&scope, &cred, key).await,
-            SourceControlProviderKind::AzureDevops => {
-                self.azure_devops.get_issue(&scope, &cred, key).await
+
+        if !force_refresh {
+            match self.cache.lookup(&cache_key) {
+                CacheLookup::Fresh(CachedPayload::IssueDetail(detail)) => return Ok(detail),
+                CacheLookup::Stale(CachedPayload::IssueDetail(detail)) => {
+                    if let Some(guard) = self.cache.try_begin_refresh(&cache_key) {
+                        if let Ok((provider, scope, cred)) =
+                            self.resolve_issue_context(db, secret_store, project_id).await
+                        {
+                            let start_gen = self.cache.generation();
+                            let cache = self.cache.clone();
+                            let meta = CacheEntryMeta::for_project(provider, &scope.host, project_id);
+                            let github = self.github.clone();
+                            let gitlab = self.gitlab.clone();
+                            let azure_devops = self.azure_devops.clone();
+                            let issue_key_owned = key.to_string();
+                            let key_owned = cache_key.clone();
+                            tokio::spawn(async move {
+                                let _guard = guard;
+                                if let Ok(fresh) = dispatch_get_issue(
+                                    &github,
+                                    &gitlab,
+                                    &azure_devops,
+                                    provider,
+                                    &scope,
+                                    &cred,
+                                    &issue_key_owned,
+                                )
+                                .await
+                                {
+                                    cache.insert_if_current(
+                                        key_owned,
+                                        start_gen,
+                                        meta,
+                                        CachedPayload::IssueDetail(fresh),
+                                    );
+                                }
+                            });
+                        }
+                    }
+                    return Ok(detail);
+                }
+                _ => {}
             }
         }
+
+        let start_gen = self.cache.generation();
+        let (provider, scope, cred) =
+            self.resolve_issue_context(db, secret_store, project_id).await?;
+        let detail = dispatch_get_issue(
+            &self.github,
+            &self.gitlab,
+            &self.azure_devops,
+            provider,
+            &scope,
+            &cred,
+            key,
+        )
+        .await?;
+
+        let meta = CacheEntryMeta::for_project(provider, &scope.host, project_id);
+        if force_refresh {
+            self.cache
+                .insert(cache_key, meta, CachedPayload::IssueDetail(detail.clone()));
+        } else {
+            self.cache.insert_if_current(
+                cache_key,
+                start_gen,
+                meta,
+                CachedPayload::IssueDetail(detail.clone()),
+            );
+        }
+        Ok(detail)
     }
 
     pub async fn create_issue(
@@ -1631,18 +2055,9 @@ impl SourceControlManager {
         project_id: &str,
         input: &CreateIssueInput,
     ) -> Result<IssueSummary, SourceControlError> {
-        let binding = self.resolve_project_binding(db, project_id).await?;
-        let provider = SourceControlProviderKind::parse(&binding.provider)
-            .map_err(SourceControlError::invalid_config)?;
-        let cred = self
-            .credentials
-            .resolve(db, secret_store, provider, &binding.host)
-            .await?;
-        let scope = IssueScope {
-            host: binding.host,
-            scope: binding.issue_scope,
-        };
-        match provider {
+        let (provider, scope, cred) =
+            self.resolve_issue_context(db, secret_store, project_id).await?;
+        let res = match provider {
             SourceControlProviderKind::Github => {
                 self.github.create_issue(&scope, &cred, input).await
             }
@@ -1652,7 +2067,12 @@ impl SourceControlManager {
             SourceControlProviderKind::AzureDevops => {
                 self.azure_devops.create_issue(&scope, &cred, input).await
             }
-        }
+        }?;
+        self.cache.invalidate_project_issue_lists(project_id);
+        self.resilience
+            .invalidate_etags_for_host(provider, &scope.host)
+            .await;
+        Ok(res)
     }
 
     pub async fn comment_on_issue(
@@ -1663,18 +2083,9 @@ impl SourceControlManager {
         key: &str,
         body: &str,
     ) -> Result<IssueComment, SourceControlError> {
-        let binding = self.resolve_project_binding(db, project_id).await?;
-        let provider = SourceControlProviderKind::parse(&binding.provider)
-            .map_err(SourceControlError::invalid_config)?;
-        let cred = self
-            .credentials
-            .resolve(db, secret_store, provider, &binding.host)
-            .await?;
-        let scope = IssueScope {
-            host: binding.host,
-            scope: binding.issue_scope,
-        };
-        match provider {
+        let (provider, scope, cred) =
+            self.resolve_issue_context(db, secret_store, project_id).await?;
+        let res = match provider {
             SourceControlProviderKind::Github => {
                 self.github.comment_on_issue(&scope, &cred, key, body).await
             }
@@ -1686,7 +2097,12 @@ impl SourceControlManager {
                     .comment_on_issue(&scope, &cred, key, body)
                     .await
             }
-        }
+        }?;
+        self.cache.invalidate_issue(project_id, key);
+        self.resilience
+            .invalidate_etags_for_host(provider, &scope.host)
+            .await;
+        Ok(res)
     }
 
     pub async fn update_issue_state(
@@ -1697,17 +2113,8 @@ impl SourceControlManager {
         key: &str,
         state: &str,
     ) -> Result<(), SourceControlError> {
-        let binding = self.resolve_project_binding(db, project_id).await?;
-        let provider = SourceControlProviderKind::parse(&binding.provider)
-            .map_err(SourceControlError::invalid_config)?;
-        let cred = self
-            .credentials
-            .resolve(db, secret_store, provider, &binding.host)
-            .await?;
-        let scope = IssueScope {
-            host: binding.host,
-            scope: binding.issue_scope,
-        };
+        let (provider, scope, cred) =
+            self.resolve_issue_context(db, secret_store, project_id).await?;
         match provider {
             SourceControlProviderKind::Github => {
                 self.github
@@ -1724,7 +2131,269 @@ impl SourceControlManager {
                     .update_issue_state(&scope, &cred, key, state)
                     .await
             }
+        }?;
+        self.cache.invalidate_issue(project_id, key);
+        self.resilience
+            .invalidate_etags_for_host(provider, &scope.host)
+            .await;
+        Ok(())
+    }
+}
+
+async fn apply_project_linked_session_counts(
+    db: &Db,
+    project_id: &str,
+    items: &mut [PullRequestSummary],
+) {
+    if let Ok(linked_counts) = count_linked_sessions_for_project(db, project_id).await {
+        for pr in items {
+            let count = linked_counts
+                .get(&pr.number.to_string())
+                .copied()
+                .unwrap_or(0);
+            pr.linked_session_count = Some(count);
         }
+    }
+}
+
+async fn apply_cross_project_linked_session_counts(
+    db: &Db,
+    items: &mut [CrossProjectPullRequestItem],
+) {
+    if let Ok(linked_counts) = count_linked_sessions_by_pr(db).await {
+        for item in items {
+            let count = linked_counts
+                .get(&(item.project_id.clone(), item.pr.number.to_string()))
+                .copied()
+                .unwrap_or(0);
+            item.linked_session_count = count;
+            item.pr.linked_session_count = Some(count);
+        }
+    }
+}
+
+async fn dispatch_list_pull_requests(
+    github: &GitHubClient,
+    gitlab: &GitLabClient,
+    azure_devops: &AzureDevOpsClient,
+    provider: SourceControlProviderKind,
+    target: &RepoTarget,
+    cred: &ResolvedCredential,
+    filter: &PullRequestListFilter,
+) -> Result<PullRequestPage, SourceControlError> {
+    match provider {
+        SourceControlProviderKind::Github => github.list_pull_requests(target, cred, filter).await,
+        SourceControlProviderKind::Gitlab => gitlab.list_pull_requests(target, cred, filter).await,
+        SourceControlProviderKind::AzureDevops => {
+            azure_devops.list_pull_requests(target, cred, filter).await
+        }
+    }
+}
+
+async fn dispatch_get_pull_request(
+    github: &GitHubClient,
+    gitlab: &GitLabClient,
+    azure_devops: &AzureDevOpsClient,
+    provider: SourceControlProviderKind,
+    target: &RepoTarget,
+    cred: &ResolvedCredential,
+    number: u64,
+) -> Result<PullRequestDetail, SourceControlError> {
+    match provider {
+        SourceControlProviderKind::Github => github.get_pull_request(target, cred, number).await,
+        SourceControlProviderKind::Gitlab => gitlab.get_pull_request(target, cred, number).await,
+        SourceControlProviderKind::AzureDevops => {
+            azure_devops.get_pull_request(target, cred, number).await
+        }
+    }
+}
+
+async fn dispatch_get_pull_request_diff(
+    github: &GitHubClient,
+    gitlab: &GitLabClient,
+    azure_devops: &AzureDevOpsClient,
+    provider: SourceControlProviderKind,
+    target: &RepoTarget,
+    cred: &ResolvedCredential,
+    number: u64,
+) -> Result<Vec<FileChangeEntry>, SourceControlError> {
+    match provider {
+        SourceControlProviderKind::Github => {
+            github.get_pull_request_diff(target, cred, number).await
+        }
+        SourceControlProviderKind::Gitlab => {
+            gitlab.get_pull_request_diff(target, cred, number).await
+        }
+        SourceControlProviderKind::AzureDevops => {
+            azure_devops.get_pull_request_diff(target, cred, number).await
+        }
+    }
+}
+
+async fn dispatch_list_issues(
+    github: &GitHubClient,
+    gitlab: &GitLabClient,
+    azure_devops: &AzureDevOpsClient,
+    provider: SourceControlProviderKind,
+    scope: &IssueScope,
+    cred: &ResolvedCredential,
+    filter: &IssueListFilter,
+) -> Result<IssuePage, SourceControlError> {
+    match provider {
+        SourceControlProviderKind::Github => github.list_issues(scope, cred, filter).await,
+        SourceControlProviderKind::Gitlab => gitlab.list_issues(scope, cred, filter).await,
+        SourceControlProviderKind::AzureDevops => {
+            azure_devops.list_issues(scope, cred, filter).await
+        }
+    }
+}
+
+async fn dispatch_get_issue(
+    github: &GitHubClient,
+    gitlab: &GitLabClient,
+    azure_devops: &AzureDevOpsClient,
+    provider: SourceControlProviderKind,
+    scope: &IssueScope,
+    cred: &ResolvedCredential,
+    key: &str,
+) -> Result<IssueDetail, SourceControlError> {
+    match provider {
+        SourceControlProviderKind::Github => github.get_issue(scope, cred, key).await,
+        SourceControlProviderKind::Gitlab => gitlab.get_issue(scope, cred, key).await,
+        SourceControlProviderKind::AzureDevops => azure_devops.get_issue(scope, cred, key).await,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_cross_project_pull_requests(
+    db: &Db,
+    github: &GitHubClient,
+    gitlab: &GitLabClient,
+    azure_devops: &AzureDevOpsClient,
+    resolved_targets: Vec<(
+        String,
+        String,
+        ProjectSourceControl,
+        SourceControlProviderKind,
+        Result<ResolvedCredential, SourceControlError>,
+    )>,
+    mut unlinked_projects: Vec<CrossProjectUnlinkedProject>,
+    pr_filter: PullRequestListFilter,
+) -> CrossProjectPullRequestPage {
+    use futures::stream::{self, StreamExt};
+
+    let configured_project_count = resolved_targets.len();
+
+    let results: Vec<(
+        String,
+        String,
+        ProjectSourceControl,
+        SourceControlProviderKind,
+        Result<PullRequestPage, SourceControlError>,
+    )> = stream::iter(resolved_targets)
+        .map(|(project_id, project_name, binding, provider, cred_res)| {
+            let pr_filter = pr_filter.clone();
+            async move {
+                let res = match cred_res {
+                    Ok(cred) => {
+                        let target = RepoTarget {
+                            host: binding.host.clone(),
+                            repo_path: binding.repo_path.clone(),
+                        };
+                        dispatch_list_pull_requests(
+                            github,
+                            gitlab,
+                            azure_devops,
+                            provider,
+                            &target,
+                            &cred,
+                            &pr_filter,
+                        )
+                        .await
+                    }
+                    Err(err) => Err(err),
+                };
+                (project_id, project_name, binding, provider, res)
+            }
+        })
+        .buffer_unordered(6)
+        .collect()
+        .await;
+
+    let linked_counts = count_linked_sessions_by_pr(db).await.unwrap_or_default();
+
+    let mut items = Vec::new();
+    let mut errors = Vec::new();
+    let mut linked_projects = Vec::new();
+
+    for (project_id, project_name, binding, provider, res) in results {
+        match res {
+            Ok(page) => {
+                let pr_count = page.items.len();
+                let has_more = page.has_more;
+                linked_projects.push(CrossProjectLinkedProject {
+                    project_id: project_id.clone(),
+                    project_name: project_name.clone(),
+                    provider: provider.as_str().to_string(),
+                    host: binding.host.clone(),
+                    repo_path: binding.repo_path.clone(),
+                    default_branch: binding.default_branch.clone(),
+                    pr_count,
+                    has_more,
+                    next_cursor: page.next_cursor,
+                    total_count: page.total_count,
+                });
+                for mut pr in page.items {
+                    let linked_session_count = linked_counts
+                        .get(&(project_id.clone(), pr.number.to_string()))
+                        .copied()
+                        .unwrap_or(0);
+                    pr.linked_session_count = Some(linked_session_count);
+                    items.push(CrossProjectPullRequestItem {
+                        project_id: project_id.clone(),
+                        project_name: project_name.clone(),
+                        repo_path: binding.repo_path.clone(),
+                        host: binding.host.clone(),
+                        pr,
+                        linked_session_count,
+                    });
+                }
+            }
+            Err(err) => {
+                linked_projects.push(CrossProjectLinkedProject {
+                    project_id: project_id.clone(),
+                    project_name: project_name.clone(),
+                    provider: provider.as_str().to_string(),
+                    host: binding.host.clone(),
+                    repo_path: binding.repo_path.clone(),
+                    default_branch: binding.default_branch.clone(),
+                    pr_count: 0,
+                    has_more: false,
+                    next_cursor: None,
+                    total_count: None,
+                });
+                errors.push(CrossProjectPullRequestError {
+                    project_id,
+                    project_name,
+                    provider: provider.as_str().to_string(),
+                    repo_path: binding.repo_path,
+                    message: err.message,
+                });
+            }
+        }
+    }
+
+    items.sort_by(|a, b| b.pr.updated_at.cmp(&a.pr.updated_at));
+    errors.sort_by(|a, b| a.project_name.cmp(&b.project_name));
+    linked_projects.sort_by(|a, b| a.project_name.cmp(&b.project_name));
+    unlinked_projects.sort_by(|a, b| a.project_name.cmp(&b.project_name));
+
+    CrossProjectPullRequestPage {
+        items,
+        errors,
+        configured_project_count,
+        linked_projects,
+        unlinked_projects,
     }
 }
 
@@ -1734,7 +2403,7 @@ impl SourceControlManager {
 
 pub async fn list_source_control_configs(db: &Db) -> Result<Vec<SourceControlConfig>, String> {
     query_as::<_, SourceControlConfig>(
-        "SELECT id, provider, host, auth_mode, token_ref, enabled, created_at, updated_at \
+        "SELECT id, provider, host, auth_mode, token_ref, app_id, installation_id, enabled, created_at, updated_at \
          FROM source_control_configs ORDER BY provider ASC, host ASC",
     )
     .fetch_all(db)
@@ -1749,7 +2418,7 @@ pub async fn get_source_control_config_by_host(
 ) -> Result<Option<SourceControlConfig>, String> {
     let norm = normalize_host(host);
     query_as::<_, SourceControlConfig>(
-        "SELECT id, provider, host, auth_mode, token_ref, enabled, created_at, updated_at \
+        "SELECT id, provider, host, auth_mode, token_ref, app_id, installation_id, enabled, created_at, updated_at \
          FROM source_control_configs WHERE provider = ? AND host = ?",
     )
     .bind(provider.as_str())
@@ -1767,22 +2436,46 @@ pub async fn upsert_source_control_config(
     token_ref: &str,
     enabled: bool,
 ) -> Result<SourceControlConfig, String> {
+    upsert_source_control_config_with_app(
+        db, provider, host, auth_mode, token_ref, None, None, enabled,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn upsert_source_control_config_with_app(
+    db: &Db,
+    provider: SourceControlProviderKind,
+    host: &str,
+    auth_mode: &str,
+    token_ref: &str,
+    app_id: Option<&str>,
+    installation_id: Option<&str>,
+    enabled: bool,
+) -> Result<SourceControlConfig, String> {
     let norm_host = normalize_host(host);
     if norm_host.is_empty() {
         return Err("Host cannot be empty".to_string());
     }
     let clean_mode = match auth_mode.trim().to_ascii_lowercase().as_str() {
-        "auto" | "secret" | "env" | "cli" => auth_mode.trim().to_ascii_lowercase(),
+        "auto" | "secret" | "env" | "cli" | "github_app" => auth_mode.trim().to_ascii_lowercase(),
         other => return Err(format!("Unsupported auth mode '{}'", other)),
     };
+    if clean_mode == "github_app" && provider != SourceControlProviderKind::Github {
+        return Err("Auth mode 'github_app' is only supported for GitHub.".to_string());
+    }
+    let clean_app_id = app_id.map(str::trim).filter(|s| !s.is_empty());
+    let clean_installation_id = installation_id.map(str::trim).filter(|s| !s.is_empty());
     let now = Utc::now().to_rfc3339();
     let existing = get_source_control_config_by_host(db, provider, &norm_host).await?;
     if let Some(row) = existing {
         query(
-            "UPDATE source_control_configs SET auth_mode = ?, token_ref = ?, enabled = ?, updated_at = ? WHERE id = ?",
+            "UPDATE source_control_configs SET auth_mode = ?, token_ref = ?, app_id = ?, installation_id = ?, enabled = ?, updated_at = ? WHERE id = ?",
         )
         .bind(&clean_mode)
         .bind(token_ref.trim())
+        .bind(clean_app_id)
+        .bind(clean_installation_id)
         .bind(enabled)
         .bind(&now)
         .bind(&row.id)
@@ -1792,14 +2485,16 @@ pub async fn upsert_source_control_config(
     } else {
         let id = Uuid::new_v4().to_string();
         query(
-            "INSERT INTO source_control_configs (id, provider, host, auth_mode, token_ref, enabled, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO source_control_configs (id, provider, host, auth_mode, token_ref, app_id, installation_id, enabled, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(provider.as_str())
         .bind(&norm_host)
         .bind(&clean_mode)
         .bind(token_ref.trim())
+        .bind(clean_app_id)
+        .bind(clean_installation_id)
         .bind(enabled)
         .bind(&now)
         .bind(&now)

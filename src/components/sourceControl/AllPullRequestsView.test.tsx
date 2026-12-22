@@ -23,6 +23,7 @@ vi.mock("../../api", async () => {
     createPrFilterPreset: vi.fn(),
     updatePrFilterPreset: vi.fn(),
     deletePrFilterPreset: vi.fn(),
+    listSourceControlRateLimits: vi.fn(),
   };
 });
 
@@ -68,6 +69,7 @@ const PROJECTS: Project[] = [
 describe("AllPullRequestsView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(api.listSourceControlRateLimits).mockResolvedValue([]);
     vi.mocked(api.getPrViewState).mockResolvedValue(null);
     vi.mocked(api.listPrFilterPresets).mockResolvedValue([]);
     vi.mocked(api.savePrViewState).mockImplementation(
@@ -744,5 +746,51 @@ describe("AllPullRequestsView", () => {
       expect(api.deletePrFilterPreset).toHaveBeenCalledWith("preset-new");
     });
     expect(screen.getByRole("button", { name: /^Presets$/i })).toBeInTheDocument();
+  });
+
+  it("passes forceRefresh: true on manual Refresh click and r shortcut and shows rate-limit indicator", async () => {
+    vi.mocked(api.listSourceControlRateLimits).mockResolvedValue([
+      {
+        provider: "github",
+        host: "github.com",
+        resource: "core",
+        limit: 5000,
+        remaining: 0,
+        resetAt: null,
+        isRateLimited: true,
+        retryAfterSecs: 60,
+        updatedAt: new Date().toISOString(),
+      },
+    ]);
+
+    render(
+      <AllPullRequestsView
+        projects={PROJECTS}
+        onOpenPullRequestTab={vi.fn()}
+      />,
+    );
+
+    await screen.findByText("GitHub Feature");
+    expect(api.listAllPullRequests).toHaveBeenCalledWith(
+      expect.objectContaining({ state: "open" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(/GitHub \(core\) rate limited/i);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh all pull requests" }));
+    await waitFor(() => {
+      expect(api.listAllPullRequests).toHaveBeenLastCalledWith(
+        expect.objectContaining({ state: "open" }),
+        true,
+      );
+    });
+
+    vi.mocked(api.listAllPullRequests).mockClear();
+    fireEvent.keyDown(window, { key: "r" });
+    await waitFor(() => {
+      expect(api.listAllPullRequests).toHaveBeenCalledWith(
+        expect.objectContaining({ state: "open" }),
+        true,
+      );
+    });
   });
 });

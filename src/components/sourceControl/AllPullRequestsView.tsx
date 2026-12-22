@@ -59,6 +59,7 @@ import {
 import PullRequestDetailView, {
   providerDisplayLabel,
 } from "./PullRequestDetailView";
+import RateLimitIndicator from "./RateLimitIndicator";
 import {
   CreatePullRequestModal,
   LinkRepositoryModal,
@@ -132,6 +133,7 @@ export default function AllPullRequestsView({
   const [loadingMore, setLoadingMore] = useState(false);
   const [fatalError, setFatalError] = useState<string | null>(null);
   const [pageByProject, setPageByProject] = useState<Record<string, number>>({});
+  const [rateLimitTick, setRateLimitTick] = useState(0);
 
   // Queue & filter state
   const [queue, setQueue] = useState<PrQueueId>(DEFAULT_PR_FILTER_STATE.queue);
@@ -329,17 +331,20 @@ export default function AllPullRequestsView({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     setFatalError(null);
     try {
-      const page = await listAllPullRequests({
+      const filter = {
         state: stateFilter,
-        involvement: "all",
+        involvement: "all" as const,
         provider: providerFilter === "all" ? undefined : providerFilter,
         projectIds: projectFilter === "all" ? undefined : [projectFilter],
         limitPerProject: 30,
-      });
+      };
+      const page = forceRefresh
+        ? await listAllPullRequests(filter, true)
+        : await listAllPullRequests(filter);
       setItems(page.items);
       setErrors(page.errors);
       setConfiguredCount(page.configuredProjectCount);
@@ -350,6 +355,7 @@ export default function AllPullRequestsView({
       setFatalError(String(err));
     } finally {
       setLoading(false);
+      setRateLimitTick((t) => t + 1);
     }
   }, [stateFilter, providerFilter, projectFilter]);
 
@@ -688,7 +694,7 @@ export default function AllPullRequestsView({
       }
       if (e.key === "r") {
         e.preventDefault();
-        void loadAll();
+        void loadAll(true);
         return;
       }
       if (e.key === "Escape") {
@@ -980,7 +986,7 @@ export default function AllPullRequestsView({
                 type="button"
                 variant="outline"
                 size="icon"
-                onClick={() => void loadAll()}
+                onClick={() => void loadAll(true)}
                 disabled={loading}
                 aria-label="Refresh all pull requests"
                 title="Refresh (r)"
@@ -1013,6 +1019,11 @@ export default function AllPullRequestsView({
           </div>
 
           {/* Connected Repositories Filter Strip (single-row horizontal scroll + contextual + Link pill) */}
+          <RateLimitIndicator
+            provider={providerFilter === "all" ? null : providerFilter}
+            refreshKey={rateLimitTick}
+            onOpenSettings={onOpenSettings}
+          />
           {(linkedProjects.length > 0 || unlinkedProjects.length > 0) && (
             <div
               aria-label="Connected repositories"

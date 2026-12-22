@@ -67,6 +67,7 @@ import {
   PrStateIcon,
   formatForkBranchLabel,
 } from "./prUi";
+import RateLimitIndicator from "./RateLimitIndicator";
 
 export function prStateBadgeClass(state: string, isDraft: boolean): string {
   if (isDraft && state === "open") {
@@ -178,6 +179,8 @@ export default function PullRequestDetailView({
   const [diffFiles, setDiffFiles] = useState<FileChangeEntry[] | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [linkedSessions, setLinkedSessions] = useState<Session[]>([]);
+  const [rateLimitTick, setRateLimitTick] = useState(0);
+  const forceNextDiffRef = useRef(false);
 
   const [commentDraft, setCommentDraft] = useState("");
   const [submittingComment, setSubmittingComment] = useState(false);
@@ -217,11 +220,13 @@ export default function PullRequestDetailView({
   }, [projectId, prNumber]);
 
   const loadDetail = useCallback(
-    async (notifyParent = false) => {
+    async (notifyParent = false, forceRefresh = false) => {
       setLoading(true);
       setError(null);
       try {
-        const res = await getPullRequest(projectId, prNumber);
+        const res = forceRefresh
+          ? await getPullRequest(projectId, prNumber, true)
+          : await getPullRequest(projectId, prNumber);
         setDetail(res);
         if (notifyParent) {
           onPrUpdatedRef.current?.(res);
@@ -230,6 +235,7 @@ export default function PullRequestDetailView({
         setError(String(err));
       } finally {
         setLoading(false);
+        setRateLimitTick((t) => t + 1);
       }
     },
     [projectId, prNumber],
@@ -239,6 +245,7 @@ export default function PullRequestDetailView({
     setDetail(null);
     setDetailTab("overview");
     setDiffFiles(null);
+    forceNextDiffRef.current = false;
     setCommentDraft("");
     setReplyingThreadId(null);
     setReplyDraft("");
@@ -252,18 +259,30 @@ export default function PullRequestDetailView({
     void loadLinkedSessions();
   }, [projectId, prNumber, loadDetail, loadLinkedSessions]);
 
+  const loadDiff = useCallback(
+    async (forceRefresh = false) => {
+      setDiffLoading(true);
+      try {
+        const files = forceRefresh
+          ? await getPullRequestDiff(projectId, prNumber, true)
+          : await getPullRequestDiff(projectId, prNumber);
+        setDiffFiles(files);
+      } catch (err) {
+        setActionMessage({ tone: "error", text: `Failed to load diff: ${String(err)}` });
+      } finally {
+        setDiffLoading(false);
+        setRateLimitTick((t) => t + 1);
+      }
+    },
+    [projectId, prNumber],
+  );
+
   const handleOpenFilesTab = async () => {
     setDetailTab("files");
     if (diffFiles !== null) return;
-    setDiffLoading(true);
-    try {
-      const files = await getPullRequestDiff(projectId, prNumber);
-      setDiffFiles(files);
-    } catch (err) {
-      setActionMessage({ tone: "error", text: `Failed to load diff: ${String(err)}` });
-    } finally {
-      setDiffLoading(false);
-    }
+    const shouldForce = forceNextDiffRef.current;
+    forceNextDiffRef.current = false;
+    await loadDiff(shouldForce);
   };
 
   const handleComment = async () => {
@@ -602,8 +621,13 @@ export default function PullRequestDetailView({
             variant="ghost"
             size="sm"
             onClick={() => {
-              setDiffFiles(null);
-              void loadDetail(true);
+              if (detailTab === "files") {
+                void loadDiff(true);
+              } else {
+                setDiffFiles(null);
+                forceNextDiffRef.current = true;
+              }
+              void loadDetail(true, true);
               void loadLinkedSessions();
             }}
             disabled={loading}
@@ -671,6 +695,11 @@ export default function PullRequestDetailView({
           {error}
         </div>
       )}
+
+      <RateLimitIndicator
+        provider={detail?.summary.provider}
+        refreshKey={rateLimitTick}
+      />
 
       {loading && !detail ? (
         <div className="flex items-center gap-2 py-10 justify-center text-xs text-muted-foreground">

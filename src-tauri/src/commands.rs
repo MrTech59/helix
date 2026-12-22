@@ -2788,6 +2788,7 @@ pub async fn list_source_control_configs(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn upsert_source_control_config(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
@@ -2795,6 +2796,8 @@ pub async fn upsert_source_control_config(
     host: String,
     auth_mode: String,
     token_ref: String,
+    app_id: Option<String>,
+    installation_id: Option<String>,
     enabled: bool,
 ) -> Result<helix_core::source_control::SourceControlConfig, String> {
     service::upsert_source_control_config(
@@ -2804,14 +2807,27 @@ pub async fn upsert_source_control_config(
         host,
         auth_mode,
         token_ref,
+        app_id,
+        installation_id,
         enabled,
     )
     .await
 }
 
 #[tauri::command]
-pub async fn delete_source_control_config(db: State<'_, Db>, id: String) -> Result<(), String> {
-    service::delete_source_control_config(&db, id).await
+pub async fn delete_source_control_config(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+) -> Result<(), String> {
+    service::delete_source_control_config(&db, &acp_manager, id).await
+}
+
+#[tauri::command]
+pub async fn list_source_control_rate_limits(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<Vec<helix_core::source_control::RateLimitBudgetSnapshot>, String> {
+    service::list_source_control_rate_limits(&acp_manager).await
 }
 
 #[tauri::command]
@@ -2864,6 +2880,7 @@ pub async fn get_project_source_control(
 #[allow(clippy::too_many_arguments)]
 pub async fn update_project_source_control(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     project_id: String,
     provider: String,
     host: String,
@@ -2874,6 +2891,7 @@ pub async fn update_project_source_control(
 ) -> Result<helix_core::source_control::ProjectSourceControl, String> {
     service::update_project_source_control(
         &db,
+        &acp_manager,
         project_id,
         provider,
         host,
@@ -2888,9 +2906,10 @@ pub async fn update_project_source_control(
 #[tauri::command]
 pub async fn delete_project_source_control(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     project_id: String,
 ) -> Result<(), String> {
-    service::delete_project_source_control(&db, project_id).await
+    service::delete_project_source_control(&db, &acp_manager, project_id).await
 }
 
 #[tauri::command]
@@ -2899,8 +2918,9 @@ pub async fn list_pull_requests(
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     project_id: String,
     filter: Option<helix_core::source_control::PullRequestListFilter>,
+    force_refresh: Option<bool>,
 ) -> Result<helix_core::source_control::PullRequestPage, String> {
-    service::list_pull_requests(&db, &acp_manager, project_id, filter).await
+    service::list_pull_requests(&db, &acp_manager, project_id, filter, force_refresh).await
 }
 
 #[tauri::command]
@@ -2908,8 +2928,9 @@ pub async fn list_all_pull_requests(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     filter: Option<helix_core::source_control::CrossProjectPullRequestFilter>,
+    force_refresh: Option<bool>,
 ) -> Result<helix_core::source_control::CrossProjectPullRequestPage, String> {
-    service::list_all_pull_requests(&db, &acp_manager, filter).await
+    service::list_all_pull_requests(&db, &acp_manager, filter, force_refresh).await
 }
 
 #[tauri::command]
@@ -2918,8 +2939,9 @@ pub async fn get_pull_request(
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     project_id: String,
     number: u64,
+    force_refresh: Option<bool>,
 ) -> Result<helix_core::source_control::PullRequestDetail, String> {
-    service::get_pull_request(&db, &acp_manager, project_id, number).await
+    service::get_pull_request(&db, &acp_manager, project_id, number, force_refresh).await
 }
 
 #[tauri::command]
@@ -2928,8 +2950,9 @@ pub async fn get_pull_request_diff(
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     project_id: String,
     number: u64,
+    force_refresh: Option<bool>,
 ) -> Result<Vec<service::FileChangeEntry>, String> {
-    service::get_pull_request_diff(&db, &acp_manager, project_id, number).await
+    service::get_pull_request_diff(&db, &acp_manager, project_id, number, force_refresh).await
 }
 
 #[tauri::command]
@@ -3056,8 +3079,9 @@ pub async fn list_issues(
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     project_id: String,
     filter: Option<helix_core::source_control::IssueListFilter>,
+    force_refresh: Option<bool>,
 ) -> Result<helix_core::source_control::IssuePage, String> {
-    service::list_issues(&db, &acp_manager, project_id, filter).await
+    service::list_issues(&db, &acp_manager, project_id, filter, force_refresh).await
 }
 
 #[tauri::command]
@@ -3066,8 +3090,9 @@ pub async fn get_issue(
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     project_id: String,
     key: String,
+    force_refresh: Option<bool>,
 ) -> Result<helix_core::source_control::IssueDetail, String> {
-    service::get_issue(&db, &acp_manager, project_id, key).await
+    service::get_issue(&db, &acp_manager, project_id, key, force_refresh).await
 }
 
 #[tauri::command]

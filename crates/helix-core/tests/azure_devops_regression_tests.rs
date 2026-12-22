@@ -9,9 +9,7 @@ use zeroize::Zeroizing;
 use helix_core::db::init_memory_db;
 use helix_core::secrets::SecretStore;
 use helix_core::source_control::azure_devops::AzureDevOpsClient;
-use helix_core::source_control::credentials::{
-    CredentialResolver, CredentialScheme, ResolvedCredential,
-};
+use helix_core::source_control::credentials::{CredentialScheme, ResolvedCredential};
 use helix_core::source_control::github::GitHubClient;
 use helix_core::source_control::{
     upsert_project_source_control, upsert_source_control_config, MergeMethod,
@@ -256,12 +254,13 @@ async fn ado_test_connection_infers_org_from_db_and_resolves_visualstudio_creden
     .await
     .unwrap();
 
-    let mgr = SourceControlManager {
-        credentials: CredentialResolver::default(),
-        github: GitHubClient::new(reqwest::Client::new(), None),
-        gitlab: helix_core::source_control::gitlab::GitLabClient::new(reqwest::Client::new(), None),
-        azure_devops: AzureDevOpsClient::new(reqwest::Client::new(), Some(base)),
-    };
+    let mgr = SourceControlManager::with_clients(
+        GitHubClient::new(reqwest::Client::new(), None),
+        helix_core::source_control::gitlab::GitLabClient::new(reqwest::Client::new(), None),
+        AzureDevOpsClient::new(reqwest::Client::new(), Some(base)),
+        helix_core::source_control::SourceControlCache::default(),
+        helix_core::source_control::HttpResilience::shared_default(),
+    );
 
     // test_connection with organization_hint = None should succeed using inferred org + 7.1-preview
     let res = mgr

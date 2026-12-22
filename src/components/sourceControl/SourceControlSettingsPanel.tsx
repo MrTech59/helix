@@ -6,6 +6,7 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  Save,
   Trash2,
   X,
   XCircle,
@@ -34,6 +35,8 @@ interface DraftHost {
   host: string;
   authMode: string;
   tokenRef: string;
+  appId?: string | null;
+  installationId?: string | null;
   enabled: boolean;
 }
 
@@ -52,6 +55,9 @@ export default function SourceControlSettingsPanel() {
   const [testingKey, setTestingKey] = useState<string | null>(null);
   const [probeResults, setProbeResults] = useState<Record<string, AuthProbeResult>>({});
   const [orgHints, setOrgHints] = useState<Record<string, string>>({});
+  const [appDrafts, setAppDrafts] = useState<
+    Record<string, { appId: string; installationId: string }>
+  >({});
 
   // Custom host modal state (portaled z-[60] < z-[100] per AGENTS.md)
   const [addingHost, setAddingHost] = useState(false);
@@ -99,6 +105,8 @@ export default function SourceControlSettingsPanel() {
     host: string;
     authMode: string;
     tokenRef: string;
+    appId: string;
+    installationId: string;
     enabled: boolean;
     isDefault: boolean;
   }> = [];
@@ -117,6 +125,8 @@ export default function SourceControlSettingsPanel() {
       host: def.host,
       authMode: existing?.authMode ?? "auto",
       tokenRef: existing?.tokenRef ?? "",
+      appId: existing?.appId ?? "",
+      installationId: existing?.installationId ?? "",
       enabled: existing?.enabled ?? true,
       isDefault: true,
     });
@@ -138,6 +148,8 @@ export default function SourceControlSettingsPanel() {
       host: c.host,
       authMode: c.authMode,
       tokenRef: c.tokenRef,
+      appId: c.appId ?? "",
+      installationId: c.installationId ?? "",
       enabled: c.enabled,
       isDefault: false,
     });
@@ -148,13 +160,37 @@ export default function SourceControlSettingsPanel() {
     setSavingKey(key);
     setError(null);
     try {
-      await upsertSourceControlConfig(
-        draft.provider,
-        draft.host,
-        draft.authMode,
-        draft.tokenRef,
-        draft.enabled,
-      );
+      const normalizedAppId =
+        draft.appId !== undefined ? draft.appId?.trim() || null : undefined;
+      const normalizedInstallationId =
+        draft.installationId !== undefined
+          ? draft.installationId?.trim() || null
+          : undefined;
+      if (normalizedAppId !== undefined || normalizedInstallationId !== undefined) {
+        await upsertSourceControlConfig(
+          draft.provider,
+          draft.host,
+          draft.authMode,
+          draft.tokenRef,
+          draft.enabled,
+          normalizedAppId ?? null,
+          normalizedInstallationId ?? null,
+        );
+      } else {
+        await upsertSourceControlConfig(
+          draft.provider,
+          draft.host,
+          draft.authMode,
+          draft.tokenRef,
+          draft.enabled,
+        );
+      }
+      setAppDrafts((prev) => {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
       await loadAll();
     } catch (err) {
       setError(String(err));
@@ -163,10 +199,30 @@ export default function SourceControlSettingsPanel() {
     }
   };
 
-  const handleTest = async (provider: SourceControlProviderKind, host: string) => {
-    const key = `${provider}:${host}`;
+  const handleTest = async (
+    entry: (typeof entries)[number],
+    effectiveAppId: string,
+    effectiveInstallationId: string,
+  ) => {
+    const { provider, host, key } = entry;
     setTestingKey(key);
     try {
+      if (
+        provider === "github" &&
+        entry.authMode === "github_app" &&
+        (effectiveAppId.trim() !== entry.appId ||
+          effectiveInstallationId.trim() !== entry.installationId)
+      ) {
+        await handleSave({
+          provider,
+          host,
+          authMode: entry.authMode,
+          tokenRef: entry.tokenRef,
+          appId: effectiveAppId,
+          installationId: effectiveInstallationId,
+          enabled: entry.enabled,
+        });
+      }
       const res = await testSourceControlConnection(
         provider,
         host,
@@ -256,12 +312,47 @@ export default function SourceControlSettingsPanel() {
             const probe = probeResults[entry.key];
             const isSaving = savingKey === entry.key;
             const isTesting = testingKey === entry.key;
-            const suggestedSecret =
-              entry.provider === "github"
+            const isGitHubApp =
+              entry.provider === "github" && entry.authMode === "github_app";
+            const draftAppId = appDrafts[entry.key]?.appId ?? entry.appId;
+            const draftInstallationId =
+              appDrafts[entry.key]?.installationId ?? entry.installationId;
+            const appIdsDirty =
+              draftAppId.trim() !== entry.appId ||
+              draftInstallationId.trim() !== entry.installationId;
+            const suggestedSecret = isGitHubApp
+              ? `github-app-key-${entry.host.replace(/[^a-z0-9]/gi, "-")}`
+              : entry.provider === "github"
                 ? `github-pat-${entry.host.replace(/[^a-z0-9]/gi, "-")}`
                 : entry.provider === "gitlab"
                   ? `gitlab-pat-${entry.host.replace(/[^a-z0-9]/gi, "-")}`
                   : `ado-pat-${entry.host.replace(/[^a-z0-9]/gi, "-")}`;
+
+            const authModeChoices = [
+              { value: "auto", name: "Auto (PAT → Env → CLI)" },
+              { value: "secret", name: "Saved PAT (Helix Secrets)" },
+              ...(entry.provider === "github"
+                ? [{ value: "github_app", name: "GitHub App (Installation Token)" }]
+                : []),
+              {
+                value: "cli",
+                name:
+                  entry.provider === "github"
+                    ? "GitHub CLI (gh auth)"
+                    : entry.provider === "gitlab"
+                      ? "GitLab CLI (glab auth)"
+                      : "Azure CLI (az login)",
+              },
+              {
+                value: "env",
+                name:
+                  entry.provider === "github"
+                    ? "Environment (GH_TOKEN)"
+                    : entry.provider === "gitlab"
+                      ? "Environment (GITLAB_TOKEN)"
+                      : "Environment (AZURE_DEVOPS_EXT_PAT)",
+              },
+            ];
 
             return (
               <div
@@ -287,7 +378,9 @@ export default function SourceControlSettingsPanel() {
                       variant="outline"
                       size="sm"
                       disabled={isTesting}
-                      onClick={() => handleTest(entry.provider, entry.host)}
+                      onClick={() =>
+                        void handleTest(entry, draftAppId, draftInstallationId)
+                      }
                     >
                       {isTesting ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
@@ -326,68 +419,168 @@ export default function SourceControlSettingsPanel() {
                           host: entry.host,
                           authMode: nextMode,
                           tokenRef: entry.tokenRef,
+                          ...(nextMode === "github_app" || entry.appId || entry.installationId
+                            ? {
+                                appId: draftAppId,
+                                installationId: draftInstallationId,
+                              }
+                            : {}),
                           enabled: entry.enabled,
                         })
                       }
                       variant="form"
                       triggerClassName="h-8 text-xs"
-                      choices={[
-                        { value: "auto", name: "Auto (PAT → Env → CLI)" },
-                        { value: "secret", name: "Saved PAT (Helix Secrets)" },
-                        {
-                          value: "cli",
-                          name:
-                            entry.provider === "github"
-                              ? "GitHub CLI (gh auth)"
-                              : entry.provider === "gitlab"
-                                ? "GitLab CLI (glab auth)"
-                                : "Azure CLI (az login)",
-                        },
-                        {
-                          value: "env",
-                          name:
-                            entry.provider === "github"
-                              ? "Environment (GH_TOKEN)"
-                              : entry.provider === "gitlab"
-                                ? "Environment (GITLAB_TOKEN)"
-                                : "Environment (AZURE_DEVOPS_EXT_PAT)",
-                        },
-                      ]}
+                      choices={authModeChoices}
                     />
                   </div>
 
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-medium text-muted-foreground">
-                      Personal Access Token (optional in Auto mode)
-                    </label>
-                    <SecretFieldInput
-                      ariaLabel={`Token for ${entry.host}`}
-                      value={entry.tokenRef}
-                      secrets={secrets}
-                      suggestedName={suggestedSecret}
-                      placeholder={
-                        entry.provider === "github"
-                          ? "ghp_... or select secret"
-                          : entry.provider === "gitlab"
-                            ? "glpat-... or select secret"
-                            : "ADO PAT or select secret"
-                      }
-                      onChange={(nextVal) =>
-                        void handleSave({
-                          provider: entry.provider,
-                          host: entry.host,
-                          authMode: entry.authMode,
-                          tokenRef: nextVal,
-                          enabled: entry.enabled,
-                        })
-                      }
-                      onSecretCreated={async () => {
-                        const secs = await listSecrets().catch(() => []);
-                        setSecrets(secs);
-                      }}
-                    />
-                  </div>
+                  {!isGitHubApp && (
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-muted-foreground">
+                        Personal Access Token (optional in Auto mode)
+                      </label>
+                      <SecretFieldInput
+                        ariaLabel={`Token for ${entry.host}`}
+                        value={entry.tokenRef}
+                        secrets={secrets}
+                        suggestedName={suggestedSecret}
+                        placeholder={
+                          entry.provider === "github"
+                            ? "ghp_... or select secret"
+                            : entry.provider === "gitlab"
+                              ? "glpat-... or select secret"
+                              : "ADO PAT or select secret"
+                        }
+                        onChange={(nextVal) =>
+                          void handleSave({
+                            provider: entry.provider,
+                            host: entry.host,
+                            authMode: entry.authMode,
+                            tokenRef: nextVal,
+                            enabled: entry.enabled,
+                          })
+                        }
+                        onSecretCreated={async () => {
+                          const secs = await listSecrets().catch(() => []);
+                          setSecrets(secs);
+                        }}
+                      />
+                    </div>
+                  )}
                 </div>
+
+                {isGitHubApp && (
+                  <div className="rounded-md border border-border/70 bg-muted/25 p-3 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-[11px] text-muted-foreground">
+                        Authenticate with a GitHub App installation token for higher API rate limits and automatic token rotation.
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={appIdsDirty ? "default" : "outline"}
+                        disabled={isSaving}
+                        onClick={() =>
+                          void handleSave({
+                            provider: entry.provider,
+                            host: entry.host,
+                            authMode: "github_app",
+                            tokenRef: entry.tokenRef,
+                            appId: draftAppId,
+                            installationId: draftInstallationId,
+                            enabled: entry.enabled,
+                          })
+                        }
+                        className="h-7 text-xs shrink-0"
+                      >
+                        {isSaving ? (
+                          <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                        ) : (
+                          <Save className="h-3 w-3 mr-1" />
+                        )}
+                        Save App Config
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label
+                          htmlFor={`gh-app-id-${entry.key}`}
+                          className="text-[11px] font-medium text-muted-foreground"
+                        >
+                          App ID
+                        </label>
+                        <Input
+                          id={`gh-app-id-${entry.key}`}
+                          aria-label={`GitHub App ID for ${entry.host}`}
+                          placeholder="e.g. 123456"
+                          value={draftAppId}
+                          onChange={(e) =>
+                            setAppDrafts((prev) => ({
+                              ...prev,
+                              [entry.key]: {
+                                appId: e.target.value,
+                                installationId: draftInstallationId,
+                              },
+                            }))
+                          }
+                          className="h-8 text-xs font-mono"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label
+                          htmlFor={`gh-install-id-${entry.key}`}
+                          className="text-[11px] font-medium text-muted-foreground"
+                        >
+                          Installation ID
+                        </label>
+                        <Input
+                          id={`gh-install-id-${entry.key}`}
+                          aria-label={`GitHub App Installation ID for ${entry.host}`}
+                          placeholder="e.g. 98765432"
+                          value={draftInstallationId}
+                          onChange={(e) =>
+                            setAppDrafts((prev) => ({
+                              ...prev,
+                              [entry.key]: {
+                                appId: draftAppId,
+                                installationId: e.target.value,
+                              },
+                            }))
+                          }
+                          className="h-8 text-xs font-mono"
+                        />
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-muted-foreground">
+                        Private Key (PEM)
+                      </label>
+                      <SecretFieldInput
+                        ariaLabel={`Private Key PEM for ${entry.host}`}
+                        value={entry.tokenRef}
+                        secrets={secrets}
+                        suggestedName={suggestedSecret}
+                        multiline
+                        placeholder="-----BEGIN RSA PRIVATE KEY----- or select secret"
+                        onChange={(nextVal) =>
+                          void handleSave({
+                            provider: entry.provider,
+                            host: entry.host,
+                            authMode: "github_app",
+                            tokenRef: nextVal,
+                            appId: draftAppId,
+                            installationId: draftInstallationId,
+                            enabled: entry.enabled,
+                          })
+                        }
+                        onSecretCreated={async () => {
+                          const secs = await listSecrets().catch(() => []);
+                          setSecrets(secs);
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
 
                 {entry.provider === "azure_devops" && (
                   <div className="flex items-center gap-2">

@@ -32,6 +32,7 @@ import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
 import MarkdownMessage from "../MarkdownMessage";
 import SearchableConfigSelect from "../SearchableConfigSelect";
+import RateLimitIndicator from "./RateLimitIndicator";
 
 interface IssuesPanelProps {
   projectId: string;
@@ -62,6 +63,7 @@ export default function IssuesPanel({
   const [items, setItems] = useState<IssueSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [rateLimitTick, setRateLimitTick] = useState(0);
   const [stateFilter, setStateFilter] = useState<"open" | "closed" | "all">("open");
   const [involvement, setInvolvement] = useState<"all" | "assigned" | "authored">("all");
   const [search, setSearch] = useState("");
@@ -88,21 +90,25 @@ export default function IssuesPanel({
 
   const isAdo = binding?.provider === "azure_devops";
 
-  const loadList = useCallback(async () => {
+  const loadList = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     setError(null);
     try {
-      const page = await listIssues(projectId, {
+      const filter = {
         state: stateFilter,
         involvement,
         search: search.trim() || undefined,
         limit: 40,
-      });
+      };
+      const page = forceRefresh
+        ? await listIssues(projectId, filter, true)
+        : await listIssues(projectId, filter);
       setItems(page.items);
     } catch (err) {
       setError(String(err));
     } finally {
       setLoading(false);
+      setRateLimitTick((t) => t + 1);
     }
   }, [projectId, stateFilter, involvement, search]);
 
@@ -111,17 +117,20 @@ export default function IssuesPanel({
   }, [loadList]);
 
   const loadDetail = useCallback(
-    async (key: string) => {
+    async (key: string, forceRefresh = false) => {
       setSelectedKey(key);
       setDetailLoading(true);
       setActionMessage(null);
       try {
-        const res = await getIssue(projectId, key);
+        const res = forceRefresh
+          ? await getIssue(projectId, key, true)
+          : await getIssue(projectId, key);
         setDetail(res);
       } catch (err) {
         setError(String(err));
       } finally {
         setDetailLoading(false);
+        setRateLimitTick((t) => t + 1);
       }
     },
     [projectId],
@@ -237,6 +246,17 @@ export default function IssuesPanel({
           </Button>
           {detail && (
             <div className="flex items-center gap-2 flex-wrap">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => void loadDetail(selectedKey, true)}
+                disabled={detailLoading}
+                aria-label="Refresh issue"
+                title="Refresh issue"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${detailLoading ? "animate-spin" : ""}`} />
+              </Button>
               <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
                 <input
                   type="checkbox"
@@ -294,6 +314,12 @@ export default function IssuesPanel({
           </div>
         ) : (
           <div className="space-y-4">
+            <RateLimitIndicator
+              provider={binding?.provider}
+              host={binding?.host}
+              refreshKey={rateLimitTick}
+              onOpenSettings={onOpenSettings}
+            />
             <div className="rounded-lg border border-border bg-card/60 p-4 space-y-2.5">
               <div className="flex items-start justify-between gap-3">
                 <div className="space-y-1 min-w-0">
@@ -484,7 +510,15 @@ export default function IssuesPanel({
         </div>
 
         <div className="flex items-center gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={loadList} disabled={loading}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void loadList(true)}
+            disabled={loading}
+            aria-label="Refresh issues"
+            title="Refresh issues"
+          >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           </Button>
           <Button type="button" size="sm" onClick={() => setShowCreate((v) => !v)}>
@@ -493,6 +527,13 @@ export default function IssuesPanel({
           </Button>
         </div>
       </div>
+
+      <RateLimitIndicator
+        provider={binding?.provider}
+        host={binding?.host}
+        refreshKey={rateLimitTick}
+        onOpenSettings={onOpenSettings}
+      />
 
       {showCreate && (
         <form

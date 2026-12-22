@@ -13092,6 +13092,7 @@ pub async fn list_source_control_configs(
     crate::source_control::list_source_control_configs(db).await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn upsert_source_control_config(
     db: &Db,
     acp_manager: &AcpSessionManager,
@@ -13099,15 +13100,19 @@ pub async fn upsert_source_control_config(
     host: String,
     auth_mode: String,
     token_ref: String,
+    app_id: Option<String>,
+    installation_id: Option<String>,
     enabled: bool,
 ) -> Result<crate::source_control::SourceControlConfig, String> {
     let kind = crate::source_control::SourceControlProviderKind::parse(&provider)?;
-    let saved = crate::source_control::upsert_source_control_config(
+    let saved = crate::source_control::upsert_source_control_config_with_app(
         db,
         kind,
         &host,
         &auth_mode,
         &token_ref,
+        app_id.as_deref(),
+        installation_id.as_deref(),
         enabled,
     )
     .await?;
@@ -13116,11 +13121,43 @@ pub async fn upsert_source_control_config(
         .credentials
         .invalidate(kind, &saved.host)
         .await;
+    acp_manager
+        .source_control
+        .invalidate_host(kind, &saved.host)
+        .await;
     Ok(saved)
 }
 
-pub async fn delete_source_control_config(db: &Db, id: String) -> Result<(), String> {
-    crate::source_control::delete_source_control_config(db, &id).await
+pub async fn delete_source_control_config(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    id: String,
+) -> Result<(), String> {
+    let existing = crate::source_control::list_source_control_configs(db)
+        .await
+        .ok()
+        .and_then(|rows| rows.into_iter().find(|r| r.id == id));
+    crate::source_control::delete_source_control_config(db, &id).await?;
+    if let Some(cfg) = existing {
+        if let Ok(kind) = crate::source_control::SourceControlProviderKind::parse(&cfg.provider) {
+            acp_manager
+                .source_control
+                .credentials
+                .invalidate(kind, &cfg.host)
+                .await;
+            acp_manager
+                .source_control
+                .invalidate_host(kind, &cfg.host)
+                .await;
+        }
+    }
+    Ok(())
+}
+
+pub async fn list_source_control_rate_limits(
+    acp_manager: &AcpSessionManager,
+) -> Result<Vec<crate::source_control::RateLimitBudgetSnapshot>, String> {
+    Ok(acp_manager.source_control.list_rate_limit_budgets().await)
 }
 
 pub async fn test_source_control_connection(
@@ -13244,6 +13281,7 @@ pub async fn get_project_source_control(
 #[allow(clippy::too_many_arguments)]
 pub async fn update_project_source_control(
     db: &Db,
+    acp_manager: &AcpSessionManager,
     project_id: String,
     provider: String,
     host: String,
@@ -13253,7 +13291,7 @@ pub async fn update_project_source_control(
     enabled: bool,
 ) -> Result<crate::source_control::ProjectSourceControl, String> {
     let kind = crate::source_control::SourceControlProviderKind::parse(&provider)?;
-    crate::source_control::upsert_project_source_control(
+    let saved = crate::source_control::upsert_project_source_control(
         db,
         &project_id,
         kind,
@@ -13264,11 +13302,25 @@ pub async fn update_project_source_control(
         false,
         enabled,
     )
-    .await
+    .await?;
+    acp_manager
+        .source_control
+        .invalidate_project(&project_id)
+        .await;
+    Ok(saved)
 }
 
-pub async fn delete_project_source_control(db: &Db, project_id: String) -> Result<(), String> {
-    crate::source_control::delete_project_source_control(db, &project_id).await
+pub async fn delete_project_source_control(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+) -> Result<(), String> {
+    crate::source_control::delete_project_source_control(db, &project_id).await?;
+    acp_manager
+        .source_control
+        .invalidate_project(&project_id)
+        .await;
+    Ok(())
 }
 
 pub async fn list_pull_requests(
@@ -13276,14 +13328,16 @@ pub async fn list_pull_requests(
     acp_manager: &AcpSessionManager,
     project_id: String,
     filter: Option<crate::source_control::PullRequestListFilter>,
+    force_refresh: Option<bool>,
 ) -> Result<crate::source_control::PullRequestPage, String> {
     acp_manager
         .source_control
-        .list_pull_requests(
+        .list_pull_requests_with_refresh(
             db,
             &acp_manager.secret_store,
             &project_id,
             &filter.unwrap_or_default(),
+            force_refresh.unwrap_or(false),
         )
         .await
         .map_err(|e| e.message)
@@ -13293,13 +13347,15 @@ pub async fn list_all_pull_requests(
     db: &Db,
     acp_manager: &AcpSessionManager,
     filter: Option<crate::source_control::CrossProjectPullRequestFilter>,
+    force_refresh: Option<bool>,
 ) -> Result<crate::source_control::CrossProjectPullRequestPage, String> {
     acp_manager
         .source_control
-        .list_all_pull_requests(
+        .list_all_pull_requests_with_refresh(
             db,
             &acp_manager.secret_store,
             &filter.unwrap_or_default(),
+            force_refresh.unwrap_or(false),
         )
         .await
         .map_err(|e| e.message)
@@ -13310,10 +13366,17 @@ pub async fn get_pull_request(
     acp_manager: &AcpSessionManager,
     project_id: String,
     number: u64,
+    force_refresh: Option<bool>,
 ) -> Result<crate::source_control::PullRequestDetail, String> {
     acp_manager
         .source_control
-        .get_pull_request(db, &acp_manager.secret_store, &project_id, number)
+        .get_pull_request_with_refresh(
+            db,
+            &acp_manager.secret_store,
+            &project_id,
+            number,
+            force_refresh.unwrap_or(false),
+        )
         .await
         .map_err(|e| e.message)
 }
@@ -13323,10 +13386,17 @@ pub async fn get_pull_request_diff(
     acp_manager: &AcpSessionManager,
     project_id: String,
     number: u64,
+    force_refresh: Option<bool>,
 ) -> Result<Vec<FileChangeEntry>, String> {
     acp_manager
         .source_control
-        .get_pull_request_diff(db, &acp_manager.secret_store, &project_id, number)
+        .get_pull_request_diff_with_refresh(
+            db,
+            &acp_manager.secret_store,
+            &project_id,
+            number,
+            force_refresh.unwrap_or(false),
+        )
         .await
         .map_err(|e| e.message)
 }
@@ -13627,14 +13697,16 @@ pub async fn list_issues(
     acp_manager: &AcpSessionManager,
     project_id: String,
     filter: Option<crate::source_control::IssueListFilter>,
+    force_refresh: Option<bool>,
 ) -> Result<crate::source_control::IssuePage, String> {
     acp_manager
         .source_control
-        .list_issues(
+        .list_issues_with_refresh(
             db,
             &acp_manager.secret_store,
             &project_id,
             &filter.unwrap_or_default(),
+            force_refresh.unwrap_or(false),
         )
         .await
         .map_err(|e| e.message)
@@ -13645,10 +13717,17 @@ pub async fn get_issue(
     acp_manager: &AcpSessionManager,
     project_id: String,
     key: String,
+    force_refresh: Option<bool>,
 ) -> Result<crate::source_control::IssueDetail, String> {
     acp_manager
         .source_control
-        .get_issue(db, &acp_manager.secret_store, &project_id, &key)
+        .get_issue_with_refresh(
+            db,
+            &acp_manager.secret_store,
+            &project_id,
+            &key,
+            force_refresh.unwrap_or(false),
+        )
         .await
         .map_err(|e| e.message)
 }

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
@@ -5,6 +7,7 @@ use serde_json::{json, Value};
 use crate::service::FileChangeEntry;
 
 use super::credentials::{apply_auth, ResolvedCredential};
+use super::http_resilience::HttpResilience;
 use super::remote::{normalize_host, parse_gitlab_repo_path, url_encode_segment};
 use super::{
     CreateIssueInput, CreatePullRequestInput, IssueCapabilities, IssueComment, IssueDetail,
@@ -15,9 +18,11 @@ use super::{
     ReviewVerdict, SourceControlError, SourceControlProviderKind,
 };
 
+#[derive(Clone)]
 pub struct GitLabClient {
     http: reqwest::Client,
     api_base_override: Option<String>,
+    resilience: Arc<HttpResilience>,
 }
 
 impl GitLabClient {
@@ -25,7 +30,17 @@ impl GitLabClient {
         Self {
             http,
             api_base_override,
+            resilience: HttpResilience::shared_default(),
         }
+    }
+
+    pub fn with_resilience(mut self, resilience: Arc<HttpResilience>) -> Self {
+        self.resilience = resilience;
+        self
+    }
+
+    pub fn resilience(&self) -> &Arc<HttpResilience> {
+        &self.resilience
     }
 
     fn api_base(&self, host: &str) -> String {
@@ -60,29 +75,21 @@ impl GitLabClient {
         req: reqwest::RequestBuilder,
         context: &str,
     ) -> Result<(Value, Option<String>, Option<usize>), SourceControlError> {
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| SourceControlError::network(format!("GitLab {} failed: {}", context, e)))?;
-        let status = resp.status();
-        let retry_after = resp
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok());
-        let next_page = resp
-            .headers()
-            .get("x-next-page")
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let total_count = resp
-            .headers()
-            .get("x-total")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<usize>().ok());
-        let body_text = resp.text().await.unwrap_or_default();
+        let resp = self
+            .resilience
+            .execute_request(
+                &self.http,
+                SourceControlProviderKind::Gitlab,
+                None,
+                req,
+                context,
+            )
+            .await?;
+        let status = resp.status;
+        let retry_after = resp.retry_after_secs;
+        let next_page = resp.next_page;
+        let total_count = resp.total_count;
+        let body_text = resp.body_text;
 
         if status.is_success() {
             if body_text.trim().is_empty() {

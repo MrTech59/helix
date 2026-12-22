@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
@@ -5,6 +7,7 @@ use serde_json::{json, Value};
 use crate::service::FileChangeEntry;
 
 use super::credentials::{apply_auth, ResolvedCredential};
+use super::http_resilience::HttpResilience;
 use super::remote::{
     normalize_host, parse_azure_issue_scope, parse_azure_repo_path, url_encode_segment,
 };
@@ -22,9 +25,11 @@ const CONNECTION_DATA_API_VERSION: &str = "7.1-preview";
 const MAX_DIFF_BLOB_FILES: usize = 50;
 const MAX_DIFF_BLOB_BYTES: usize = 256 * 1024;
 
+#[derive(Clone)]
 pub struct AzureDevOpsClient {
     http: reqwest::Client,
     api_base_override: Option<String>,
+    resilience: Arc<HttpResilience>,
 }
 
 #[derive(Debug, Clone)]
@@ -69,7 +74,17 @@ impl AzureDevOpsClient {
         Self {
             http,
             api_base_override,
+            resilience: HttpResilience::shared_default(),
         }
+    }
+
+    pub fn with_resilience(mut self, resilience: Arc<HttpResilience>) -> Self {
+        self.resilience = resilience;
+        self
+    }
+
+    pub fn resilience(&self) -> &Arc<HttpResilience> {
+        &self.resilience
     }
 
     fn org_base(&self, default_base: &str) -> String {
@@ -94,16 +109,19 @@ impl AzureDevOpsClient {
         req: reqwest::RequestBuilder,
         context: &str,
     ) -> Result<Value, SourceControlError> {
-        let resp = req.send().await.map_err(|e| {
-            SourceControlError::network(format!("Azure DevOps {} failed: {}", context, e))
-        })?;
-        let status = resp.status();
-        let retry_after = resp
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok());
-        let body_text = resp.text().await.unwrap_or_default();
+        let resp = self
+            .resilience
+            .execute_request(
+                &self.http,
+                SourceControlProviderKind::AzureDevops,
+                None,
+                req,
+                context,
+            )
+            .await?;
+        let status = resp.status;
+        let retry_after = resp.retry_after_secs;
+        let body_text = resp.body_text;
 
         if status.is_success() {
             if body_text.trim().is_empty() {

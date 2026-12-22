@@ -1170,10 +1170,24 @@ export interface SourceControlConfig {
   id: string;
   provider: SourceControlProviderKind | string;
   host: string;
-  authMode: "auto" | "secret" | "env" | "cli" | string;
+  authMode: "auto" | "secret" | "env" | "cli" | "github_app" | string;
   tokenRef: string;
+  appId?: string | null;
+  installationId?: string | null;
   enabled: boolean;
   createdAt: string;
+  updatedAt: string;
+}
+
+export interface RateLimitBudgetSnapshot {
+  provider: SourceControlProviderKind | string;
+  host: string;
+  resource: string;
+  limit?: number | null;
+  remaining?: number | null;
+  resetAt?: string | null;
+  isRateLimited: boolean;
+  retryAfterSecs?: number | null;
   updatedAt: string;
 }
 
