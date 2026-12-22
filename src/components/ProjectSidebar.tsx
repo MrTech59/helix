@@ -2191,7 +2191,22 @@ export default function ProjectSidebar({
                     <span>MCP Servers</span>
                   </button>
                 )}
-                {(onOpenMemory || onOpenMcpServers) && (
+                {onOpenImportSessions && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    title="Import Sessions (Claude Code / Codex / Gemini CLI)"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onOpenImportSessions();
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    <span>Import Sessions</span>
+                  </button>
+                )}
+                {(onOpenMemory || onOpenMcpServers || onOpenImportSessions) && (
                   <div className="my-1 border-t border-border" />
                 )}
                 <button
@@ -2213,18 +2228,6 @@ export default function ProjectSidebar({
               </div>
             )}
           </div>
-          {onOpenImportSessions && (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-9 w-9 md:h-7 md:w-7 shrink-0 text-muted-foreground hover:text-foreground"
-              aria-label="Import Sessions"
-              title="Import Sessions (Claude Code / Codex / Gemini CLI)"
-              onClick={onOpenImportSessions}
-            >
-              <Download className="h-4 w-4" />
-            </Button>
-          )}
           {onOpenSettings && (
             <Button
               variant="ghost"

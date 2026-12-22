@@ -350,5 +350,64 @@ describe("TerminalPanel", () => {
     expect(toolbar.contains(screen.getByLabelText("Paste clipboard"))).toBe(true);
     expect(toolbar.contains(screen.getByLabelText("Clear terminal"))).toBe(true);
     expect(tabbar.contains(screen.getByLabelText("Copy selection"))).toBe(false);
+
+    // Shell profile selector sits next to the "+" button in the tab bar
+    const shellTrigger = await screen.findByRole("button", {
+      name: /Shell profile/i,
+    });
+    expect(tabbar.contains(shellTrigger)).toBe(true);
+    expect(tablist.contains(shellTrigger)).toBe(false);
+    expect(toolbar.contains(shellTrigger)).toBe(false);
+  });
+
+  it("switches the active terminal shell immediately when changing the shell dropdown", async () => {
+    ptyListMock.mockResolvedValue([
+      makePty("pty-1", {
+        title: "Windows PowerShell",
+        shell: "powershell.exe",
+        cwd: "C:\\dev\\helix-acp\\wt-2",
+      }),
+    ]);
+    ptyCreateMock.mockResolvedValue(
+      makePty("pty-2", {
+        title: "Git Bash",
+        shell: "bash.exe",
+        cwd: "C:\\dev\\helix-acp\\wt-2",
+      }),
+    );
+
+    render(<TerminalPanel sessionId="sess-1" isVisible={true} />);
+
+    await screen.findByTestId("terminal-tab-pty-1");
+
+    const shellTrigger = await screen.findByRole("button", {
+      name: /Shell profile/i,
+    });
+    fireEvent.click(shellTrigger);
+
+    const gitBashOption = await screen.findByRole("option", {
+      name: /Git Bash/i,
+    });
+    fireEvent.click(gitBashOption);
+
+    await waitFor(() => {
+      expect(ptyCreateMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: "sess-1",
+          cwd: "C:\\dev\\helix-acp\\wt-2",
+          shell: "bash",
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(ptyCloseMock).toHaveBeenCalledWith("pty-1");
+    });
+
+    expect(await screen.findByTestId("terminal-tab-pty-2")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.queryByTestId("terminal-tab-pty-1")).not.toBeInTheDocument();
   });
 });

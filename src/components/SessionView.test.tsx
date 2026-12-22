@@ -4100,16 +4100,16 @@ describe("SessionView", () => {
       within(sidePanel).getByRole("button", { name: "Close Files tab" }),
     ).toBeInTheDocument();
     expect(
-      within(sidePanel).getByRole("button", { name: "Close Console (0) tab" }),
+      within(sidePanel).getByRole("button", { name: "Close ACP Console (0) tab" }),
     ).toBeInTheDocument();
 
-    // Closing Console tab removes it and falls back to Files tab
+    // Closing ACP Console tab removes it and falls back to Files tab
     await user.click(
-      within(sidePanel).getByRole("button", { name: "Close Console (0) tab" }),
+      within(sidePanel).getByRole("button", { name: "Close ACP Console (0) tab" }),
     );
     expect(
       within(sidePanel).queryByRole("button", {
-        name: "Close Console (0) tab",
+        name: "Close ACP Console (0) tab",
       }),
     ).not.toBeInTheDocument();
     expect(within(sidePanel).getByText("README.md")).toBeVisible();
@@ -4315,8 +4315,8 @@ describe("SessionView", () => {
       await screen.findByText("Hydrated ACP prompt frame"),
     ).toBeInTheDocument();
 
-    // Switch back to Console tab and verify subsequent live console entry appends cleanly
-    fireEvent.click(screen.getByRole("button", { name: /^Console/i }));
+    // Switch back to ACP Console tab and verify subsequent live console entry appends cleanly
+    fireEvent.click(screen.getByRole("button", { name: /^ACP Console/i }));
     await act(async () => {
       handlers["acp-console"]?.({
         payload: {
@@ -5124,9 +5124,9 @@ describe("SessionView", () => {
         expect(aside.className).toContain("pt-[env(safe-area-inset-top)]");
         expect(aside.className).toContain("pb-[env(safe-area-inset-bottom)]");
 
-        // Switch from launcher to Console tab and verify scrollable tab strip
-        await user.click(screen.getByRole("button", { name: "Console" }));
-        const consoleTabBtn = screen.getByRole("button", { name: "Console (0)" });
+        // Switch from launcher to ACP Console tab and verify scrollable tab strip
+        await user.click(screen.getByRole("button", { name: "ACP Console" }));
+        const consoleTabBtn = screen.getByRole("button", { name: "ACP Console (0)" });
         expect(consoleTabBtn.closest(".overflow-x-auto")).not.toBeNull();
 
         // Back-to-chat button closes the full-page side panel

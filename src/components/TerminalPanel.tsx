@@ -377,6 +377,92 @@ export default function TerminalPanel({
     [workingDir, handleCloseTab, handleCreateTab],
   );
 
+  const matchShellChoice = useCallback(
+    (ptyShell?: string | null): string | null => {
+      if (!ptyShell || shells.length === 0) return null;
+      const normalized = ptyShell.toLowerCase();
+      const baseName = normalized.split(/[\\/]/).pop() ?? normalized;
+      const match = shells.find((s) => {
+        const execNorm = s.executable.toLowerCase();
+        const execBase = execNorm.split(/[\\/]/).pop() ?? execNorm;
+        return (
+          s.id.toLowerCase() === normalized ||
+          execNorm === normalized ||
+          execBase === baseName
+        );
+      });
+      return match?.id ?? null;
+    },
+    [shells],
+  );
+
+  // Keep the shell selector synced with the active tab's shell when switching tabs
+  useEffect(() => {
+    if (!activeTab) return;
+    const matched = matchShellChoice(activeTab.shell);
+    if (matched) {
+      setSelectedShell(matched);
+    }
+  }, [activeTab?.id, activeTab?.shell, matchShellChoice]);
+
+  const handleSelectShell = useCallback(
+    async (nextShell: string) => {
+      setSelectedShell(nextShell);
+      const currentTab = tabsRef.current.find(
+        (t) => t.id === activeTabIdRef.current,
+      );
+      if (!currentTab) return;
+
+      // Avoid respawning if the active tab is already running this shell
+      const currentMatched = matchShellChoice(currentTab.shell);
+      if (nextShell !== "auto" && currentMatched === nextShell) return;
+
+      setIsCreating(true);
+      setError(null);
+      try {
+        const shellChoice = nextShell !== "auto" ? nextShell : null;
+        const created = await ptyCreate({
+          sessionId,
+          cwd: currentTab.cwd || workingDir || null,
+          shell: shellChoice,
+          cols: 80,
+          rows: 24,
+        });
+        const oldId = currentTab.id;
+        setTabs((prev) =>
+          prev.map((t) => (t.id === oldId ? created : t)),
+        );
+        setActiveTabId(created.id);
+        activeTabIdRef.current = created.id;
+        disposeInstance(oldId);
+        ensureXtermInstance(created);
+        requestAnimationFrame(() => {
+          fitAndSyncPtySize(created.id);
+          instancesRef.current.get(created.id)?.term.focus();
+        });
+        void hydrateScrollback(created, false);
+        ptyClose(oldId).catch(() => {
+          // Ignore if already closed on backend
+        });
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : "Failed to switch terminal shell",
+        );
+      } finally {
+        setIsCreating(false);
+      }
+    },
+    [
+      sessionId,
+      workingDir,
+      matchShellChoice,
+      disposeInstance,
+      ensureXtermInstance,
+      fitAndSyncPtySize,
+      hydrateScrollback,
+    ],
+  );
+
   // Sync container visibility & focus when activeTabId or isVisible changes
   useEffect(() => {
     for (const [id, entry] of instancesRef.current.entries()) {
@@ -694,20 +780,35 @@ export default function TerminalPanel({
           })}
         </div>
 
-        <button
-          type="button"
-          aria-label="New terminal tab"
-          title="New terminal tab"
-          disabled={isCreating}
-          onClick={() => void handleCreateTab()}
-          className="h-7 w-7 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-accent transition-colors shrink-0 disabled:opacity-50"
-        >
-          {isCreating ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Plus className="h-3.5 w-3.5" />
+        <div className="flex items-center gap-1 shrink-0">
+          {shells.length > 1 && (
+            <div className="w-[128px] shrink-0">
+              <SearchableConfigSelect
+                ariaLabel="Shell profile"
+                optionName="Shell"
+                choices={shellChoices}
+                value={selectedShell}
+                onChange={(val) => void handleSelectShell(val)}
+                disabled={isCreating}
+                variant="compact"
+              />
+            </div>
           )}
-        </button>
+          <button
+            type="button"
+            aria-label="New terminal tab"
+            title="New terminal tab"
+            disabled={isCreating}
+            onClick={() => void handleCreateTab()}
+            className="h-7 w-7 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-accent transition-colors shrink-0 disabled:opacity-50"
+          >
+            {isCreating ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Plus className="h-3.5 w-3.5" />
+            )}
+          </button>
+        </div>
       </div>
 
       {/* Working directory & toolbar sub-bar */}
@@ -746,18 +847,6 @@ export default function TerminalPanel({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          {shells.length > 1 && (
-            <div className="w-[120px] hidden sm:block">
-              <SearchableConfigSelect
-                ariaLabel="Shell profile"
-                optionName="Shell"
-                choices={shellChoices}
-                value={selectedShell}
-                onChange={setSelectedShell}
-                variant="compact"
-              />
-            </div>
-          )}
           <button
             type="button"
             aria-label="Copy selection"

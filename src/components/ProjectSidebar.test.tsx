@@ -150,6 +150,7 @@ describe("ProjectSidebar", () => {
     const user = userEvent.setup();
     const onOpenPullRequests = vi.fn();
     const onOpenMcpServers = vi.fn();
+    const onOpenImportSessions = vi.fn();
     const onOpenMemory = vi.fn();
     const onOpenUsageReport = vi.fn();
     const onOpenSettings = vi.fn();
@@ -176,6 +177,7 @@ describe("ProjectSidebar", () => {
         onOpenPullRequests={onOpenPullRequests}
         pullRequestBadgeCount={3}
         onOpenMcpServers={onOpenMcpServers}
+        onOpenImportSessions={onOpenImportSessions}
         onOpenMemory={onOpenMemory}
         onOpenUsageReport={onOpenUsageReport}
         onOpenSettings={onOpenSettings}
@@ -203,6 +205,7 @@ describe("ProjectSidebar", () => {
     // Secondary items are tucked inside the More popover, not cluttering the bottom bar
     expect(screen.queryByRole("button", { name: "Toggle theme" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "MCP Servers" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Import Sessions" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Memory" })).not.toBeInTheDocument();
 
     // Pull Requests button displays the numeric review badge and opens PRs
@@ -221,6 +224,11 @@ describe("ProjectSidebar", () => {
     await user.click(screen.getByRole("button", { name: "More" }));
     await user.click(screen.getByRole("menuitem", { name: "MCP Servers" }));
     expect(onOpenMcpServers).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "More" }));
+    await user.click(screen.getByRole("menuitem", { name: "Import Sessions" }));
+    expect(onOpenImportSessions).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu", { name: "More actions" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "More" }));
     await user.click(screen.getByRole("menuitem", { name: "Light mode" }));

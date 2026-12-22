@@ -56,6 +56,7 @@ import {
   Plug,
   Plus,
   Quote,
+  ScrollText,
   Search,
   Send,
   Sparkles,
@@ -9081,7 +9082,7 @@ export default function SessionView({
                     { label: string }
                   > = {
                     console: {
-                      label: `Console (${consoleEntries.length})`,
+                      label: `ACP Console (${consoleEntries.length})`,
                     },
                     log: { label: `ACP Log (${acpLogs.length})` },
                     changes: { label: `Changes (${reviewChanges.length})` },
@@ -9206,8 +9207,8 @@ export default function SessionView({
                       },
                       {
                         id: "console" as const,
-                        label: "Console",
-                        icon: Terminal,
+                        label: "ACP Console",
+                        icon: ScrollText,
                         count: consoleEntries.length,
                       },
                       {
