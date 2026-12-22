@@ -2092,3 +2092,178 @@ async fn mcp_servers_and_agents_crud_secret_redaction_and_inline_approvals() {
         .is_empty());
     assert!(h.changed_scopes().contains(&"agents".to_string()));
 }
+
+#[tokio::test]
+async fn app_control_mcp_oauth_list_connect_and_disconnect() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    // Spin up a tiny mock OAuth authorization server
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let base_bg = mock_base.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let base_req = base_bg.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(&mut stream);
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).await.is_err() {
+                    return;
+                }
+                let mut parts = req_line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let target = parts.next().unwrap_or("/").to_string();
+                let mut content_len = 0usize;
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            if line == "\r\n" || line == "\n" {
+                                break;
+                            }
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if content_len > 0 {
+                    let mut buf = vec![0u8; content_len];
+                    let _ = reader.read_exact(&mut buf).await;
+                }
+                let (status, body) = match (method.as_str(), target.as_str()) {
+                    ("GET", "/.well-known/oauth-authorization-server") => (
+                        200,
+                        json!({
+                            "issuer": base_req,
+                            "authorization_endpoint": format!("{}/authorize", base_req),
+                            "token_endpoint": format!("{}/token", base_req),
+                            "registration_endpoint": format!("{}/register", base_req)
+                        })
+                        .to_string(),
+                    ),
+                    ("POST", "/register") => (201, json!({"client_id": "app-ctrl-client"}).to_string()),
+                    _ => (404, "{}".to_string()),
+                };
+                let raw = format!(
+                    "HTTP/1.1 {} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    status,
+                    body.len(),
+                    body
+                );
+                let stream_ref = reader.into_inner();
+                let _ = stream_ref.write_all(raw.as_bytes()).await;
+                let _ = stream_ref.flush().await;
+            });
+        }
+    });
+
+    let h = WorkspaceHarness::start(true, true).await;
+    let caller = service::create_session(&h.db, None, "OAuth Caller".to_string(), None)
+        .await
+        .unwrap();
+
+    // Create an OAuth HTTP MCP server via app_manage_mcp_server
+    h.approve_permissions.store(true, Ordering::SeqCst);
+    let created = h
+        .call_tool(
+            Some(&caller.id),
+            "app_manage_mcp_server",
+            json!({
+                "action": "create",
+                "name": "cloudflare-oauth",
+                "transport": "http",
+                "config": {
+                    "url": format!("{}/mcp", mock_base),
+                    "headers": {},
+                    "oauth": {
+                        "enabled": true,
+                        "clientSecret": "super_secret_oauth_val"
+                    }
+                }
+            }),
+        )
+        .await;
+    let created_data = parse_tool_text(&created);
+    assert_eq!(created_data["ok"], json!(true));
+    assert_eq!(created_data["data"]["mcpServer"]["oauthEnabled"], json!(true));
+    assert!(!created.to_string().contains("super_secret_oauth_val"));
+    let server_id = created_data["data"]["mcpServer"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // app_list_mcp_servers includes oauthEnabled + oauthStatus
+    let listed = h
+        .call_tool(
+            Some(&caller.id),
+            "app_list_mcp_servers",
+            json!({ "query": "cloudflare-oauth" }),
+        )
+        .await;
+    let listed_data = parse_tool_text(&listed);
+    let srv_item = &listed_data["data"]["mcpServers"][0];
+    assert_eq!(srv_item["oauthEnabled"], json!(true));
+    assert_eq!(srv_item["oauthStatus"]["status"], json!("not_connected"));
+
+    // connect_oauth starts discovery + DCR and returns authorizationUrl
+    let connect_res = h
+        .call_tool(
+            Some(&caller.id),
+            "app_manage_mcp_server",
+            json!({
+                "action": "connect_oauth",
+                "serverId": server_id
+            }),
+        )
+        .await;
+    let connect_data = parse_tool_text(&connect_res);
+    assert_eq!(connect_data["ok"], json!(true));
+    assert_eq!(connect_data["data"]["action"], json!("connect_oauth"));
+    let auth_url = connect_data["data"]["authorizationUrl"]
+        .as_str()
+        .expect("authorizationUrl");
+    assert!(auth_url.starts_with(&format!("{}/authorize?", mock_base)));
+
+    // disconnect_oauth enforces inline approval (deny then allow)
+    h.approve_permissions.store(false, Ordering::SeqCst);
+    let disc_denied = h
+        .call_tool(
+            Some(&caller.id),
+            "app_manage_mcp_server",
+            json!({
+                "action": "disconnect_oauth",
+                "serverId": server_id
+            }),
+        )
+        .await;
+    assert_eq!(
+        parse_tool_text(&disc_denied)["error"]["code"],
+        "PERMISSION_DENIED"
+    );
+
+    h.approve_permissions.store(true, Ordering::SeqCst);
+    let disc_ok = h
+        .call_tool(
+            Some(&caller.id),
+            "app_manage_mcp_server",
+            json!({
+                "action": "disconnect_oauth",
+                "serverId": server_id
+            }),
+        )
+        .await;
+    assert_eq!(parse_tool_text(&disc_ok)["ok"], json!(true));
+    assert_eq!(
+        parse_tool_text(&disc_ok)["data"]["action"],
+        json!("disconnect_oauth")
+    );
+}

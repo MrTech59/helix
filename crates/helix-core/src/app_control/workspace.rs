@@ -2928,15 +2928,42 @@ pub async fn handle_manage_macro_or_skill(
 // ---------------------------------------------------------------------------
 
 fn serialize_mcp_server_redacted(srv: &McpServer) -> Value {
-    json!({
+    serialize_mcp_server_redacted_with_oauth(srv, None)
+}
+
+fn serialize_mcp_server_redacted_with_oauth(
+    srv: &McpServer,
+    oauth_status: Option<&crate::models::McpOAuthStatus>,
+) -> Value {
+    let oauth_enabled = crate::mcp_oauth::is_mcp_oauth_enabled(srv);
+    let mut obj = json!({
         "id": srv.id,
         "name": srv.name,
         "transport": srv.transport,
         "config": redact_config_json(&srv.config),
         "enabledByDefault": srv.enabled_by_default,
+        "oauthEnabled": oauth_enabled,
         "createdAt": srv.created_at.to_rfc3339(),
         "updatedAt": srv.updated_at.to_rfc3339(),
-    })
+    });
+    if oauth_enabled {
+        let status_val = match oauth_status {
+            Some(st) => json!({
+                "status": st.status,
+                "expiresAt": st.expires_at,
+                "scope": st.scope,
+                "hasRefreshToken": st.has_refresh_token,
+            }),
+            None => json!({
+                "status": "not_connected",
+                "hasRefreshToken": false,
+            }),
+        };
+        if let Some(map) = obj.as_object_mut() {
+            map.insert("oauthStatus".to_string(), status_val);
+        }
+    }
+    obj
 }
 
 fn serialize_agent_redacted(agent: &AgentConnection) -> Value {
@@ -3086,7 +3113,18 @@ pub async fn handle_list_mcp_servers(
         });
     }
 
-    let items: Vec<Value> = servers.iter().map(serialize_mcp_server_redacted).collect();
+    let statuses = service::list_mcp_oauth_statuses(ctx.db, &ctx.acp_manager)
+        .await
+        .unwrap_or_default();
+    let status_map: HashMap<&str, &crate::models::McpOAuthStatus> = statuses
+        .iter()
+        .map(|s| (s.mcp_server_id.as_str(), s))
+        .collect();
+
+    let items: Vec<Value> = servers
+        .iter()
+        .map(|s| serialize_mcp_server_redacted_with_oauth(s, status_map.get(s.id.as_str()).copied()))
+        .collect();
     Ok(json!({
         "mcpServers": items,
         "total": items.len(),
@@ -3302,8 +3340,87 @@ pub async fn handle_manage_mcp_server(
                 "project": serialize_project_summary(&updated, None),
             }))
         }
+        "connect_oauth" => {
+            let lookup = opt_str(args, "serverId")
+                .or_else(|| opt_str(args, "id"))
+                .or_else(|| opt_str(args, "serverName"))
+                .or_else(|| opt_str(args, "name"))
+                .ok_or_else(|| {
+                    AppControlError::invalid_params(
+                        "Action 'connect_oauth' requires 'serverId' (or 'serverName'/'name').",
+                    )
+                })?;
+            let target = resolve_mcp_server(ctx.db, lookup).await?;
+            if !target.transport.eq_ignore_ascii_case("http") {
+                return Err(AppControlError::invalid_params(format!(
+                    "MCP server '{}' uses '{}' transport; OAuth 2.1 is only supported for HTTP MCP servers.",
+                    target.name, target.transport
+                )));
+            }
+            let redirect_uri = opt_str(args, "redirectUri").map(str::to_string);
+            let started = service::start_mcp_oauth(
+                ctx.db,
+                &ctx.acp_manager,
+                target.id.clone(),
+                redirect_uri,
+                ctx.sink.cloned(),
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+
+            Ok(json!({
+                "action": "connect_oauth",
+                "mcpServerId": target.id,
+                "mcpServerName": target.name,
+                "flowId": started.flow_id,
+                "authorizationUrl": started.authorization_url,
+                "redirectUri": started.redirect_uri,
+                "usesLocalLoopback": started.uses_local_loopback,
+                "instructions": "Ask the user to open authorizationUrl in their browser to complete OAuth login. Once approved, Helix will automatically store the encrypted tokens.",
+            }))
+        }
+        "disconnect_oauth" => {
+            let lookup = opt_str(args, "serverId")
+                .or_else(|| opt_str(args, "id"))
+                .or_else(|| opt_str(args, "serverName"))
+                .or_else(|| opt_str(args, "name"))
+                .ok_or_else(|| {
+                    AppControlError::invalid_params(
+                        "Action 'disconnect_oauth' requires 'serverId' (or 'serverName'/'name').",
+                    )
+                })?;
+            let target = resolve_mcp_server(ctx.db, lookup).await?;
+            let reason = opt_str(args, "reason");
+            let title = format!("Disconnect OAuth credentials for MCP server '{}'", target.name);
+            let mut raw_input = json!({
+                "action": "disconnect_oauth",
+                "serverId": target.id,
+                "name": target.name,
+            });
+            if let (Some(r), Some(obj)) = (reason, raw_input.as_object_mut()) {
+                obj.insert("reason".to_string(), json!(r));
+            }
+            request_inline_approval(ctx, "app_manage_mcp_server", title, raw_input).await?;
+
+            service::disconnect_mcp_oauth(
+                ctx.db,
+                &ctx.acp_manager,
+                target.id.clone(),
+                ctx.sink.cloned(),
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+
+            emit_app_control_changed(ctx.sink, "mcp_servers");
+
+            Ok(json!({
+                "action": "disconnect_oauth",
+                "mcpServerId": target.id,
+                "mcpServerName": target.name,
+            }))
+        }
         other => Err(AppControlError::invalid_params(format!(
-            "Invalid MCP server action '{}'. Allowed values: create, update, delete, assign_project.",
+            "Invalid MCP server action '{}'. Allowed values: create, update, delete, assign_project, connect_oauth, disconnect_oauth.",
             other
         ))),
     }

@@ -639,7 +639,7 @@ pub fn app_control_workspace_tool_definitions() -> Value {
         },
         {
             "name": "app_list_mcp_servers",
-            "description": "List configured MCP servers (env var and header secrets are masked).",
+            "description": "List configured MCP servers (env var, header, and OAuth client secrets are masked), including OAuth 2.1 connection status for OAuth-enabled HTTP servers.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -649,24 +649,35 @@ pub fn app_control_workspace_tool_definitions() -> Value {
         },
         {
             "name": "app_manage_mcp_server",
-            "description": "Create, update, or delete an MCP server (all require inline user approval), or assign MCP servers to a project.",
+            "description": "Create, update, or delete an MCP server (require inline user approval), assign MCP servers to a project, or start/disconnect OAuth 2.1 login for an HTTP MCP server. For stdio, config is { command, args?, env? }. For http, config is { url, headers?, oauth?: { enabled: true, clientId?, clientSecret?, scopes? } } — setting oauth.enabled=true uses automatic OAuth 2.1 discovery & Dynamic Client Registration via Helix's local OAuth proxy.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["create", "update", "delete", "assign_project"]
+                        "enum": [
+                            "create",
+                            "update",
+                            "delete",
+                            "assign_project",
+                            "connect_oauth",
+                            "disconnect_oauth"
+                        ]
                     },
                     "serverId": { "type": "string" },
                     "id": { "type": "string" },
                     "serverName": { "type": "string" },
                     "name": { "type": "string" },
                     "transport": { "type": "string", "enum": ["stdio", "http"] },
-                    "config": { "type": ["object", "string"] },
+                    "config": {
+                        "type": ["object", "string"],
+                        "description": "MCP server config JSON. stdio: { command, args, env }. http: { url, headers, oauth?: { enabled: true, clientId?, clientSecret?, scopes? } }."
+                    },
                     "enabledByDefault": { "type": "boolean" },
                     "projectId": { "type": "string" },
                     "projectName": { "type": "string" },
                     "mcpServerIds": { "type": "array", "items": { "type": "string" } },
+                    "redirectUri": { "type": "string" },
                     "reason": { "type": "string" }
                 },
                 "required": ["action"]
@@ -1796,6 +1807,7 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     "projectId",
                     "projectName",
                     "mcpServerIds",
+                    "redirectUri",
                     "reason",
                 ],
             )?;
@@ -1804,11 +1816,19 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             validate_enum(
                 &action,
                 "action",
-                &["create", "update", "delete", "assign_project"],
+                &[
+                    "create",
+                    "update",
+                    "delete",
+                    "assign_project",
+                    "connect_oauth",
+                    "disconnect_oauth",
+                ],
             )?;
             if let Some(tr) = opt_non_empty_str(obj, "transport")? {
                 validate_enum(&tr, "transport", &["stdio", "http"])?;
             }
+            let _ = opt_non_empty_str(obj, "redirectUri")?;
             let _ = opt_bool(obj, "enabledByDefault")?;
             Ok(Value::Object(obj.clone()))
         }
