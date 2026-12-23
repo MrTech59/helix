@@ -264,7 +264,7 @@ pub struct PullRequestCapabilities {
     pub resolve_threads: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PullRequestActor {
     pub login: String,
@@ -335,13 +335,76 @@ pub struct PullRequestReviewer {
     pub status: String, // "approved" | "changes_requested" | "commented" | "pending"
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PullRequestCheck {
     pub name: String,
     pub status: String, // "passing" | "failing" | "pending" | "neutral"
     pub detail: Option<String>,
     pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestCheckFailure {
+    pub name: String,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub summary: Option<String>,
+    pub log_excerpt: Option<String>,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestCheckFeedback {
+    pub pr_number: u64,
+    pub pr_title: String,
+    pub pr_url: String,
+    pub head_branch: String,
+    pub head_sha: Option<String>,
+    pub total_checks: usize,
+    pub failing_count: usize,
+    pub failing_checks: Vec<PullRequestCheckFailure>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestReviewThreadComment {
+    pub id: String,
+    pub author: Option<PullRequestActor>,
+    pub body: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestReviewThread {
+    pub thread_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_node_id: Option<String>,
+    pub file_path: Option<String>,
+    pub line: Option<u64>,
+    pub author: Option<PullRequestActor>,
+    pub body: String,
+    pub is_resolved: bool,
+    pub is_outdated: bool,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub replies: Vec<PullRequestReviewThreadComment>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestReviewThreadsResponse {
+    pub pr_number: u64,
+    pub pr_title: String,
+    pub pr_url: String,
+    pub head_branch: String,
+    pub unresolved_count: usize,
+    pub threads: Vec<PullRequestReviewThread>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -729,6 +792,13 @@ pub trait PullRequestProvider: Send + Sync {
         thread_id: &str,
         resolved: bool,
     ) -> Result<(), SourceControlError>;
+
+    async fn get_pull_request_check_feedback(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        number: u64,
+    ) -> Result<PullRequestCheckFeedback, SourceControlError>;
 }
 
 #[async_trait]
@@ -1852,6 +1922,113 @@ impl SourceControlManager {
         Ok(())
     }
 
+    /// Resolve a pull request number from an explicit PR number, a linked session PR,
+    /// or an open/recent PR matching a git branch name.
+    pub async fn resolve_pull_request_number(
+        &self,
+        db: &Db,
+        secret_store: &Arc<SecretStore>,
+        project_id: &str,
+        number: Option<u64>,
+        branch: Option<&str>,
+        session_id: Option<&str>,
+    ) -> Result<u64, SourceControlError> {
+        if let Some(n) = number.filter(|n| *n > 0) {
+            return Ok(n);
+        }
+
+        if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok(links) = list_session_source_control_links(db, sid).await {
+                if let Some(pr_num) = links.iter().find_map(|link| {
+                    if link.link_type == "pull_request" {
+                        link.item_key.trim().trim_start_matches('#').parse::<u64>().ok()
+                    } else {
+                        None
+                    }
+                }) {
+                    return Ok(pr_num);
+                }
+            }
+        }
+
+        if let Some(branch_name) = branch.map(str::trim).filter(|s| !s.is_empty()) {
+            let open_filter = PullRequestListFilter {
+                state: Some("open".to_string()),
+                head_branch: Some(branch_name.to_string()),
+                limit: Some(10),
+                ..Default::default()
+            };
+            let page = self
+                .list_pull_requests_with_refresh(db, secret_store, project_id, &open_filter, false)
+                .await?;
+            if let Some(pr) = page
+                .items
+                .iter()
+                .find(|p| p.head_branch == branch_name)
+                .or_else(|| page.items.first())
+            {
+                return Ok(pr.number);
+            }
+
+            let all_filter = PullRequestListFilter {
+                state: Some("all".to_string()),
+                head_branch: Some(branch_name.to_string()),
+                limit: Some(10),
+                ..Default::default()
+            };
+            let all_page = self
+                .list_pull_requests_with_refresh(db, secret_store, project_id, &all_filter, false)
+                .await?;
+            if let Some(pr) = all_page
+                .items
+                .iter()
+                .find(|p| p.head_branch == branch_name)
+                .or_else(|| all_page.items.first())
+            {
+                return Ok(pr.number);
+            }
+        }
+
+        Err(SourceControlError::not_found(
+            "No pull request found for the specified PR number, session, or branch.",
+        ))
+    }
+
+    pub async fn get_pull_request_check_feedback(
+        &self,
+        db: &Db,
+        secret_store: &Arc<SecretStore>,
+        project_id: &str,
+        number: u64,
+    ) -> Result<PullRequestCheckFeedback, SourceControlError> {
+        let (provider, target, cred) =
+            self.resolve_repo_context(db, secret_store, project_id).await?;
+        dispatch_get_pull_request_check_feedback(
+            &self.github,
+            &self.gitlab,
+            &self.azure_devops,
+            provider,
+            &target,
+            &cred,
+            number,
+        )
+        .await
+    }
+
+    pub async fn get_pull_request_review_threads(
+        &self,
+        db: &Db,
+        secret_store: &Arc<SecretStore>,
+        project_id: &str,
+        number: u64,
+        force_refresh: bool,
+    ) -> Result<PullRequestReviewThreadsResponse, SourceControlError> {
+        let detail = self
+            .get_pull_request_with_refresh(db, secret_store, project_id, number, force_refresh)
+            .await?;
+        Ok(extract_unresolved_review_threads(&detail))
+    }
+
     pub async fn list_issues(
         &self,
         db: &Db,
@@ -2227,6 +2404,141 @@ async fn dispatch_get_pull_request_diff(
         SourceControlProviderKind::AzureDevops => {
             azure_devops.get_pull_request_diff(target, cred, number).await
         }
+    }
+}
+
+async fn dispatch_get_pull_request_check_feedback(
+    github: &GitHubClient,
+    gitlab: &GitLabClient,
+    azure_devops: &AzureDevOpsClient,
+    provider: SourceControlProviderKind,
+    target: &RepoTarget,
+    cred: &ResolvedCredential,
+    number: u64,
+) -> Result<PullRequestCheckFeedback, SourceControlError> {
+    match provider {
+        SourceControlProviderKind::Github => {
+            github
+                .get_pull_request_check_feedback(target, cred, number)
+                .await
+        }
+        SourceControlProviderKind::Gitlab => {
+            gitlab
+                .get_pull_request_check_feedback(target, cred, number)
+                .await
+        }
+        SourceControlProviderKind::AzureDevops => {
+            azure_devops
+                .get_pull_request_check_feedback(target, cred, number)
+                .await
+        }
+    }
+}
+
+/// Keep the most informative tail of a CI log (last `max_lines` lines, capped at `max_chars` chars).
+pub(crate) fn truncate_log_tail(raw: &str, max_chars: usize, max_lines: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<&str> = trimmed.lines().collect();
+    let tail_lines = if lines.len() > max_lines {
+        &lines[lines.len() - max_lines..]
+    } else {
+        &lines[..]
+    };
+    let mut joined = tail_lines.join("\n");
+    if joined.len() > max_chars {
+        let mut start = joined.len().saturating_sub(max_chars);
+        while start < joined.len() && !joined.is_char_boundary(start) {
+            start += 1;
+        }
+        joined = joined[start..].to_string();
+    }
+    if lines.len() > max_lines || trimmed.len() > joined.len() {
+        format!("... [truncated]\n{}", joined)
+    } else {
+        joined
+    }
+}
+
+/// Extract unresolved inline PR review threads (grouped with replies) from a `PullRequestDetail`.
+pub fn extract_unresolved_review_threads(
+    detail: &PullRequestDetail,
+) -> PullRequestReviewThreadsResponse {
+    use std::collections::BTreeMap;
+
+    let mut grouped: BTreeMap<String, Vec<&PullRequestComment>> = BTreeMap::new();
+    let mut order: Vec<String> = Vec::new();
+
+    for c in &detail.comments {
+        let is_review_thread = c.kind.as_deref() == Some("review_comment") || c.file_path.is_some();
+        if !is_review_thread {
+            continue;
+        }
+        if c.is_resolved == Some(true) {
+            continue;
+        }
+        let key = c
+            .thread_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&c.id)
+            .to_string();
+        if !grouped.contains_key(&key) {
+            order.push(key.clone());
+        }
+        grouped.entry(key).or_default().push(c);
+    }
+
+    let mut threads = Vec::with_capacity(order.len());
+    for key in order {
+        let Some(mut comments) = grouped.remove(&key) else {
+            continue;
+        };
+        if comments.is_empty() {
+            continue;
+        }
+        comments.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        if comments.iter().any(|c| c.is_resolved == Some(true)) {
+            continue;
+        }
+        let root = comments[0];
+        let replies = comments[1..]
+            .iter()
+            .map(|r| PullRequestReviewThreadComment {
+                id: r.id.clone(),
+                author: r.author.clone(),
+                body: r.body.clone(),
+                created_at: r.created_at.clone(),
+                updated_at: r.updated_at.clone(),
+            })
+            .collect();
+        threads.push(PullRequestReviewThread {
+            thread_id: key,
+            thread_node_id: root.thread_node_id.clone(),
+            file_path: root.file_path.clone(),
+            line: root.line,
+            author: root.author.clone(),
+            body: root.body.clone(),
+            is_resolved: false,
+            is_outdated: root.is_outdated.unwrap_or(false),
+            created_at: root.created_at.clone(),
+            updated_at: comments
+                .last()
+                .map(|c| c.updated_at.clone())
+                .unwrap_or_else(|| root.updated_at.clone()),
+            replies,
+        });
+    }
+
+    PullRequestReviewThreadsResponse {
+        pr_number: detail.summary.number,
+        pr_title: detail.summary.title.clone(),
+        pr_url: detail.summary.url.clone(),
+        head_branch: detail.summary.head_branch.clone(),
+        unresolved_count: threads.len(),
+        threads,
     }
 }
 

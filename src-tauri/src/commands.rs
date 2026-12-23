@@ -3165,6 +3165,69 @@ pub async fn push_session_git_branch(
 }
 
 #[tauri::command]
+pub async fn get_pull_request_check_feedback(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+    number: Option<u64>,
+    branch: Option<String>,
+    session_id: Option<String>,
+) -> Result<helix_core::source_control::PullRequestCheckFeedback, String> {
+    service::get_pull_request_check_feedback(
+        &db,
+        &acp_manager,
+        project_id,
+        number,
+        branch,
+        session_id,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn get_pull_request_review_threads(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+    number: Option<u64>,
+    branch: Option<String>,
+    session_id: Option<String>,
+    force_refresh: Option<bool>,
+) -> Result<helix_core::source_control::PullRequestReviewThreadsResponse, String> {
+    service::get_pull_request_review_threads(
+        &db,
+        &acp_manager,
+        project_id,
+        number,
+        branch,
+        session_id,
+        force_refresh,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn revert_diff_file(
+    db: State<'_, Db>,
+    session_id: Option<String>,
+    project_id: Option<String>,
+    file_path: String,
+) -> Result<service::RevertDiffResult, String> {
+    service::revert_diff_file(&db, session_id, project_id, file_path).await
+}
+
+#[tauri::command]
+pub async fn revert_diff_hunk(
+    db: State<'_, Db>,
+    session_id: Option<String>,
+    project_id: Option<String>,
+    file_path: String,
+    hunk_patch: String,
+) -> Result<service::RevertDiffResult, String> {
+    service::revert_diff_hunk(&db, session_id, project_id, file_path, hunk_patch).await
+}
+
+#[tauri::command]
 pub async fn list_issues(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,

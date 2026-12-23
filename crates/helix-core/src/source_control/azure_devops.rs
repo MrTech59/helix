@@ -12,12 +12,13 @@ use super::remote::{
     normalize_host, parse_azure_issue_scope, parse_azure_repo_path, url_encode_segment,
 };
 use super::{
-    CreateIssueInput, CreatePullRequestInput, IssueCapabilities, IssueComment, IssueDetail,
-    IssueLinkedPullRequest, IssueListFilter, IssuePage, IssueScope, IssueStateOption, IssueSummary,
-    IssueTracker, MergeMethod, PullRequestActor, PullRequestCapabilities, PullRequestCheck,
-    PullRequestComment, PullRequestDetail, PullRequestLabel, PullRequestListFilter,
-    PullRequestPage, PullRequestProvider, PullRequestReviewer, PullRequestSummary, RepoTarget,
-    ReviewVerdict, SourceControlError, SourceControlProviderKind,
+    truncate_log_tail, CreateIssueInput, CreatePullRequestInput, IssueCapabilities, IssueComment,
+    IssueDetail, IssueLinkedPullRequest, IssueListFilter, IssuePage, IssueScope, IssueStateOption,
+    IssueSummary, IssueTracker, MergeMethod, PullRequestActor, PullRequestCapabilities,
+    PullRequestCheck, PullRequestCheckFailure, PullRequestCheckFeedback, PullRequestComment,
+    PullRequestDetail, PullRequestLabel, PullRequestListFilter, PullRequestPage,
+    PullRequestProvider, PullRequestReviewer, PullRequestSummary, RepoTarget, ReviewVerdict,
+    SourceControlError, SourceControlProviderKind,
 };
 
 const API_VERSION: &str = "7.1";
@@ -2008,6 +2009,305 @@ impl PullRequestProvider for AzureDevOpsClient {
         )
         .await?;
         Ok(())
+    }
+
+    async fn get_pull_request_check_feedback(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        number: u64,
+    ) -> Result<PullRequestCheckFeedback, SourceControlError> {
+        let coords = parse_azure_repo_path(&target.host, &target.repo_path).ok_or_else(|| {
+            SourceControlError::invalid_config(format!(
+                "Invalid Azure DevOps repository '{}'.",
+                target.repo_path
+            ))
+        })?;
+        let org_base = self.org_base(&coords.org_base_url());
+        let proj_enc = url_encode_segment(&coords.project);
+        let repo_enc = url_encode_segment(&coords.repository);
+
+        let pr_url = format!(
+            "{}/{}/_apis/git/repositories/{}/pullrequests/{}?api-version={}",
+            org_base, proj_enc, repo_enc, number, API_VERSION
+        );
+        let statuses_url = format!(
+            "{}/{}/_apis/git/repositories/{}/pullrequests/{}/statuses?api-version={}",
+            org_base, proj_enc, repo_enc, number, API_VERSION
+        );
+        let builds_url = format!(
+            "{}/{}/_apis/build/builds?branchName={}&statusFilter=completed&$top=5&api-version={}",
+            org_base,
+            proj_enc,
+            url_encode_segment(&format!("refs/pull/{}/merge", number)),
+            API_VERSION
+        );
+
+        let (pr_res, statuses_res, builds_res) = tokio::join!(
+            self.send_json(
+                self.request(reqwest::Method::GET, &pr_url, cred),
+                "get pull request for check feedback",
+            ),
+            self.send_json(
+                self.request(reqwest::Method::GET, &statuses_url, cred),
+                "list pull request statuses for feedback",
+            ),
+            self.send_json(
+                self.request(reqwest::Method::GET, &builds_url, cred),
+                "list pull request builds for feedback",
+            ),
+        );
+
+        let pr_val = pr_res?;
+        let pr_title = pr_val
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let pr_url_web = ado_pr_web_url(&org_base, &coords.project, &coords.repository, number);
+        let head_branch = strip_refs_heads(
+            pr_val
+                .get("sourceRefName")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        );
+        let head_sha = pr_val
+            .pointer("/lastMergeSourceCommit/commitId")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+
+        let mut checks = Vec::new();
+        let mut seen_check_keys = std::collections::HashSet::new();
+        if let Ok(val) = statuses_res {
+            append_ado_status_checks(&val, &mut checks, &mut seen_check_keys);
+        }
+        if let Some(sha) = head_sha.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let commit_statuses_url = format!(
+                "{}/{}/_apis/git/repositories/{}/commits/{}/statuses?api-version={}",
+                org_base,
+                proj_enc,
+                repo_enc,
+                url_encode_segment(sha),
+                API_VERSION
+            );
+            if let Ok(commit_statuses_val) = self
+                .send_json(
+                    self.request(reqwest::Method::GET, &commit_statuses_url, cred),
+                    "list commit statuses for feedback",
+                )
+                .await
+            {
+                append_ado_status_checks(&commit_statuses_val, &mut checks, &mut seen_check_keys);
+            }
+        }
+
+        let mut total_checks = checks.len();
+        let mut failing_checks: Vec<PullRequestCheckFailure> = Vec::new();
+        let mut fetched_build_ids = std::collections::HashSet::new();
+        let mut log_fetches_remaining = 5usize;
+
+        // First collect failing builds from Azure Pipelines API (with timeline issues + logs)
+        if let Ok(val) = builds_res {
+            if let Some(builds) = val.get("value").and_then(Value::as_array) {
+                for build in builds {
+                    let result = build
+                        .get("result")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if !matches!(result.as_str(), "failed" | "partiallysucceeded" | "canceled") {
+                        continue;
+                    }
+                    let Some(build_id) = build.get("id").and_then(Value::as_u64) else {
+                        continue;
+                    };
+                    fetched_build_ids.insert(build_id);
+                    let def_name = build
+                        .pointer("/definition/name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Azure Pipeline");
+                    let build_num = build
+                        .get("buildNumber")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let name = if build_num.is_empty() {
+                        def_name.to_string()
+                    } else {
+                        format!("{} ({})", def_name, build_num)
+                    };
+                    let web_url = build
+                        .pointer("/_links/web/href")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+
+                    let (summary, log_excerpt) = if log_fetches_remaining > 0 {
+                        log_fetches_remaining -= 1;
+                        self.fetch_ado_build_failure_details(&org_base, &proj_enc, build_id, cred)
+                            .await
+                    } else {
+                        (None, None)
+                    };
+
+                    failing_checks.push(PullRequestCheckFailure {
+                        name,
+                        status: "failing".to_string(),
+                        conclusion: Some(result),
+                        summary,
+                        log_excerpt,
+                        url: web_url,
+                    });
+                }
+            }
+        }
+
+        // Also include failing PR/commit statuses (enriching via buildId in targetUrl if not yet fetched)
+        for check in checks.into_iter().filter(|c| c.status == "failing") {
+            let linked_build_id = check
+                .url
+                .as_deref()
+                .and_then(extract_ado_build_id_from_url);
+            if let Some(bid) = linked_build_id {
+                if fetched_build_ids.contains(&bid) {
+                    continue;
+                }
+                fetched_build_ids.insert(bid);
+                let (timeline_summary, log_excerpt) = if log_fetches_remaining > 0 {
+                    log_fetches_remaining -= 1;
+                    self.fetch_ado_build_failure_details(&org_base, &proj_enc, bid, cred)
+                        .await
+                } else {
+                    (None, None)
+                };
+                failing_checks.push(PullRequestCheckFailure {
+                    name: check.name,
+                    status: "failing".to_string(),
+                    conclusion: Some("failed".to_string()),
+                    summary: timeline_summary.or(check.detail),
+                    log_excerpt,
+                    url: check.url,
+                });
+            } else {
+                failing_checks.push(PullRequestCheckFailure {
+                    name: check.name,
+                    status: "failing".to_string(),
+                    conclusion: Some("failed".to_string()),
+                    summary: check.detail,
+                    log_excerpt: None,
+                    url: check.url,
+                });
+            }
+        }
+
+        if total_checks < failing_checks.len() {
+            total_checks = failing_checks.len();
+        }
+
+        Ok(PullRequestCheckFeedback {
+            pr_number: number,
+            pr_title,
+            pr_url: pr_url_web,
+            head_branch,
+            head_sha,
+            total_checks,
+            failing_count: failing_checks.len(),
+            failing_checks,
+        })
+    }
+}
+
+fn extract_ado_build_id_from_url(url: &str) -> Option<u64> {
+    let lower = url.to_ascii_lowercase();
+    let idx = lower.find("buildid=")?;
+    let rest = &url[idx + "buildid=".len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u64>().ok()
+}
+
+impl AzureDevOpsClient {
+    async fn fetch_ado_build_failure_details(
+        &self,
+        org_base: &str,
+        proj_enc: &str,
+        build_id: u64,
+        cred: &ResolvedCredential,
+    ) -> (Option<String>, Option<String>) {
+        let timeline_url = format!(
+            "{}/{}/_apis/build/builds/{}/timeline?api-version={}",
+            org_base, proj_enc, build_id, API_VERSION
+        );
+        let Ok(timeline) = self
+            .send_json(
+                self.request(reqwest::Method::GET, &timeline_url, cred),
+                "get build timeline",
+            )
+            .await
+        else {
+            return (None, None);
+        };
+
+        let mut issue_lines = Vec::new();
+        let mut first_log_url: Option<String> = None;
+
+        if let Some(records) = timeline.get("records").and_then(Value::as_array) {
+            for rec in records {
+                let res = rec
+                    .get("result")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if !res.eq_ignore_ascii_case("failed") {
+                    continue;
+                }
+                let rec_name = rec.get("name").and_then(Value::as_str).unwrap_or("Task");
+                if let Some(issues) = rec.get("issues").and_then(Value::as_array) {
+                    for issue in issues {
+                        if let Some(msg) = issue
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            issue_lines.push(format!("[{}] {}", rec_name, msg));
+                        }
+                    }
+                }
+                if first_log_url.is_none() {
+                    if let Some(lurl) = rec
+                        .pointer("/log/url")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|u| u.starts_with(org_base))
+                    {
+                        first_log_url = Some(lurl.to_string());
+                    }
+                }
+            }
+        }
+
+        let summary = if issue_lines.is_empty() {
+            None
+        } else {
+            Some(truncate_log_tail(&issue_lines.join("\n"), 2_000, 40))
+        };
+
+        let mut log_excerpt = None;
+        if let Some(lurl) = first_log_url {
+            if let Ok(resp) = apply_auth(self.http.request(reqwest::Method::GET, &lurl), cred)
+                .header("Accept", "text/plain")
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(text) = resp.text().await {
+                        let excerpt = truncate_log_tail(&text, 8_000, 120);
+                        if !excerpt.is_empty() {
+                            log_excerpt = Some(excerpt);
+                        }
+                    }
+                }
+            }
+        }
+
+        (summary, log_excerpt)
     }
 }
 

@@ -14191,6 +14191,455 @@ pub async fn push_session_git_branch(
     crate::source_control::remote::push_git_branch(&dir, &branch_name)
 }
 
+pub async fn get_pull_request_check_feedback(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+    number: Option<u64>,
+    branch: Option<String>,
+    session_id: Option<String>,
+) -> Result<crate::source_control::PullRequestCheckFeedback, String> {
+    let resolved_branch = match branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(b) => Some(b.to_string()),
+        None => {
+            if let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                get_session_git_branch(db, sid.to_string()).await.ok().flatten()
+            } else {
+                None
+            }
+        }
+    };
+    let pr_number = acp_manager
+        .source_control
+        .resolve_pull_request_number(
+            db,
+            &acp_manager.secret_store,
+            &project_id,
+            number,
+            resolved_branch.as_deref(),
+            session_id.as_deref(),
+        )
+        .await
+        .map_err(|e| e.message)?;
+
+    acp_manager
+        .source_control
+        .get_pull_request_check_feedback(db, &acp_manager.secret_store, &project_id, pr_number)
+        .await
+        .map_err(|e| e.message)
+}
+
+pub async fn get_pull_request_review_threads(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+    number: Option<u64>,
+    branch: Option<String>,
+    session_id: Option<String>,
+    force_refresh: Option<bool>,
+) -> Result<crate::source_control::PullRequestReviewThreadsResponse, String> {
+    let resolved_branch = match branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(b) => Some(b.to_string()),
+        None => {
+            if let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                get_session_git_branch(db, sid.to_string()).await.ok().flatten()
+            } else {
+                None
+            }
+        }
+    };
+    let pr_number = acp_manager
+        .source_control
+        .resolve_pull_request_number(
+            db,
+            &acp_manager.secret_store,
+            &project_id,
+            number,
+            resolved_branch.as_deref(),
+            session_id.as_deref(),
+        )
+        .await
+        .map_err(|e| e.message)?;
+
+    acp_manager
+        .source_control
+        .get_pull_request_review_threads(
+            db,
+            &acp_manager.secret_store,
+            &project_id,
+            pr_number,
+            force_refresh.unwrap_or(false),
+        )
+        .await
+        .map_err(|e| e.message)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RevertDiffResult {
+    pub path: String,
+    pub reverted: bool,
+    pub action: String,
+}
+
+fn resolve_git_repo_root(dir: &str) -> Result<std::path::PathBuf, String> {
+    let trimmed = dir.trim();
+    if trimmed.is_empty() {
+        return Err("Working directory is empty".to_string());
+    }
+    let out = git_command(trimmed)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|e| format!("Failed to run git rev-parse: {}", e))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "Target directory is not a git repository".to_string()
+        } else {
+            stderr
+        });
+    }
+    let root_raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let root_path = std::path::PathBuf::from(&root_raw);
+    std::fs::canonicalize(&root_path)
+        .map_err(|e| format!("Failed to resolve git repository root '{}': {}", root_raw, e))
+}
+
+pub fn validate_repo_relative_path(
+    repo_root: &std::path::Path,
+    raw_path: &str,
+) -> Result<String, String> {
+    use std::path::Component;
+
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("File path cannot be empty".to_string());
+    }
+    if trimmed.contains('\0') {
+        return Err("File path contains invalid NUL byte".to_string());
+    }
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return Err("Absolute file paths are not allowed".to_string());
+    }
+    // Reject Windows drive prefixes (e.g., C:\... or C:/...)
+    if trimmed.len() >= 2 && trimmed.as_bytes()[0].is_ascii_alphabetic() && trimmed.as_bytes()[1] == b':' {
+        return Err("Absolute drive paths are not allowed".to_string());
+    }
+
+    let normalized = trimmed.replace('\\', "/");
+    let mut parts: Vec<String> = Vec::new();
+    for comp in std::path::Path::new(&normalized).components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                if s.is_empty() {
+                    continue;
+                }
+                parts.push(s.to_string());
+            }
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                return Err("Path traversal ('..') is not allowed".to_string());
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err("Absolute file paths are not allowed".to_string());
+            }
+        }
+    }
+
+    if parts.is_empty() {
+        return Err("File path cannot be empty".to_string());
+    }
+    if parts[0].eq_ignore_ascii_case(".git") {
+        return Err("Modifying files inside .git is not allowed".to_string());
+    }
+
+    let rel = parts.join("/");
+    let candidate = repo_root.join(&rel);
+
+    // Ensure symlinks or resolved ancestors cannot escape repo_root
+    if let Ok(meta) = std::fs::symlink_metadata(&candidate) {
+        if meta.file_type().is_symlink() {
+            if let Ok(resolved) = std::fs::canonicalize(&candidate) {
+                if !resolved.starts_with(repo_root) {
+                    return Err("Symlink target escapes repository root".to_string());
+                }
+            }
+        } else if let Ok(resolved) = std::fs::canonicalize(&candidate) {
+            if !resolved.starts_with(repo_root) {
+                return Err("Resolved file path escapes repository root".to_string());
+            }
+        }
+    } else {
+        // Check nearest existing ancestor stays within repo_root
+        let mut cur = candidate.parent();
+        while let Some(ancestor) = cur {
+            if ancestor.exists() {
+                let resolved = std::fs::canonicalize(ancestor)
+                    .map_err(|e| format!("Failed to resolve parent directory: {}", e))?;
+                if !resolved.starts_with(repo_root) {
+                    return Err("Target parent directory escapes repository root".to_string());
+                }
+                break;
+            }
+            cur = ancestor.parent();
+        }
+    }
+
+    Ok(rel)
+}
+
+/// Safely revert a single file in a git repository back to `HEAD` (or remove it if untracked).
+pub fn revert_git_file(dir: &str, file_path: &str) -> Result<RevertDiffResult, String> {
+    let repo_root = resolve_git_repo_root(dir)?;
+    let rel_path = validate_repo_relative_path(&repo_root, file_path)?;
+    let repo_root_str = repo_root.to_string_lossy().to_string();
+
+    // Check if the path exists in HEAD
+    let head_spec = format!("HEAD:{}", rel_path);
+    let in_head = git_command(&repo_root_str)
+        .args(["cat-file", "-e", &head_spec])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    if in_head {
+        let out = git_command(&repo_root_str)
+            .args(["checkout", "HEAD", "--", &rel_path])
+            .output()
+            .map_err(|e| format!("Failed to run git checkout: {}", e))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                format!("Failed to revert '{}'", rel_path)
+            } else {
+                stderr
+            });
+        }
+        Ok(RevertDiffResult {
+            path: rel_path,
+            reverted: true,
+            action: "restored_from_head".to_string(),
+        })
+    } else {
+        // Untracked or newly staged file not present in HEAD
+        let _ = git_command(&repo_root_str)
+            .args(["rm", "-f", "--cached", "--ignore-unmatch", "--", &rel_path])
+            .output();
+        let abs_path = repo_root.join(&rel_path);
+        if abs_path.exists() {
+            if abs_path.is_dir() {
+                return Err(format!("Cannot revert directory '{}'", rel_path));
+            }
+            std::fs::remove_file(&abs_path)
+                .map_err(|e| format!("Failed to delete untracked file '{}': {}", rel_path, e))?;
+        }
+        Ok(RevertDiffResult {
+            path: rel_path,
+            reverted: true,
+            action: "deleted_untracked".to_string(),
+        })
+    }
+}
+
+/// Safely revert a single unified-diff hunk for `file_path` using `git apply --reverse`.
+pub fn revert_git_hunk(
+    dir: &str,
+    file_path: &str,
+    hunk_patch: &str,
+) -> Result<RevertDiffResult, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let repo_root = resolve_git_repo_root(dir)?;
+    let rel_path = validate_repo_relative_path(&repo_root, file_path)?;
+    let repo_root_str = repo_root.to_string_lossy().to_string();
+
+    let normalized_input = hunk_patch.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized_input.lines().collect();
+
+    // Reject multi-file patches to guarantee only `rel_path` can ever be touched
+    let diff_git_count = lines.iter().filter(|l| l.starts_with("diff --git ")).count();
+    if diff_git_count > 1 {
+        return Err("Multi-file patches are not allowed in hunk revert".to_string());
+    }
+
+    let Some(first_hunk_idx) = lines.iter().position(|l| l.starts_with("@@ ")) else {
+        return Err("Hunk patch must contain a unified diff '@@' header".to_string());
+    };
+
+    let mut hunk_lines: Vec<&str> = Vec::new();
+    let mut header_count = 0usize;
+    for &line in &lines[first_hunk_idx..] {
+        if line.starts_with("diff --git ") {
+            return Err("Multi-file patches are not allowed in hunk revert".to_string());
+        }
+        if line.starts_with("@@ ") {
+            header_count += 1;
+            if header_count > 1 {
+                return Err("Only a single hunk may be reverted at a time".to_string());
+            }
+            hunk_lines.push(line);
+        } else if line.starts_with('+')
+            || line.starts_with('-')
+            || line.starts_with(' ')
+            || line.starts_with('\\')
+        {
+            hunk_lines.push(line);
+        } else if line.is_empty() {
+            // Preserve empty context line if trailing lines remain
+            hunk_lines.push(" ");
+        } else {
+            return Err(format!("Unexpected line in hunk patch: '{}'", line));
+        }
+    }
+
+    let first_header = hunk_lines[0];
+    let is_new_file_hunk = first_header.starts_with("@@ -0,0 ");
+    let is_deleted_file_hunk = first_header.contains(" +0,0 @@");
+
+    let old_header = if is_new_file_hunk {
+        "--- /dev/null".to_string()
+    } else {
+        format!("--- a/{}", rel_path)
+    };
+    let new_header = if is_deleted_file_hunk {
+        "+++ /dev/null".to_string()
+    } else {
+        format!("+++ b/{}", rel_path)
+    };
+
+    let mut patch = format!("{}\n{}\n{}\n", old_header, new_header, hunk_lines.join("\n"));
+    if !patch.ends_with('\n') {
+        patch.push('\n');
+    }
+
+    // Check if the file has staged changes and whether `--index` applies cleanly
+    let has_staged = git_command(&repo_root_str)
+        .args(["diff", "--cached", "--quiet", "--", &rel_path])
+        .status()
+        .map(|s| !s.success())
+        .unwrap_or(false);
+
+    let use_index = if has_staged {
+        let mut check_child = git_command(&repo_root_str)
+            .args([
+                "apply",
+                "--reverse",
+                "--index",
+                "--check",
+                "--unidiff-zero",
+                "--whitespace=nowarn",
+                "-",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to spawn git apply --check: {}", e))?;
+        if let Some(mut stdin) = check_child.stdin.take() {
+            let _ = stdin.write_all(patch.as_bytes());
+        }
+        check_child
+            .wait()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
+    let mut apply_args = vec!["apply", "--reverse"];
+    if use_index {
+        apply_args.push("--index");
+    }
+    apply_args.extend(["--unidiff-zero", "--whitespace=nowarn", "-"]);
+
+    let mut child = git_command(&repo_root_str)
+        .args(&apply_args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn git apply: {}", e))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(patch.as_bytes())
+            .map_err(|e| format!("Failed to write patch to git apply: {}", e))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("Failed to wait for git apply: {}", e))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("Failed to revert hunk in '{}'", rel_path)
+        } else {
+            stderr
+        });
+    }
+
+    Ok(RevertDiffResult {
+        path: rel_path,
+        reverted: true,
+        action: "reverted_hunk".to_string(),
+    })
+}
+
+async fn resolve_session_or_project_working_dir(
+    db: &Db,
+    session_id: Option<String>,
+    project_id: Option<String>,
+) -> Result<String, String> {
+    if let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let session: Session = sqlx::query_as("SELECT * FROM sessions WHERE id = ?")
+            .bind(sid)
+            .fetch_one(db)
+            .await
+            .map_err(|e| format!("Session not found: {}", e))?;
+        if let Some(wt) = session.worktree_path.as_deref().filter(|s| !s.trim().is_empty()) {
+            return Ok(wt.to_string());
+        }
+        if let Some(pid) = session.project_id {
+            let project = get_project(db, pid).await?;
+            if !project.working_dir.trim().is_empty() {
+                return Ok(project.working_dir);
+            }
+        }
+    }
+    if let Some(pid) = project_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let project = get_project(db, pid.to_string()).await?;
+        if !project.working_dir.trim().is_empty() {
+            return Ok(project.working_dir);
+        }
+    }
+    Err("Could not resolve a working directory for the specified session or project".to_string())
+}
+
+pub async fn revert_diff_file(
+    db: &Db,
+    session_id: Option<String>,
+    project_id: Option<String>,
+    file_path: String,
+) -> Result<RevertDiffResult, String> {
+    let dir = resolve_session_or_project_working_dir(db, session_id, project_id).await?;
+    tokio::task::spawn_blocking(move || revert_git_file(&dir, &file_path))
+        .await
+        .map_err(|e| format!("Revert task failed: {}", e))?
+}
+
+pub async fn revert_diff_hunk(
+    db: &Db,
+    session_id: Option<String>,
+    project_id: Option<String>,
+    file_path: String,
+    hunk_patch: String,
+) -> Result<RevertDiffResult, String> {
+    let dir = resolve_session_or_project_working_dir(db, session_id, project_id).await?;
+    tokio::task::spawn_blocking(move || revert_git_hunk(&dir, &file_path, &hunk_patch))
+        .await
+        .map_err(|e| format!("Revert hunk task failed: {}", e))?
+}
+
 pub async fn list_issues(
     db: &Db,
     acp_manager: &AcpSessionManager,
