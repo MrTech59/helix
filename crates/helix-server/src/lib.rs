@@ -2034,13 +2034,93 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "create_session_worktree" => {
-            let res = service::create_session_worktree(
+            let res = service::create_session_worktree_with_sink(
+                Some(&state.event_sink),
                 db,
                 acp,
                 str_arg(args, "sessionId")?,
                 opt_str_arg(args, "branchName"),
             )
             .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "remove_session_worktree" => {
+            let res = service::remove_session_worktree(
+                Some(&state.event_sink),
+                db,
+                acp,
+                str_arg(args, "sessionId")?,
+                opt_bool_arg(args, "force")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_worktree_config" => {
+            let res = service::get_worktree_config(
+                db,
+                opt_str_arg(args, "sessionId"),
+                opt_str_arg(args, "repoDir"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "set_worktree_repo_trust" => {
+            let res = service::set_worktree_repo_trust(
+                db,
+                opt_str_arg(args, "repoRoot"),
+                opt_str_arg(args, "sessionId"),
+                bool_arg(args, "trusted")?,
+                opt_str_arg(args, "configHash"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "run_worktree_setup_hooks" => {
+            let res = service::run_worktree_setup_hooks(
+                Some(&state.event_sink),
+                db,
+                acp,
+                str_arg(args, "sessionId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_worktree_checkpoints" => {
+            let res =
+                service::list_worktree_checkpoints(db, str_arg(args, "sessionId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "create_worktree_checkpoint" => {
+            let res = service::create_worktree_checkpoint(
+                Some(&state.event_sink),
+                db,
+                str_arg(args, "sessionId")?,
+                opt_str_arg(args, "messageId"),
+                opt_str_arg(args, "promptPreview"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "preview_worktree_checkpoint_restore" => {
+            let res = service::preview_worktree_checkpoint_restore(
+                db,
+                str_arg(args, "checkpointId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "restore_worktree_checkpoint" => {
+            let res = service::restore_worktree_checkpoint(
+                Some(&state.event_sink),
+                db,
+                str_arg(args, "checkpointId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "prune_worktree_checkpoints" => {
+            let res =
+                service::prune_worktree_checkpoints(db, str_arg(args, "sessionId")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "commit_session_changes" => {

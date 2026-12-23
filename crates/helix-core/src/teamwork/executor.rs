@@ -243,7 +243,8 @@ impl WorkerExecutor for LocalWorkerExecutor {
                     let short_run = &run.id[..6.min(run.id.len())];
                     format!("helix-tw-{}-{}", short_run, task.task_key.to_lowercase())
                 });
-            match service::create_or_reuse_session_worktree(
+            match service::create_or_reuse_session_worktree_with_sink(
+                sink.as_ref(),
                 &db,
                 &acp_manager,
                 child_session.id.clone(),

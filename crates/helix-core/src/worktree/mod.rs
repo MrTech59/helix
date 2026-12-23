@@ -1,0 +1,40 @@
+pub mod checkpoints;
+pub mod config;
+pub mod copy;
+pub mod hooks;
+
+pub use checkpoints::{
+    create_and_store_checkpoint, create_git_checkpoint, get_checkpoint,
+    list_checkpoints_for_session, preview_checkpoint_restore, preview_git_checkpoint_restore,
+    prune_checkpoints_for_sessions, prune_git_checkpoints_for_session, restore_checkpoint,
+    restore_git_checkpoint, CheckpointAffectedFile, CheckpointRestorePreview,
+    CheckpointRestoreResult, GitCheckpointSnapshot, WorktreeCheckpoint,
+    WORKTREE_CHECKPOINT_CREATED_EVENT, WORKTREE_CHECKPOINT_RESTORED_EVENT,
+};
+pub use config::{
+    compute_hooks_hash, load_worktree_config, parse_helix_yaml, parse_worktreeinclude,
+    validate_include_pattern, WorktreeConfig, WorktreeIncludeMatcher, YamlWorktreeSection,
+};
+pub use copy::{
+    apply_worktree_includes, validate_safe_relative_path, WorktreeBlockedPath, WorktreeCopyReport,
+};
+pub use hooks::{
+    emit_worktree_hook_event, get_repo_trust_record, get_repo_trust_status,
+    get_worktree_config_status, normalize_repo_root, run_worktree_hooks, set_repo_trust,
+    WorktreeConfigStatus, WorktreeHookEvent, WorktreeHookLogLine, WorktreeHookRunResult,
+    WorktreeRepoTrustRecord, WORKTREE_HOOK_EVENT,
+};
+
+pub(crate) fn git_cmd(dir: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    cmd.arg("-C").arg(dir);
+    if let Some(enriched_path) = crate::acp::transports::enriched_process_path(None) {
+        cmd.env("PATH", enriched_path);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}

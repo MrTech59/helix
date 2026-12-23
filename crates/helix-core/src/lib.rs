@@ -30,3 +30,4 @@ pub mod ui_preferences;
 pub mod voice;
 pub mod worker;
 pub mod worker_nodes;
+pub mod worktree;

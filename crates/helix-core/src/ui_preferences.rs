@@ -95,6 +95,8 @@ pub struct UiSettings {
     pub remember_open_sessions: bool,
     #[serde(default)]
     pub default_use_worktree: bool,
+    #[serde(default = "default_true")]
+    pub worktree_checkpoints_enabled: bool,
     #[serde(default = "default_context_transfer_default")]
     pub context_transfer_default: String,
     #[serde(default = "default_true")]
@@ -129,6 +131,7 @@ impl Default for UiSettings {
             auto_open_browser_panel: true,
             remember_open_sessions: true,
             default_use_worktree: false,
+            worktree_checkpoints_enabled: true,
             context_transfer_default: default_context_transfer_default(),
             sound_alerts_enabled: true,
             sound_alert_on_finish: true,

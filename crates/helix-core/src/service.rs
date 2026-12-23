@@ -763,6 +763,7 @@ pub async fn delete_project(
         )
         .await;
         let _ = crate::ui_preferences::remove_pinned_sessions(db, &ids, None).await;
+        let _ = crate::worktree::prune_checkpoints_for_sessions(db, &ids).await;
     }
 
     query("DELETE FROM memories WHERE scope = 'project' AND project_id = ?")
@@ -1228,6 +1229,7 @@ pub async fn delete_session(
     )
     .await;
     let _ = crate::ui_preferences::remove_pinned_sessions(db, &deleted_session_ids, None).await;
+    let _ = crate::worktree::prune_checkpoints_for_sessions(db, &deleted_session_ids).await;
 
     query("DELETE FROM sessions WHERE id = ?")
         .bind(&id)
@@ -6181,6 +6183,63 @@ pub async fn send_prompt(
 
     let pre_snapshot = snapshot_workspace(&cached.working_dir);
 
+    // Capture automatic per-turn git worktree checkpoint before agent mutates the worktree
+    if let Some(wt_path) = session
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let checkpoints_enabled = crate::ui_preferences::get_ui_preferences(db)
+            .await
+            .settings
+            .worktree_checkpoints_enabled;
+        if checkpoints_enabled {
+            let latest_user_msg_id: Option<String> = query_as::<_, (String,)>(
+                "SELECT id FROM messages WHERE session_id = ? AND role = 'user' ORDER BY created_at DESC LIMIT 1",
+            )
+            .bind(&session_id)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten()
+            .map(|(mid,)| mid);
+
+            match crate::worktree::create_and_store_checkpoint(
+                db,
+                sink.as_ref(),
+                &session_id,
+                None,
+                latest_user_msg_id,
+                wt_path,
+                &original_content,
+            )
+            .await
+            {
+                Ok(cp) => {
+                    emit_console(
+                        sink.as_ref(),
+                        Some(&acp_manager.session_console_logs),
+                        &session_id,
+                        "info",
+                        Some("worktree:checkpoint".to_string()),
+                        format!("Captured turn checkpoint ({})", cp.git_ref),
+                    );
+                }
+                Err(err) => {
+                    emit_console(
+                        sink.as_ref(),
+                        Some(&acp_manager.session_console_logs),
+                        &session_id,
+                        "stderr",
+                        Some("worktree:checkpoint".to_string()),
+                        format!("Skipped turn checkpoint: {}", err),
+                    );
+                }
+            }
+        }
+    }
+
     let prompt_result = match cached
         .client
         .prompt_blocks_streaming_with_envelope_handlers(
@@ -10734,7 +10793,173 @@ pub fn create_or_reuse_git_worktree(
     Ok((wt_path_str, trimmed_branch.to_string()))
 }
 
+fn resolve_git_repo_root(dir: &str) -> Result<String, String> {
+    let trimmed = dir.trim();
+    if trimmed.is_empty() {
+        return Err("Working directory is not configured".to_string());
+    }
+    let out = git_command(trimmed)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|e| format!("Failed to run git: {}", e))?;
+    if !out.status.success() {
+        return Err("Working directory is not a git repository".to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+async fn apply_worktree_post_create(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: &str,
+    base_dir: &str,
+    wt_path: &str,
+    wt_branch: &str,
+) {
+    let repo_root = match resolve_git_repo_root(base_dir) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+
+    let config = match crate::worktree::load_worktree_config(std::path::Path::new(&repo_root)) {
+        Ok(c) => c,
+        Err(err) => {
+            emit_console(
+                sink,
+                Some(&acp_manager.session_console_logs),
+                session_id,
+                "stderr",
+                Some("worktree:config".to_string()),
+                format!("Failed to load worktree config: {}", err),
+            );
+            return;
+        }
+    };
+
+    if !config.include_patterns.is_empty() {
+        let repo_pb = std::path::PathBuf::from(&repo_root);
+        let wt_pb = std::path::PathBuf::from(wt_path);
+        let cfg_clone = config.clone();
+        match tokio::task::spawn_blocking(move || {
+            crate::worktree::apply_worktree_includes(&repo_pb, &wt_pb, &cfg_clone)
+        })
+        .await
+        {
+            Ok(Ok(report)) => {
+                if !report.copied_files.is_empty() {
+                    emit_console(
+                        sink,
+                        Some(&acp_manager.session_console_logs),
+                        session_id,
+                        "info",
+                        Some("worktree:include".to_string()),
+                        format!(
+                            "Copied {} gitignored file(s) into worktree: {}",
+                            report.copied_files.len(),
+                            report.copied_files.join(", ")
+                        ),
+                    );
+                }
+                for blocked in &report.blocked_paths {
+                    emit_console(
+                        sink,
+                        Some(&acp_manager.session_console_logs),
+                        session_id,
+                        "stderr",
+                        Some("worktree:include".to_string()),
+                        format!("Blocked unsafe worktree include '{}': {}", blocked.path, blocked.reason),
+                    );
+                }
+                for warn in &report.warnings {
+                    emit_console(
+                        sink,
+                        Some(&acp_manager.session_console_logs),
+                        session_id,
+                        "stderr",
+                        Some("worktree:include".to_string()),
+                        warn.clone(),
+                    );
+                }
+                crate::worktree::emit_worktree_hook_event(
+                    sink,
+                    crate::worktree::WorktreeHookEvent {
+                        session_id: session_id.to_string(),
+                        repo_root: crate::worktree::normalize_repo_root(&repo_root),
+                        worktree_path: wt_path.to_string(),
+                        phase: "include".to_string(),
+                        status: "completed".to_string(),
+                        command_index: None,
+                        command: None,
+                        stream: Some("system".to_string()),
+                        line: Some(format!(
+                            "Copied {} file(s) into worktree",
+                            report.copied_files.len()
+                        )),
+                        exit_code: Some(0),
+                        copied_files: Some(report.copied_files),
+                        blocked_paths: if report.blocked_paths.is_empty() {
+                            None
+                        } else {
+                            Some(report.blocked_paths)
+                        },
+                        hooks_hash: None,
+                        setup_commands: None,
+                        teardown_commands: None,
+                        timestamp: Utc::now().to_rfc3339(),
+                    },
+                );
+            }
+            Ok(Err(err)) => {
+                emit_console(
+                    sink,
+                    Some(&acp_manager.session_console_logs),
+                    session_id,
+                    "stderr",
+                    Some("worktree:include".to_string()),
+                    format!("Worktree include copy error: {}", err),
+                );
+            }
+            Err(err) => {
+                emit_console(
+                    sink,
+                    Some(&acp_manager.session_console_logs),
+                    session_id,
+                    "stderr",
+                    Some("worktree:include".to_string()),
+                    format!("Worktree include task join error: {}", err),
+                );
+            }
+        }
+    }
+
+    if !config.setup.is_empty() {
+        let _ = crate::worktree::run_worktree_hooks(
+            sink,
+            Some(&acp_manager.session_console_logs),
+            db,
+            session_id,
+            &repo_root,
+            wt_path,
+            Some(wt_branch),
+            "setup",
+            &config,
+        )
+        .await;
+    }
+}
+
 pub async fn create_or_reuse_session_worktree(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    branch_name: Option<String>,
+) -> Result<Session, String> {
+    create_or_reuse_session_worktree_with_sink(None, db, acp_manager, session_id, branch_name).await
+}
+
+pub async fn create_or_reuse_session_worktree_with_sink(
+    sink: Option<&Arc<dyn EventSink>>,
     db: &Db,
     acp_manager: &AcpSessionManager,
     session_id: String,
@@ -10779,10 +11004,31 @@ pub async fn create_or_reuse_session_worktree(
     }
     acp_manager.clear_session_memory_versions(&session_id);
 
+    apply_worktree_post_create(
+        sink,
+        db,
+        acp_manager,
+        &session_id,
+        &base_dir,
+        &wt_path,
+        &wt_branch,
+    )
+    .await;
+
     fetch_session(db, &session_id).await
 }
 
 pub async fn create_session_worktree(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    branch_name: Option<String>,
+) -> Result<Session, String> {
+    create_session_worktree_with_sink(None, db, acp_manager, session_id, branch_name).await
+}
+
+pub async fn create_session_worktree_with_sink(
+    sink: Option<&Arc<dyn EventSink>>,
     db: &Db,
     acp_manager: &AcpSessionManager,
     session_id: String,
@@ -10827,7 +11073,249 @@ pub async fn create_session_worktree(
     }
     acp_manager.clear_session_memory_versions(&session_id);
 
+    apply_worktree_post_create(
+        sink,
+        db,
+        acp_manager,
+        &session_id,
+        &base_dir,
+        &wt_path,
+        &wt_branch,
+    )
+    .await;
+
     fetch_session(db, &session_id).await
+}
+
+async fn resolve_repo_root_for_worktree_rpc(
+    db: &Db,
+    session_id: Option<&str>,
+    repo_dir: Option<&str>,
+) -> Result<(String, Option<String>), String> {
+    if let Some(dir) = repo_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        let root = resolve_git_repo_root(dir)?;
+        return Ok((root, None));
+    }
+    if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let session = fetch_session(db, sid).await?;
+        let project = match session.project_id.as_deref() {
+            Some(pid) => fetch_project(db, pid).await.ok(),
+            None => None,
+        };
+        let agent_config = match session.agent_connection_id.as_deref() {
+            Some(aid) => fetch_agent_connection(db, aid)
+                .await
+                .map(|a| a.config)
+                .unwrap_or_default(),
+            None => String::new(),
+        };
+        let base_dir = extract_working_dir_opt(project.as_ref(), &agent_config);
+        let dir = if !base_dir.trim().is_empty() {
+            base_dir
+        } else {
+            session.worktree_path.clone().unwrap_or_default()
+        };
+        let root = resolve_git_repo_root(&dir)?;
+        return Ok((root, session.worktree_path));
+    }
+    Err("Either sessionId or repoDir must be provided".to_string())
+}
+
+pub async fn get_worktree_config(
+    db: &Db,
+    session_id: Option<String>,
+    repo_dir: Option<String>,
+) -> Result<crate::worktree::WorktreeConfigStatus, String> {
+    let (repo_root, wt_path) =
+        resolve_repo_root_for_worktree_rpc(db, session_id.as_deref(), repo_dir.as_deref()).await?;
+    crate::worktree::get_worktree_config_status(db, &repo_root, wt_path).await
+}
+
+pub async fn set_worktree_repo_trust(
+    db: &Db,
+    repo_root: Option<String>,
+    session_id: Option<String>,
+    trusted: bool,
+    config_hash: Option<String>,
+) -> Result<crate::worktree::WorktreeRepoTrustRecord, String> {
+    let (resolved_root, _) =
+        resolve_repo_root_for_worktree_rpc(db, session_id.as_deref(), repo_root.as_deref()).await?;
+    crate::worktree::set_repo_trust(db, &resolved_root, trusted, config_hash).await
+}
+
+pub async fn run_worktree_setup_hooks(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> Result<crate::worktree::WorktreeHookRunResult, String> {
+    let session = fetch_session(db, &session_id).await?;
+    let wt_path = session
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Session does not have an active worktree".to_string())?
+        .to_string();
+    let (repo_root, _) = resolve_repo_root_for_worktree_rpc(db, Some(&session_id), None).await?;
+    let config = crate::worktree::load_worktree_config(std::path::Path::new(&repo_root))?;
+    crate::worktree::run_worktree_hooks(
+        sink,
+        Some(&acp_manager.session_console_logs),
+        db,
+        &session_id,
+        &repo_root,
+        &wt_path,
+        session.worktree_branch.as_deref(),
+        "setup",
+        &config,
+    )
+    .await
+}
+
+pub async fn remove_session_worktree(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    force: Option<bool>,
+) -> Result<Session, String> {
+    let session = fetch_session(db, &session_id).await?;
+    let wt_path = session
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Session does not have an active worktree".to_string())?
+        .to_string();
+
+    let (repo_root, _) = resolve_repo_root_for_worktree_rpc(db, Some(&session_id), None).await?;
+
+    // Run teardown hooks if configured and repo is trusted
+    if let Ok(config) = crate::worktree::load_worktree_config(std::path::Path::new(&repo_root)) {
+        if !config.teardown.is_empty() {
+            let _ = crate::worktree::run_worktree_hooks(
+                sink,
+                Some(&acp_manager.session_console_logs),
+                db,
+                &session_id,
+                &repo_root,
+                &wt_path,
+                session.worktree_branch.as_deref(),
+                "teardown",
+                &config,
+            )
+            .await;
+        }
+    }
+
+    // Prune all checkpoints for this session before removing the worktree
+    let _ = crate::worktree::prune_checkpoints_for_sessions(db, &[session_id.clone()]).await;
+
+    // Close active ACP session & PTYs bound to the worktree before removing directory
+    if let Some(stale) = acp_manager.sessions.lock().await.remove(&session_id) {
+        let _ = stale.client.close().await;
+    }
+    acp_manager.pty_manager.close_for_session(&session_id);
+    acp_manager.clear_session_memory_versions(&session_id);
+
+    let repo_clone = repo_root.clone();
+    let wt_clone = wt_path.clone();
+    let force_rm = force.unwrap_or(true);
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let mut cmd = git_command(&repo_clone);
+        cmd.arg("worktree").arg("remove");
+        if force_rm {
+            cmd.arg("--force");
+        }
+        cmd.arg(&wt_clone);
+        let out = cmd
+            .output()
+            .map_err(|e| format!("Failed to run git worktree remove: {}", e))?;
+        if !out.status.success() {
+            let wt_pb = std::path::Path::new(&wt_clone);
+            if force_rm && wt_pb.exists() {
+                std::fs::remove_dir_all(wt_pb)
+                    .map_err(|e| format!("Failed to remove worktree directory: {}", e))?;
+                let _ = git_command(&repo_clone).args(["worktree", "prune"]).output();
+            } else {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(if stderr.is_empty() {
+                    "git worktree remove failed".to_string()
+                } else {
+                    stderr
+                });
+            }
+        }
+        let _ = git_command(&repo_clone).args(["worktree", "prune"]).output();
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Worktree removal task failed: {}", e))??;
+
+    let now = Utc::now();
+    query(
+        "UPDATE sessions SET worktree_path = NULL, worktree_branch = NULL, acp_session_id = NULL, updated_at = ? WHERE id = ?",
+    )
+    .bind(&now)
+    .bind(&session_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    fetch_session(db, &session_id).await
+}
+
+pub async fn list_worktree_checkpoints(
+    db: &Db,
+    session_id: String,
+) -> Result<Vec<crate::worktree::WorktreeCheckpoint>, String> {
+    crate::worktree::list_checkpoints_for_session(db, &session_id).await
+}
+
+pub async fn create_worktree_checkpoint(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    session_id: String,
+    message_id: Option<String>,
+    prompt_preview: Option<String>,
+) -> Result<crate::worktree::WorktreeCheckpoint, String> {
+    let session = fetch_session(db, &session_id).await?;
+    let wt_path = session
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Session does not have an active worktree".to_string())?;
+    crate::worktree::create_and_store_checkpoint(
+        db,
+        sink,
+        &session_id,
+        None,
+        message_id,
+        wt_path,
+        prompt_preview.as_deref().unwrap_or(""),
+    )
+    .await
+}
+
+pub async fn preview_worktree_checkpoint_restore(
+    db: &Db,
+    checkpoint_id: String,
+) -> Result<crate::worktree::CheckpointRestorePreview, String> {
+    crate::worktree::preview_checkpoint_restore(db, &checkpoint_id).await
+}
+
+pub async fn restore_worktree_checkpoint(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    checkpoint_id: String,
+) -> Result<crate::worktree::CheckpointRestoreResult, String> {
+    crate::worktree::restore_checkpoint(db, sink, &checkpoint_id).await
+}
+
+pub async fn prune_worktree_checkpoints(db: &Db, session_id: String) -> Result<usize, String> {
+    crate::worktree::prune_checkpoints_for_sessions(db, &[session_id]).await
 }
 
 pub fn git_commit_all(dir: &str, message: &str) -> Result<String, String> {
@@ -13610,6 +14098,17 @@ pub async fn checkout_pull_request_session(
     .execute(db)
     .await
     .map_err(|e| e.to_string())?;
+
+    apply_worktree_post_create(
+        None,
+        db,
+        acp_manager,
+        &session.id,
+        &project.working_dir,
+        &wt_path,
+        &wt_branch,
+    )
+    .await;
 
     if let Ok(binding) = acp_manager
         .source_control

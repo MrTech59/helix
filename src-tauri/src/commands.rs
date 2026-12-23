@@ -676,12 +676,103 @@ pub async fn read_swarm_members(
 
 #[tauri::command]
 pub async fn create_session_worktree(
+    app: AppHandle,
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
     branch_name: Option<String>,
 ) -> Result<Session, String> {
-    service::create_session_worktree(&db, &acp_manager, session_id, branch_name).await
+    let sink = sink_for(&app);
+    service::create_session_worktree_with_sink(Some(&sink), &db, &acp_manager, session_id, branch_name).await
+}
+
+#[tauri::command]
+pub async fn remove_session_worktree(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    force: Option<bool>,
+) -> Result<Session, String> {
+    let sink = sink_for(&app);
+    service::remove_session_worktree(Some(&sink), &db, &acp_manager, session_id, force).await
+}
+
+#[tauri::command]
+pub async fn get_worktree_config(
+    db: State<'_, Db>,
+    session_id: Option<String>,
+    repo_dir: Option<String>,
+) -> Result<helix_core::worktree::WorktreeConfigStatus, String> {
+    service::get_worktree_config(&db, session_id, repo_dir).await
+}
+
+#[tauri::command]
+pub async fn set_worktree_repo_trust(
+    db: State<'_, Db>,
+    repo_root: Option<String>,
+    session_id: Option<String>,
+    trusted: bool,
+    config_hash: Option<String>,
+) -> Result<helix_core::worktree::WorktreeRepoTrustRecord, String> {
+    service::set_worktree_repo_trust(&db, repo_root, session_id, trusted, config_hash).await
+}
+
+#[tauri::command]
+pub async fn run_worktree_setup_hooks(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<helix_core::worktree::WorktreeHookRunResult, String> {
+    let sink = sink_for(&app);
+    service::run_worktree_setup_hooks(Some(&sink), &db, &acp_manager, session_id).await
+}
+
+#[tauri::command]
+pub async fn list_worktree_checkpoints(
+    db: State<'_, Db>,
+    session_id: String,
+) -> Result<Vec<helix_core::worktree::WorktreeCheckpoint>, String> {
+    service::list_worktree_checkpoints(&db, session_id).await
+}
+
+#[tauri::command]
+pub async fn create_worktree_checkpoint(
+    app: AppHandle,
+    db: State<'_, Db>,
+    session_id: String,
+    message_id: Option<String>,
+    prompt_preview: Option<String>,
+) -> Result<helix_core::worktree::WorktreeCheckpoint, String> {
+    let sink = sink_for(&app);
+    service::create_worktree_checkpoint(Some(&sink), &db, session_id, message_id, prompt_preview).await
+}
+
+#[tauri::command]
+pub async fn preview_worktree_checkpoint_restore(
+    db: State<'_, Db>,
+    checkpoint_id: String,
+) -> Result<helix_core::worktree::CheckpointRestorePreview, String> {
+    service::preview_worktree_checkpoint_restore(&db, checkpoint_id).await
+}
+
+#[tauri::command]
+pub async fn restore_worktree_checkpoint(
+    app: AppHandle,
+    db: State<'_, Db>,
+    checkpoint_id: String,
+) -> Result<helix_core::worktree::CheckpointRestoreResult, String> {
+    let sink = sink_for(&app);
+    service::restore_worktree_checkpoint(Some(&sink), &db, checkpoint_id).await
+}
+
+#[tauri::command]
+pub async fn prune_worktree_checkpoints(
+    db: State<'_, Db>,
+    session_id: String,
+) -> Result<usize, String> {
+    service::prune_worktree_checkpoints(&db, session_id).await
 }
 
 #[tauri::command]
