@@ -1002,4 +1002,50 @@ describe("SubagentPanel", () => {
     );
     expect(runsAfterAcp[0].status).toBe("completed");
   });
+
+  it("passes sessionId to readSubagentActivity so delegated remote sessions can proxy subagent output", async () => {
+    const readSpy = vi.mocked(api.readSubagentActivity);
+    readSpy.mockResolvedValue({
+      conversationId: "11111111-1111-1111-1111-111111111111",
+      status: "completed",
+      entries: [
+        {
+          stepIndex: 0,
+          kind: "response",
+          status: "DONE",
+          timestamp: "2026-12-23T13:20:00Z",
+          title: "Response",
+          text: "Remote subagent finished #28",
+        },
+      ],
+    });
+
+    render(
+      <SubagentPanel
+        sessionId="delegated-child-session-1"
+        selectedId="tc-remote-1"
+        onSelect={vi.fn()}
+        runs={[
+          {
+            toolCallId: "tc-remote-1",
+            role: "Context Menu Engineer",
+            typeName: "self",
+            prompt: "Implement #28",
+            conversationId: "11111111-1111-1111-1111-111111111111",
+            status: "completed",
+          },
+        ]}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(readSpy).toHaveBeenCalledWith(
+        "11111111-1111-1111-1111-111111111111",
+        "delegated-child-session-1",
+      );
+    });
+    expect(
+      await screen.findByText("Remote subagent finished #28"),
+    ).toBeInTheDocument();
+  });
 });

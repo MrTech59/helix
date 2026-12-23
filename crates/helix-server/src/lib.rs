@@ -255,6 +255,10 @@ fn build_api_router(state: Arc<ServerState>) -> Router {
         .route("/api/attachments/{id}", get(get_attachment_http))
         .route("/api/events", get(ws_events))
         .route("/api/worker/capabilities", get(worker_capabilities))
+        .route(
+            "/api/worker/subagent-activity/{conversation_id}",
+            get(worker_subagent_activity),
+        )
         .route("/api/worker/sync-settings", post(worker_sync_settings))
         .route("/api/worker/tasks", post(worker_start_task))
         .route(
@@ -625,6 +629,23 @@ async fn worker_capabilities(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))?;
     Ok(Json(serde_json::to_value(caps).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?))
+}
+
+async fn worker_subagent_activity(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Path(conversation_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth_scope(&headers, &state, SCOPE_WORKER_READ).await?;
+    let snap = service::read_subagent_activity(conversation_id)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    Ok(Json(serde_json::to_value(snap).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
@@ -2024,7 +2045,13 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "read_subagent_activity" => {
-            let res = service::read_subagent_activity(str_arg(args, "conversationId")?).await?;
+            let res = service::read_subagent_activity_with_remote(
+                &state.db,
+                &state.acp_manager,
+                str_arg(args, "conversationId")?,
+                opt_str_arg(args, "sessionId"),
+            )
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "read_swarm_members" => {

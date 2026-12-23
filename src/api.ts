@@ -781,8 +781,12 @@ export const importAcpSession = (params: {
 
 export const readSubagentActivity = (
   conversationId: string,
+  sessionId?: string,
 ): Promise<SubagentActivitySnapshot> =>
-  invoke("read_subagent_activity", { conversationId });
+  invoke("read_subagent_activity", {
+    conversationId,
+    ...(sessionId ? { sessionId } : {}),
+  });
 
 export const readSwarmMembers = (
   rootSessionId: string,

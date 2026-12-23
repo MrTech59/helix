@@ -847,12 +847,14 @@ interface SubagentPanelProps {
   runs: SubagentRun[];
   selectedId: string | null;
   onSelect: (toolCallId: string) => void;
+  sessionId?: string;
 }
 
 export function SubagentPanel({
   runs,
   selectedId,
   onSelect,
+  sessionId,
 }: SubagentPanelProps) {
   const activeRun =
     runs.find((r) => r.toolCallId === selectedId) ?? runs[runs.length - 1] ?? null;
@@ -882,7 +884,9 @@ export function SubagentPanel({
 
     const poll = async () => {
       try {
-        const next = await readSubagentActivity(convId);
+        const next = sessionId
+          ? await readSubagentActivity(convId, sessionId)
+          : await readSubagentActivity(convId);
         if (cancelled) return;
         setSnapshot(next);
         const shouldContinue =
@@ -903,7 +907,7 @@ export function SubagentPanel({
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [activeRun?.conversationId, activeRun?.status, activeRun?.source, activeIsRunning, refreshTick]);
+  }, [activeRun?.conversationId, activeRun?.status, activeRun?.source, activeIsRunning, refreshTick, sessionId]);
 
   if (runs.length === 0 || !activeRun) {
     return (

@@ -660,9 +660,13 @@ pub async fn import_acp_session(
 
 #[tauri::command]
 pub async fn read_subagent_activity(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     conversation_id: String,
+    session_id: Option<String>,
 ) -> Result<service::SubagentActivitySnapshot, String> {
-    service::read_subagent_activity(conversation_id).await
+    service::read_subagent_activity_with_remote(&db, &acp_manager, conversation_id, session_id)
+        .await
 }
 
 #[tauri::command]

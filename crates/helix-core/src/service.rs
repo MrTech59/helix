@@ -4464,7 +4464,7 @@ pub fn append_subagent_output(
     entry.clone()
 }
 
-async fn persist_turn_subagents(db: &Db, session_id: &str, subagents: &[PersistedSubagent]) {
+pub async fn persist_turn_subagents(db: &Db, session_id: &str, subagents: &[PersistedSubagent]) {
     for sub in subagents {
         if let Ok(json) = serde_json::to_string(sub) {
             let _ = create_message_internal(db, session_id, "subagent", &json).await;
@@ -10574,6 +10574,182 @@ pub async fn read_subagent_activity(
     }
 
     Ok(snapshot)
+}
+
+async fn fetch_remote_subagent_activity_http(
+    base_url: &str,
+    token: Option<&str>,
+    device_id: Option<&str>,
+    conversation_id: &str,
+) -> Result<SubagentActivitySnapshot, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+    let clean_base = base_url.trim().trim_end_matches('/');
+    let mut parsed_url = reqwest::Url::parse(clean_base)
+        .map_err(|e| format!("Invalid remote worker URL '{}': {}", clean_base, e))?;
+    {
+        let mut segs = parsed_url
+            .path_segments_mut()
+            .map_err(|_| format!("Remote worker URL '{}' cannot be a base", clean_base))?;
+        segs.push("api");
+        segs.push("worker");
+        segs.push("subagent-activity");
+        segs.push(conversation_id.trim());
+    }
+    let mut req = client.get(parsed_url);
+    if let Some(tok) = token.filter(|t| !t.trim().is_empty()) {
+        req = req.header("Authorization", format!("Bearer {}", tok.trim()));
+    }
+    if let Some(dev) = device_id.filter(|d| !d.trim().is_empty()) {
+        req = req.header("X-Helix-Device-Id", dev.trim());
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch remote subagent activity: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Remote worker returned HTTP {} for subagent activity",
+            resp.status()
+        ));
+    }
+    resp.json::<SubagentActivitySnapshot>()
+        .await
+        .map_err(|e| format!("Invalid remote subagent activity payload: {}", e))
+}
+
+async fn fetch_remote_subagent_activity_from_node(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    node: &crate::worker_nodes::WorkerNode,
+    conversation_id: &str,
+) -> Result<SubagentActivitySnapshot, String> {
+    if node.kind == crate::worker_nodes::WORKER_KIND_REMOTE_HELIX {
+        let token = crate::worker_nodes::get_worker_node_token(
+            db,
+            acp_manager.secret_store.as_ref(),
+            &node.id,
+        )
+        .await
+        .ok()
+        .flatten();
+        return fetch_remote_subagent_activity_http(
+            &node.url,
+            token.as_deref(),
+            node.device_id.as_deref(),
+            conversation_id,
+        )
+        .await;
+    }
+    if node.kind == crate::worker_nodes::WORKER_KIND_SSH_REMOTE {
+        let cfg = crate::worker::SshWorkerConfig::from_json(&node.config_json)?;
+        let stored_token = crate::worker_nodes::get_worker_node_token(
+            db,
+            acp_manager.secret_store.as_ref(),
+            &node.id,
+        )
+        .await
+        .ok()
+        .flatten();
+        let tunnel_key = format!("subagent-activity-{}", node.id);
+        let handle = acp_manager
+            .ssh_tunnels
+            .ensure_tunnel(&tunnel_key, &cfg, stored_token, node.device_id.clone())
+            .await?;
+        let local_base = format!("http://127.0.0.1:{}", handle.local_port);
+        let res = fetch_remote_subagent_activity_http(
+            &local_base,
+            Some(handle.token.as_str()),
+            Some(handle.device_id.as_str()),
+            conversation_id,
+        )
+        .await;
+        let _ = acp_manager.ssh_tunnels.close_tunnel(&tunnel_key).await;
+        return res;
+    }
+    Err(format!(
+        "Remote subagent activity is not supported for worker kind '{}'",
+        node.kind
+    ))
+}
+
+/// Reads subagent activity locally first, then falls back to the remote worker node
+/// that executed the delegated session (if any) when local transcripts are absent.
+pub async fn read_subagent_activity_with_remote(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    conversation_id: String,
+    session_id: Option<String>,
+) -> Result<SubagentActivitySnapshot, String> {
+    let local_res = read_subagent_activity(conversation_id.clone()).await;
+    if let Ok(ref snap) = local_res {
+        if !snap.entries.is_empty() {
+            return local_res;
+        }
+    }
+
+    let trimmed_conv = conversation_id.trim();
+    if trimmed_conv.is_empty() {
+        return local_res;
+    }
+
+    let mut candidate_nodes: Vec<crate::worker_nodes::WorkerNode> = Vec::new();
+    let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    if let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(node_id) = acp_manager.remote_delegations.find_node_id_for_session(sid).await {
+            if let Ok(node) = crate::worker_nodes::get_worker_node(db, &node_id).await {
+                if node.enabled && seen_ids.insert(node.id.clone()) {
+                    candidate_nodes.push(node);
+                }
+            }
+        }
+
+        // After an app restart the in-memory RemoteDelegationTracker is empty; match
+        // delegated session title suffix `(<node_name>)` against enabled worker nodes.
+        if candidate_nodes.is_empty() {
+            if let Ok(session) = get_session(db, sid.to_string()).await {
+                if let Ok(all_nodes) = crate::worker_nodes::list_worker_nodes(db).await {
+                    let title_trimmed = session.title.trim();
+                    for node in all_nodes.into_iter().filter(|n| n.enabled) {
+                        let suffix = format!("({})", node.name.trim());
+                        if !node.name.trim().is_empty()
+                            && title_trimmed.ends_with(&suffix)
+                            && seen_ids.insert(node.id.clone())
+                        {
+                            candidate_nodes.push(node);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback: try any enabled direct HTTP `remote_helix` worker nodes (fast, no SSH spawn).
+    if let Ok(all_nodes) = crate::worker_nodes::list_worker_nodes(db).await {
+        for node in all_nodes
+            .into_iter()
+            .filter(|n| n.enabled && n.kind == crate::worker_nodes::WORKER_KIND_REMOTE_HELIX)
+        {
+            if seen_ids.insert(node.id.clone()) {
+                candidate_nodes.push(node);
+            }
+        }
+    }
+
+    for node in candidate_nodes {
+        if let Ok(remote_snap) =
+            fetch_remote_subagent_activity_from_node(db, acp_manager, &node, trimmed_conv).await
+        {
+            if !remote_snap.entries.is_empty() {
+                return Ok(remote_snap);
+            }
+        }
+    }
+
+    local_res
 }
 
 pub fn resolve_session_working_dir(

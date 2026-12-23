@@ -113,6 +113,26 @@ impl RemoteDelegationTracker {
         items.sort_by(|a, b| a.started_at.cmp(&b.started_at));
         items
     }
+
+    pub async fn find_node_id_for_session(&self, session_id: &str) -> Option<String> {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let guard = self.entries.lock().await;
+        if let Some(entry) = guard
+            .values()
+            .filter(|e| e.session_id == trimmed)
+            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+        {
+            return Some(entry.node_id.clone());
+        }
+        guard
+            .values()
+            .filter(|e| e.parent_session_id == trimmed)
+            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+            .map(|e| e.node_id.clone())
+    }
 }
 
 /// Compute a zero-config default remote workspace directory (`~/helix-workspaces/<slug>`)
@@ -499,6 +519,51 @@ impl Drop for RemoteActiveTurnGuard {
             }
         }
     }
+}
+
+fn upsert_live_subagent(
+    subagents: &Arc<StdMutex<Vec<service::PersistedSubagent>>>,
+    payload: &Value,
+) -> Option<service::PersistedSubagent> {
+    let raw = payload.get("subagent")?;
+    let incoming: service::PersistedSubagent = serde_json::from_value(raw.clone()).ok()?;
+    if incoming.session_id.trim().is_empty() {
+        return None;
+    }
+    if let Ok(mut list) = subagents.lock() {
+        if let Some(existing) = list.iter_mut().find(|s| s.session_id == incoming.session_id) {
+            if incoming.parent_session_id.is_some() {
+                existing.parent_session_id = incoming.parent_session_id.clone();
+            }
+            if incoming.title.is_some() {
+                existing.title = incoming.title.clone();
+            }
+            if incoming.description.is_some() {
+                existing.description = incoming.description.clone();
+            }
+            if !incoming.status.trim().is_empty() {
+                existing.status = incoming.status.clone();
+            }
+            if incoming.stop_reason.is_some() {
+                existing.stop_reason = incoming.stop_reason.clone();
+            }
+            if incoming.error.is_some() {
+                existing.error = incoming.error.clone();
+            }
+            if incoming.cwd.is_some() {
+                existing.cwd = incoming.cwd.clone();
+            }
+            if incoming.prompt.is_some() {
+                existing.prompt = incoming.prompt.clone();
+            }
+            if let Some(out) = incoming.output.as_ref().filter(|s| !s.trim().is_empty()) {
+                existing.output = Some(out.clone());
+            }
+            return Some(existing.clone());
+        }
+        list.push(incoming.clone());
+    }
+    Some(incoming)
 }
 
 fn upsert_live_tool_call(tool_calls: &Arc<StdMutex<Vec<PersistedToolCall>>>, payload: &Value) {
@@ -1082,6 +1147,22 @@ async fn stream_remote_delegation_events(
                             );
                         }
                     }
+                    "worker:subagent" => {
+                        if let Some(subagent) =
+                            upsert_live_subagent(&active_turn.subagents, &payload)
+                        {
+                            if let Some(ref s) = sink {
+                                s.emit(
+                                    "prompt-update",
+                                    json!({
+                                        "session_id": child_session_id,
+                                        "type": "subagentUpdate",
+                                        "subagent": subagent,
+                                    }),
+                                );
+                            }
+                        }
+                    }
                     "worker:finished" => {
                         finished_status = payload
                             .get("status")
@@ -1157,6 +1238,36 @@ async fn stream_remote_delegation_events(
         .unwrap_or_default();
     if !recorded_tool_calls.is_empty() {
         service::persist_turn_tool_calls(&db, &child_session_id, &recorded_tool_calls).await;
+    }
+
+    let (recorded_subagents, finalized_subagents) = active_turn
+        .subagents
+        .lock()
+        .map(|mut g| {
+            let terminal = if finished_error.is_some() || finished_status == "failed" {
+                "failed"
+            } else {
+                "completed"
+            };
+            let finalized =
+                service::finalize_turn_subagents(&mut g, terminal, finished_error.as_deref());
+            (g.clone(), finalized)
+        })
+        .unwrap_or_default();
+    if let Some(ref s) = sink {
+        for subagent in finalized_subagents {
+            s.emit(
+                "prompt-update",
+                json!({
+                    "session_id": child_session_id,
+                    "type": "subagentUpdate",
+                    "subagent": subagent,
+                }),
+            );
+        }
+    }
+    if !recorded_subagents.is_empty() {
+        service::persist_turn_subagents(&db, &child_session_id, &recorded_subagents).await;
     }
 
     if !accumulated_text.trim().is_empty() {

@@ -214,6 +214,17 @@ impl EventSink for RemoteWorkerEventSink {
                             }),
                         );
                     }
+                    "subagentUpdate" => {
+                        if let Some(subagent) = update.get("subagent") {
+                            self.inner.emit(
+                                "worker:subagent",
+                                json!({
+                                    "remoteTaskId": self.remote_task_id,
+                                    "subagent": subagent,
+                                }),
+                            );
+                        }
+                    }
                     "usage" => {
                         self.inner.emit(
                             "worker:stats",
