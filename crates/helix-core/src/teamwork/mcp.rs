@@ -819,9 +819,9 @@ async fn handle_tool_call(
                 }
             };
 
-            let task = get_teamwork_task(db, task_id).await?;
             if status == "needs_rework" {
                 if let Some(target) = &target_key {
+                    let task = get_teamwork_task(db, task_id).await?;
                     if target != &task.task_key {
                         let tasks = list_teamwork_tasks(db, run_id).await?;
                         if !tasks.iter().any(|t| t.task_key == *target) {

@@ -769,6 +769,23 @@ async fn mcp_report_rejects_rework_target_that_would_create_dependency_cycle() {
         serde_json::from_str(&snap.tasks[1].depends_on_json).unwrap();
     assert_eq!(t2_deps, vec!["T1"]);
 
+    // Transitive downstream target (T1 -> T3 via T2) is rejected too.
+    let t1_path = format!("/mcp/run/{}/task/{}", run_id, tasks[0].id);
+    let transitive = post_mcp(srv.port, token, &t1_path, report_args("T3", "Need verify")).await;
+    assert_eq!(transitive["result"]["isError"], true);
+    assert!(transitive["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("cycle"));
+
+    // Unknown target keys return a clear validation error.
+    let unknown = post_mcp(srv.port, token, &t2_path, report_args("T99", "Typo")).await;
+    assert_eq!(unknown["result"]["isError"], true);
+    assert!(unknown["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("does not match any task"));
+
     // Upstream target (T3 -> T2) remains valid.
     let t3_path = format!("/mcp/run/{}/task/{}", run_id, tasks[2].id);
     let upstream = post_mcp(srv.port, token, &t3_path, report_args("T2", "Need fix")).await;
@@ -880,6 +897,169 @@ async fn rework_auto_routing_ignores_target_that_would_create_dependency_cycle()
         })
         .collect();
     validate_task_dag(&inputs).unwrap();
+
+    let ready = helix_core::teamwork::engine::select_ready_tasks(&snap.tasks, 3);
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].task_key, "T1");
+}
+
+#[tokio::test]
+async fn rework_auto_routing_self_target_preserves_rework_state() {
+    let db = init_memory_db().await.unwrap();
+    let sess = create_session(&db, None, "Self Rework Test".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_test_run(&db, &sess.id).await;
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T1".into(),
+                title: "Diagnose".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: false,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "Fix".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T1".into()],
+                use_worktree: false,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T3".into(),
+                title: "Verify".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "qa_reviewer".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T2".into()],
+                use_worktree: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    sqlx::query("UPDATE teamwork_tasks SET status = 'completed' WHERE id = ?")
+        .bind(&tasks[0].id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let fb = json!({ "targetTaskKey": "T2", "feedback": "Retry self" }).to_string();
+    sqlx::query(
+        "UPDATE teamwork_tasks SET status = 'needs_rework', rework_feedback = ? WHERE id = ?",
+    )
+    .bind(&fb)
+    .bind(&tasks[1].id)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let rerouted = handle_worker_rework_or_failure(&db, None, &tasks[1].id)
+        .await
+        .unwrap();
+    assert!(rerouted);
+
+    let snap = get_teamwork_run_snapshot(&db, run_id).await.unwrap();
+    assert_eq!(snap.tasks[1].status, "rework");
+    assert_eq!(snap.tasks[1].retry_count, 1);
+    assert_eq!(
+        snap.tasks[1].rework_feedback.as_deref(),
+        Some("Retry self")
+    );
+    assert_eq!(snap.tasks[2].status, "pending");
+
+    let ready = helix_core::teamwork::engine::select_ready_tasks(&snap.tasks, 3);
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].task_key, "T2");
+}
+
+#[tokio::test]
+async fn rework_auto_routing_root_task_with_cyclic_target_retries_itself() {
+    let db = init_memory_db().await.unwrap();
+    let sess = create_session(&db, None, "Root Rework Test".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_test_run(&db, &sess.id).await;
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T1".into(),
+                title: "Diagnose".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: false,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "Fix".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T1".into()],
+                use_worktree: false,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T3".into(),
+                title: "Verify".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "qa_reviewer".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T2".into()],
+                use_worktree: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    // Root task T1 targeting its transitive downstream T3.
+    let fb = json!({ "targetTaskKey": "T3", "feedback": "Need verification" }).to_string();
+    sqlx::query(
+        "UPDATE teamwork_tasks SET status = 'needs_rework', rework_feedback = ? WHERE id = ?",
+    )
+    .bind(&fb)
+    .bind(&tasks[0].id)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let rerouted = handle_worker_rework_or_failure(&db, None, &tasks[0].id)
+        .await
+        .unwrap();
+    assert!(rerouted);
+
+    let snap = get_teamwork_run_snapshot(&db, run_id).await.unwrap();
+    assert_eq!(snap.tasks[0].status, "rework");
+    assert_eq!(snap.tasks[0].retry_count, 1);
+    assert_eq!(
+        snap.tasks[0].rework_feedback.as_deref(),
+        Some("Need verification")
+    );
+    assert!(serde_json::from_str::<Vec<String>>(&snap.tasks[0].depends_on_json)
+        .unwrap()
+        .is_empty());
+    assert_eq!(snap.tasks[1].status, "pending");
+    assert_eq!(snap.tasks[2].status, "pending");
 
     let ready = helix_core::teamwork::engine::select_ready_tasks(&snap.tasks, 3);
     assert_eq!(ready.len(), 1);

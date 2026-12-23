@@ -162,7 +162,9 @@ pub async fn handle_worker_rework_or_failure(
                 t.id == reporting.id
                     || !dependency_would_cycle(&reporting.task_key, &t.task_key, &all_tasks)
             })
-            .or_else(|| find_default_rework_target(&reporting, &all_tasks));
+            .or_else(|| find_default_rework_target(&reporting, &all_tasks))
+            // Root tasks with no upstream target retry themselves instead of staying stranded.
+            .or(Some(&reporting));
 
         if let Some(target_task) = target {
             let can_retry = target_task.max_retries < 0
@@ -213,10 +215,13 @@ pub async fn handle_worker_rework_or_failure(
                     }
                 }
 
-                // Reset downstream verification tasks (including reporting task) back to pending
+                // Reset downstream verification tasks (including reporting task) back to pending,
+                // but never clear the target task itself (self-target retries keep rework state).
                 let downstream = collect_downstream_keys(&target_task.task_key, &all_tasks);
                 for dt in &all_tasks {
-                    if downstream.contains(&dt.task_key) || dt.id == reporting.id {
+                    if dt.id != target_task.id
+                        && (downstream.contains(&dt.task_key) || dt.id == reporting.id)
+                    {
                         query(
                             "UPDATE teamwork_tasks SET status = 'pending', result_summary = NULL, rework_feedback = NULL, updated_at = ? WHERE id = ?",
                         )
