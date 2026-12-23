@@ -455,4 +455,35 @@ describe("MissionControlView", () => {
     await user.click(pickBtn);
     expect(onOpenProjectIssues).toHaveBeenCalledWith("p-idle");
   });
+
+  it("renders initialActionNeededItems immediately before listActionNeededItems resolves", () => {
+    vi.mocked(api.listActionNeededItems).mockReturnValue(new Promise(() => {}));
+
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        initialActionNeededItems={[
+          {
+            id: "question:s-pay-1:m-1",
+            kind: "pending_question",
+            projectId: "p-attn",
+            projectName: "Payments",
+            projectAccentColor: null,
+            sessionId: "s-pay-1",
+            sessionTitle: "Fix Stripe webhook",
+            title: "Cached question title",
+            subtitle: "Waiting for your answer",
+            createdAt: "2026-01-03T11:55:00Z",
+            payload: { sessionId: "s-pay-1", messageId: "m-1", questions: {} },
+          },
+        ]}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    const needsYou = screen.getByTestId("mc-needs-you-strip");
+    expect(within(needsYou).getByText("Cached question title")).toBeInTheDocument();
+  });
 });

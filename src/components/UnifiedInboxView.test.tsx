@@ -395,4 +395,57 @@ describe("UnifiedInboxView", () => {
 
     expect(await screen.findByTestId("inbox-action-empty")).toBeInTheDocument();
   });
+
+  it("shows loading state instead of 'All caught up' while fetching, and hydrates immediately from initialSummary", () => {
+    vi.mocked(api.getInboxSummary).mockReturnValue(new Promise(() => {}));
+    vi.mocked(api.listNotifications).mockReturnValue(new Promise(() => {}));
+
+    const { unmount } = render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("inbox-action-loading")).toBeInTheDocument();
+    expect(screen.queryByTestId("inbox-action-empty")).not.toBeInTheDocument();
+    unmount();
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        initialSummary={sampleSummary}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("inbox-action-list")).toBeInTheDocument();
+    expect(screen.getByTestId("inbox-tab-action-count")).toHaveTextContent("5");
+  });
+
+  it("offers a Notifications tab shortcut when Action Needed is empty but unread notifications remain", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      actionNeededCount: 0,
+      unreadNotificationsCount: 2,
+      totalBadgeCount: 2,
+      snoozedSessionsCount: 0,
+      actionNeeded: [],
+      snoozedSessions: [],
+    });
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const empty = await screen.findByTestId("inbox-action-empty");
+    const notifBtn = within(empty).getByRole("button", {
+      name: /View 2 unread notifications/i,
+    });
+    await user.click(notifBtn);
+    expect(await screen.findByTestId("inbox-notifications-list")).toBeInTheDocument();
+  });
 });

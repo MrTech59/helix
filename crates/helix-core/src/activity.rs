@@ -408,19 +408,11 @@ pub async fn get_inbox_summary(
         });
     }
 
-    // 2. Pending QuestionChoiceCard prompts (ask_question tool call with no subsequent user message)
+    // 2. Pending QuestionChoiceCard prompts (maintained incrementally via triggers in pending_session_questions)
     let question_rows = query_as::<_, PendingQuestionRow>(
-        "SELECT m.id AS message_id, m.session_id, m.content, m.created_at
-         FROM messages m
-         WHERE m.role = 'tool'
-           AND LOWER(m.content) LIKE '%ask_question%'
-           AND NOT EXISTS (
-               SELECT 1 FROM messages u
-               WHERE u.session_id = m.session_id
-                 AND u.role = 'user'
-                 AND (u.created_at > m.created_at OR (u.created_at = m.created_at AND u.rowid > m.rowid))
-           )
-         ORDER BY m.created_at DESC, m.rowid DESC",
+        "SELECT message_id, session_id, content, created_at
+         FROM pending_session_questions
+         ORDER BY created_at DESC, message_rowid DESC",
     )
     .fetch_all(db)
     .await

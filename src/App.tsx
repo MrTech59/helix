@@ -143,6 +143,10 @@ import PullRemoteProjectModal from "./components/PullRemoteProjectModal";
 import ProjectDetail from "./components/ProjectDetail";
 import MissionControlView from "./components/MissionControlView";
 import UnifiedInboxView from "./components/UnifiedInboxView";
+import {
+  loadDismissedActionItemIds,
+  subscribeDismissedActionItemIds,
+} from "./components/ActionNeededCard";
 import ProjectSidebar, {
   isTeamworkStatusWorking,
   type SessionActivity,
@@ -292,6 +296,11 @@ function App() {
   const [showMissionControl, setShowMissionControl] = useState<boolean>(false);
   const [showInbox, setShowInbox] = useState<boolean>(false);
   const [inboxSummary, setInboxSummary] = useState<InboxSummary | null>(null);
+  const [dismissedActionIds, setDismissedActionIds] = useState<Set<string>>(() =>
+    loadDismissedActionItemIds(),
+  );
+
+  useEffect(() => subscribeDismissedActionItemIds(setDismissedActionIds), []);
   const [projectActivityById, setProjectActivityById] = useState<
     Record<string, ProjectActivitySummary>
   >({});
@@ -3278,7 +3287,17 @@ function App() {
     };
   }, [needsWebPairing, activeBackendId]);
 
-  const inboxBadgeCount = inboxSummary?.totalBadgeCount ?? 0;
+  const dismissedVisibleActionCount =
+    inboxSummary?.actionNeeded?.length && dismissedActionIds.size > 0
+      ? inboxSummary.actionNeeded.filter((item) =>
+          dismissedActionIds.has(item.id),
+        ).length
+      : 0;
+
+  const inboxBadgeCount = Math.max(
+    0,
+    (inboxSummary?.totalBadgeCount ?? 0) - dismissedVisibleActionCount,
+  );
 
   useEffect(() => {
     if (typeof navigator === "undefined") return;
@@ -4169,6 +4188,7 @@ function App() {
           {showInbox ? (
             <UnifiedInboxView
               projects={projects}
+              initialSummary={inboxSummary}
               onOpenSession={(sid, pid) => void handleOpenSessionById(sid, pid)}
               onOpenMissionControlTaskQueue={() => {
                 setShowInbox(false);
@@ -4180,6 +4200,7 @@ function App() {
             <MissionControlView
               projects={projects}
               projectActivityById={projectActivityById}
+              initialActionNeededItems={inboxSummary?.actionNeeded ?? null}
               onActivityRollupChange={handleActivityRollupChange}
               agentConnections={agentConnections}
               activeBackendLabel={activeBackendLabel}
@@ -4896,6 +4917,7 @@ function App() {
               <MissionControlView
                 projects={projects}
                 projectActivityById={projectActivityById}
+                initialActionNeededItems={inboxSummary?.actionNeeded ?? null}
                 onActivityRollupChange={handleActivityRollupChange}
                 agentConnections={agentConnections}
                 activeBackendLabel={activeBackendLabel}

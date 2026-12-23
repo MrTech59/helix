@@ -62,6 +62,7 @@ export type InboxTab = "action_needed" | "notifications";
 export interface UnifiedInboxViewProps {
   projects: Project[];
   initialTab?: InboxTab;
+  initialSummary?: InboxSummary | null;
   onOpenSession: (sessionId: string, projectId?: string | null) => void;
   onOpenMissionControlTaskQueue?: (projectId?: string | null) => void;
   onInboxSummaryChange?: (summary: InboxSummary) => void;
@@ -105,12 +106,13 @@ export function formatSnoozeUntilLabel(iso: string): string {
 export default function UnifiedInboxView({
   projects,
   initialTab = "action_needed",
+  initialSummary = null,
   onOpenSession,
   onOpenMissionControlTaskQueue,
   onInboxSummaryChange,
 }: UnifiedInboxViewProps) {
   const [activeTab, setActiveTab] = useState<InboxTab>(initialTab);
-  const [summary, setSummary] = useState<InboxSummary | null>(null);
+  const [summary, setSummary] = useState<InboxSummary | null>(initialSummary);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -566,7 +568,13 @@ export default function UnifiedInboxView({
     }
   };
 
-  const actionCount = summary?.actionNeededCount ?? 0;
+  const actionCount = useMemo(
+    () =>
+      (summary?.actionNeeded ?? []).filter(
+        (item) => !dismissedActionIds.has(item.id),
+      ).length,
+    [summary, dismissedActionIds],
+  );
   const unreadNotifCount = summary?.unreadNotificationsCount ?? 0;
   const snoozedSessions = summary?.snoozedSessions ?? [];
 
@@ -774,7 +782,17 @@ export default function UnifiedInboxView({
       >
         {activeTab === "action_needed" ? (
           <>
-            {filteredActionItems.length === 0 ? (
+            {loading && summary === null ? (
+              <div
+                data-testid="inbox-action-loading"
+                className="rounded-xl border border-border/70 bg-card/40 p-10 text-center space-y-2"
+              >
+                <Loader2 className="h-7 w-7 text-muted-foreground mx-auto animate-spin" />
+                <p className="text-xs text-muted-foreground">
+                  Loading inbox items…
+                </p>
+              </div>
+            ) : filteredActionItems.length === 0 ? (
               <div
                 data-testid="inbox-action-empty"
                 className="rounded-xl border border-border/70 bg-card/40 p-10 text-center space-y-2"
@@ -787,6 +805,20 @@ export default function UnifiedInboxView({
                   No pending permissions, questions, blocked teamwork tasks, or
                   reviews need your attention right now.
                 </p>
+                {unreadNotifCount > 0 && (
+                  <div className="pt-1">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => setActiveTab("notifications")}
+                    >
+                      <Bell className="h-3.5 w-3.5 mr-1.5" />
+                      View {unreadNotifCount} unread notification
+                      {unreadNotifCount === 1 ? "" : "s"}
+                    </Button>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-4 items-start">

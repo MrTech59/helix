@@ -88,6 +88,7 @@ export type MissionControlViewMode = "cards" | "table";
 export interface MissionControlViewProps {
   projects: Project[];
   projectActivityById?: Record<string, ProjectActivitySummary>;
+  initialActionNeededItems?: ActionNeededItem[] | null;
   onActivityRollupChange?: (summaries: ProjectActivitySummary[]) => void;
   agentConnections?: AgentConnection[];
   activeBackendLabel?: string;
@@ -190,6 +191,7 @@ function deriveQuickTaskTitle(prompt: string): string {
 export default function MissionControlView({
   projects,
   projectActivityById: externalActivityById,
+  initialActionNeededItems = null,
   onActivityRollupChange,
   agentConnections = [],
   activeBackendLabel = "Local",
@@ -432,9 +434,17 @@ export default function MissionControlView({
     const raw =
       actionNeededFromApi !== null
         ? actionNeededFromApi
-        : buildActionNeededFallbackFromActivity(projects, activityById);
+        : initialActionNeededItems !== null
+          ? initialActionNeededItems
+          : buildActionNeededFallbackFromActivity(projects, activityById);
     return raw.filter((item) => !dismissedActionIds.has(item.id));
-  }, [actionNeededFromApi, projects, activityById, dismissedActionIds]);
+  }, [
+    actionNeededFromApi,
+    initialActionNeededItems,
+    projects,
+    activityById,
+    dismissedActionIds,
+  ]);
 
   const groupChoices = useMemo(() => {
     const groups = new Set<string>();

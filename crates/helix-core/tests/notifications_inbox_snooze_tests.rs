@@ -601,3 +601,107 @@ async fn snooze_excludes_from_inbox_and_wakes_on_timer_and_blocking_permission()
         .unwrap();
     assert!(unsnoozed.snoozed_until.is_none());
 }
+
+#[tokio::test]
+async fn pending_session_questions_triggers_track_and_clear_without_scanning_messages() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+
+    let proj = make_project(&db, "Fast MC").await;
+    let sess = service::create_session(&db, Some(proj.id.clone()), "Q&A Session".to_string(), None)
+        .await
+        .unwrap();
+
+    // Non-ask_question tool call whose output happens to contain "ask_question" must be ignored
+    let noise_payload = json!({
+        "name": "read_file",
+        "title": "Read activity.rs",
+        "output": "fn parse_ask_question_payload() { /* ask_question */ }"
+    })
+    .to_string();
+    service::create_message(&db, sess.id.clone(), "tool".to_string(), noise_payload, None)
+        .await
+        .unwrap();
+
+    let (tracked_count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM pending_session_questions")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(tracked_count, 0);
+
+    // Real ask_question tool call is tracked immediately
+    let ask_payload = json!({
+        "name": "ask_question",
+        "title": "ask_question",
+        "command": json!({
+            "questions": [{
+                "question": "Which transport should we use?",
+                "options": ["WebSocket", "HTTP"]
+            }]
+        }).to_string()
+    })
+    .to_string();
+    let ask_msg = service::create_message(&db, sess.id.clone(), "tool".to_string(), ask_payload.clone(), None)
+        .await
+        .unwrap();
+
+    let (tracked_count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM pending_session_questions")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(tracked_count, 1);
+
+    let summary = get_inbox_summary(&db, &acp).await.unwrap();
+    assert_eq!(summary.action_needed_count, 1);
+    assert_eq!(summary.action_needed[0].kind, ActionNeededKind::PendingQuestion);
+    assert_eq!(summary.action_needed[0].title, "Which transport should we use?");
+
+    // Deleting the ask_question message cleans up pending_session_questions
+    query("DELETE FROM messages WHERE id = ?")
+        .bind(&ask_msg.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let (tracked_count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM pending_session_questions")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(tracked_count, 0);
+
+    // Re-insert ask_question, then answer with a user message -> automatically cleared
+    service::create_message(&db, sess.id.clone(), "tool".to_string(), ask_payload.clone(), None)
+        .await
+        .unwrap();
+    service::create_message(&db, sess.id.clone(), "user".to_string(), "Use WebSocket".to_string(), None)
+        .await
+        .unwrap();
+
+    let (tracked_count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM pending_session_questions")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(tracked_count, 0);
+    assert_eq!(get_inbox_summary(&db, &acp).await.unwrap().action_needed_count, 0);
+
+    // Out-of-order historical ask_question inserted with an earlier timestamp than the user reply is NOT tracked
+    let older_time = Utc::now() - ChronoDuration::hours(2);
+    query("INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, 'tool', ?, ?)")
+        .bind("historical-q")
+        .bind(&sess.id)
+        .bind(&ask_payload)
+        .bind(older_time)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let (tracked_count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM pending_session_questions")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(tracked_count, 0);
+}

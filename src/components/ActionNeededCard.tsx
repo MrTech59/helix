@@ -47,6 +47,8 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
 export const DISMISSED_ACTION_ITEMS_KEY = "helix_dismissed_action_items";
+export const DISMISSED_ACTION_ITEMS_EVENT =
+  "helix-dismissed-action-items-changed";
 
 export function loadDismissedActionItemIds(): Set<string> {
   if (typeof window === "undefined") return new Set();
@@ -69,9 +71,26 @@ export function saveDismissedActionItemIds(ids: Set<string>): void {
       DISMISSED_ACTION_ITEMS_KEY,
       JSON.stringify(trimmed),
     );
+    window.dispatchEvent(new CustomEvent(DISMISSED_ACTION_ITEMS_EVENT));
   } catch {
     // ignore storage errors
   }
+}
+
+export function subscribeDismissedActionItemIds(
+  onChange: (ids: Set<string>) => void,
+): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handler = () => onChange(loadDismissedActionItemIds());
+  const storageHandler = (e: StorageEvent) => {
+    if (e.key === DISMISSED_ACTION_ITEMS_KEY) handler();
+  };
+  window.addEventListener(DISMISSED_ACTION_ITEMS_EVENT, handler);
+  window.addEventListener("storage", storageHandler);
+  return () => {
+    window.removeEventListener(DISMISSED_ACTION_ITEMS_EVENT, handler);
+    window.removeEventListener("storage", storageHandler);
+  };
 }
 
 export interface ActionNeededCardProps {
