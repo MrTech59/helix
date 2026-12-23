@@ -860,26 +860,41 @@ fn extract_pending_ask_questions(messages: &[Message]) -> Option<Value> {
             return None;
         }
         if msg.role == "tool" {
-            if let Ok(parsed) = serde_json::from_str::<Value>(&msg.content) {
-                let is_ask = parsed
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(|n| n.eq_ignore_ascii_case("ask_question"))
-                    .unwrap_or(false)
-                    || parsed
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .map(|t| t.to_ascii_lowercase().contains("ask_question"))
-                        .unwrap_or(false);
-                if is_ask {
-                    if let Some(cmd_str) = parsed.get("command").and_then(Value::as_str) {
-                        if let Ok(cmd_val) = serde_json::from_str::<Value>(cmd_str) {
-                            return Some(cmd_val);
-                        }
-                    }
-                    return Some(parsed);
+            let parsed = serde_json::from_str::<Value>(&msg.content).ok()?;
+            let name = parsed
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            let title = parsed
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            let is_ask = name.eq_ignore_ascii_case("ask_question")
+                || (name.is_empty()
+                    && (title.eq_ignore_ascii_case("ask_question")
+                        || title.eq_ignore_ascii_case("run ask_question")));
+            if !is_ask {
+                return None;
+            }
+            let status = parsed
+                .get("status")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if matches!(
+                status.as_str(),
+                "completed" | "failed" | "cancelled" | "canceled" | "error"
+            ) {
+                return None;
+            }
+            if let Some(cmd_str) = parsed.get("command").and_then(Value::as_str) {
+                if let Ok(cmd_val) = serde_json::from_str::<Value>(cmd_str) {
+                    return Some(cmd_val);
                 }
             }
+            return Some(parsed);
         }
     }
     None

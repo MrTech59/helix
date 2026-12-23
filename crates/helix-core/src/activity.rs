@@ -238,17 +238,32 @@ struct BlockedTeamworkRow {
 
 fn parse_ask_question_payload(content: &str) -> Option<Value> {
     let parsed = serde_json::from_str::<Value>(content).ok()?;
-    let is_ask = parsed
+    let name = parsed
         .get("name")
         .and_then(Value::as_str)
-        .map(|n| n.eq_ignore_ascii_case("ask_question"))
-        .unwrap_or(false)
-        || parsed
-            .get("title")
-            .and_then(Value::as_str)
-            .map(|t| t.to_ascii_lowercase().contains("ask_question"))
-            .unwrap_or(false);
+        .map(str::trim)
+        .unwrap_or_default();
+    let title = parsed
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    let is_ask = name.eq_ignore_ascii_case("ask_question")
+        || (name.is_empty()
+            && (title.eq_ignore_ascii_case("ask_question")
+                || title.eq_ignore_ascii_case("run ask_question")));
     if !is_ask {
+        return None;
+    }
+    let status = parsed
+        .get("status")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(
+        status.as_str(),
+        "completed" | "failed" | "cancelled" | "canceled" | "error"
+    ) {
         return None;
     }
     if let Some(cmd_str) = parsed.get("command").and_then(Value::as_str) {

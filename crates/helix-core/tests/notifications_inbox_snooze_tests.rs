@@ -705,3 +705,177 @@ async fn pending_session_questions_triggers_track_and_clear_without_scanning_mes
             .unwrap();
     assert_eq!(tracked_count, 0);
 }
+
+#[tokio::test]
+async fn pending_session_questions_ignores_title_substrings_completed_updates_and_superseded_tools() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+
+    let proj = make_project(&db, "No False Positives").await;
+    let sess = service::create_session(
+        &db,
+        Some(proj.id.clone()),
+        "[T2] Search for ask_question".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    // 1. A run_command whose title contains "ask_question" must NOT be tracked as a pending question.
+    let grep_payload = json!({
+        "toolCallId": "call_grep_1",
+        "name": "run_command",
+        "title": "Select-String -Path crates/helix-core/src/*.rs -Pattern \"ask_question|request_permission\"",
+        "status": "completed",
+        "kind": "execute",
+        "command": "Select-String -Path crates/helix-core/src/*.rs -Pattern \"ask_question|request_permission\"",
+        "output": "Command exited with code 0."
+    })
+    .to_string();
+    service::create_message(&db, sess.id.clone(), "tool".to_string(), grep_payload, None)
+        .await
+        .unwrap();
+
+    let (tracked_count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM pending_session_questions")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(tracked_count, 0);
+    assert_eq!(get_inbox_summary(&db, &acp).await.unwrap().action_needed_count, 0);
+
+    // 2. Turn 1 pending ask_question IS tracked, user replies, Turn 2 completion update (status=completed) must NOT re-add it.
+    let pending_q = json!({
+        "toolCallId": "call_q_1",
+        "name": "ask_question",
+        "title": "Run ask_question",
+        "status": "pending",
+        "kind": "other",
+        "command": json!({
+            "questions": [{
+                "question": "How should the switch UX work?",
+                "options": ["Modal", "Inline"]
+            }]
+        }).to_string()
+    })
+    .to_string();
+    service::create_message(&db, sess.id.clone(), "tool".to_string(), pending_q, None)
+        .await
+        .unwrap();
+    assert_eq!(get_inbox_summary(&db, &acp).await.unwrap().action_needed_count, 1);
+
+    service::create_message(&db, sess.id.clone(), "user".to_string(), "Modal".to_string(), None)
+        .await
+        .unwrap();
+    assert_eq!(get_inbox_summary(&db, &acp).await.unwrap().action_needed_count, 0);
+
+    let completed_q = json!({
+        "toolCallId": "call_q_1",
+        "name": "ask_question",
+        "title": "Run ask_question",
+        "status": "completed",
+        "kind": "other",
+        "command": json!({
+            "questions": [{
+                "question": "How should the switch UX work?",
+                "options": ["Modal", "Inline"]
+            }]
+        }).to_string()
+    })
+    .to_string();
+    service::create_message(&db, sess.id.clone(), "tool".to_string(), completed_q, None)
+        .await
+        .unwrap();
+
+    let (tracked_count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM pending_session_questions")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(tracked_count, 0);
+    assert_eq!(get_inbox_summary(&db, &acp).await.unwrap().action_needed_count, 0);
+
+    // 3. A pending ask_question followed by another tool call in the same session is cleared automatically.
+    let pending_q2 = json!({
+        "toolCallId": "call_q_2",
+        "title": "Run ask_question",
+        "status": "pending",
+        "command": json!({
+            "questions": [{
+                "question": "Proceed with deployment?",
+                "options": ["Yes", "No"]
+            }]
+        }).to_string()
+    })
+    .to_string();
+    service::create_message(&db, sess.id.clone(), "tool".to_string(), pending_q2, None)
+        .await
+        .unwrap();
+    assert_eq!(get_inbox_summary(&db, &acp).await.unwrap().action_needed_count, 1);
+
+    let next_tool = json!({
+        "toolCallId": "call_read_1",
+        "name": "read_file",
+        "title": "File /crates/helix-core/src/activity.rs",
+        "status": "completed"
+    })
+    .to_string();
+    service::create_message(&db, sess.id.clone(), "tool".to_string(), next_tool, None)
+        .await
+        .unwrap();
+
+    let (tracked_count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM pending_session_questions")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(tracked_count, 0);
+    assert_eq!(get_inbox_summary(&db, &acp).await.unwrap().action_needed_count, 0);
+
+    // 4. Updating an existing pending ask_question message to status=completed clears it.
+    let pending_q3 = json!({
+        "toolCallId": "call_q_3",
+        "name": "ask_question",
+        "title": "Run ask_question",
+        "status": "pending",
+        "command": json!({
+            "questions": [{
+                "question": "Pick a color",
+                "options": ["Blue", "Green"]
+            }]
+        }).to_string()
+    })
+    .to_string();
+    let q3_msg = service::create_message(&db, sess.id.clone(), "tool".to_string(), pending_q3, None)
+        .await
+        .unwrap();
+    assert_eq!(get_inbox_summary(&db, &acp).await.unwrap().action_needed_count, 1);
+
+    let q3_completed = json!({
+        "toolCallId": "call_q_3",
+        "name": "ask_question",
+        "title": "Run ask_question",
+        "status": "completed",
+        "command": json!({
+            "questions": [{
+                "question": "Pick a color",
+                "options": ["Blue", "Green"]
+            }]
+        }).to_string()
+    })
+    .to_string();
+    query("UPDATE messages SET content = ? WHERE id = ?")
+        .bind(&q3_completed)
+        .bind(&q3_msg.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let (tracked_count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM pending_session_questions")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(tracked_count, 0);
+    assert_eq!(get_inbox_summary(&db, &acp).await.unwrap().action_needed_count, 0);
+}
