@@ -86,6 +86,7 @@ async fn rpc_notifications_inbox_snooze_and_inline_resolution_end_to_end() {
                     { "optionId": "deny_opt", "name": "Deny", "kind": "reject_once" }
                 ]
             }),
+            created_at: chrono::Utc::now(),
             tx: perm_tx,
         },
     );
@@ -208,6 +209,255 @@ async fn rpc_notifications_inbox_snooze_and_inline_resolution_end_to_end() {
     let inbox_final = rpc_call(&client, &base, token, "get_inbox_summary", json!({})).await;
     assert_eq!(inbox_final["actionNeededCount"], 0);
     assert_eq!(inbox_final["unreadNotificationsCount"], 0);
+
+    server.abort();
+}
+
+async fn rpc_call_raw(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    command: &str,
+    args: Value,
+) -> (reqwest::StatusCode, String) {
+    let resp = client
+        .post(format!("{base}/api/rpc/{command}"))
+        .bearer_auth(token)
+        .header("X-Helix-Device-Id", "test-dev")
+        .json(&args)
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status();
+    let text = resp.text().await.unwrap();
+    (status, text)
+}
+
+#[tokio::test]
+async fn rpc_edge_cases_snooze_validation_bulk_actions_inline_answer_reply_and_cleanup() {
+    let db = init_memory_db().await.unwrap();
+    let token = "test-edge-rpc-token";
+    seed_preauthorized_device_with_scopes(
+        &db,
+        "test-dev",
+        "Test Device",
+        token,
+        helix_core::auth::SCOPE_RPC_FULL,
+    )
+    .await
+    .unwrap();
+
+    let proj = service::create_project(
+        &db,
+        "Edge RPC Project".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let sess = service::create_session(
+        &db,
+        Some(proj.id.clone()),
+        "Edge Session".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let acp = Arc::new(AcpSessionManager::default());
+    let state = ServerState::with_shared(db.clone(), Arc::clone(&acp));
+    let router = build_router(state, None);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    // 1. snooze_session rejects past and invalid timestamps
+    let past_ts = (Utc::now() - ChronoDuration::minutes(10)).to_rfc3339();
+    let (status_past, body_past) = rpc_call_raw(
+        &client,
+        &base,
+        token,
+        "snooze_session",
+        json!({ "sessionId": sess.id, "snoozedUntil": past_ts }),
+    )
+    .await;
+    assert!(!status_past.is_success(), "Expected error for past snooze: {body_past}");
+
+    let (status_invalid, _) = rpc_call_raw(
+        &client,
+        &base,
+        token,
+        "snooze_session",
+        json!({ "sessionId": sess.id, "snoozedUntil": "not-a-timestamp" }),
+    )
+    .await;
+    assert!(!status_invalid.is_success());
+
+    // 2. list_notifications rejects invalid urgency
+    let (status_bad_urg, _) = rpc_call_raw(
+        &client,
+        &base,
+        token,
+        "list_notifications",
+        json!({ "filter": { "urgency": "bogus" } }),
+    )
+    .await;
+    assert!(!status_bad_urg.is_success());
+
+    // 3. Create notification, snooze session -> list_notifications excludes snoozed by default,
+    //    includes with includeSnoozed=true, and bulk mark/dismiss skip snoozed notifications
+    let notif = rpc_call(
+        &client,
+        &base,
+        token,
+        "create_notification",
+        json!({
+            "input": {
+                "projectId": proj.id,
+                "sessionId": sess.id,
+                "urgency": "action_needed",
+                "title": "Snoozed ping",
+                "body": "Waiting"
+            }
+        }),
+    )
+    .await;
+    let notif_id = notif["id"].as_str().unwrap().to_string();
+
+    let future_ts = (Utc::now() + ChronoDuration::hours(2)).to_rfc3339();
+    rpc_call(
+        &client,
+        &base,
+        token,
+        "snooze_session",
+        json!({ "sessionId": sess.id, "snoozedUntil": future_ts }),
+    )
+    .await;
+
+    let default_list = rpc_call(
+        &client,
+        &base,
+        token,
+        "list_notifications",
+        json!({ "filter": { "unreadOnly": true } }),
+    )
+    .await;
+    assert_eq!(default_list.as_array().unwrap().len(), 0);
+
+    let snoozed_list = rpc_call(
+        &client,
+        &base,
+        token,
+        "list_notifications",
+        json!({ "filter": { "unreadOnly": true, "includeSnoozed": true } }),
+    )
+    .await;
+    assert_eq!(snoozed_list.as_array().unwrap().len(), 1);
+
+    let marked = rpc_call(&client, &base, token, "mark_all_notifications_read", json!({})).await;
+    assert_eq!(marked, 0);
+    let dismissed = rpc_call(&client, &base, token, "dismiss_all_notifications", json!({})).await;
+    assert_eq!(dismissed, 0);
+
+    // 4. reply_to_notification unsnoozes the session and dismisses the notification
+    let reply_res = rpc_call(
+        &client,
+        &base,
+        token,
+        "reply_to_notification",
+        json!({ "notificationId": notif_id, "message": "Approved!" }),
+    )
+    .await;
+    assert_eq!(reply_res["sessionId"], sess.id);
+    assert!(reply_res["notification"]["dismissedAt"].is_string());
+
+    let inbox_after_reply = rpc_call(&client, &base, token, "get_inbox_summary", json!({})).await;
+    assert_eq!(inbox_after_reply["snoozedSessionsCount"], 0);
+    assert_eq!(inbox_after_reply["actionNeededCount"], 0);
+
+    // 5. answer_session_question answers a pending ask_question and clears it
+    let ask_payload = json!({
+        "name": "ask_question",
+        "title": "Run ask_question",
+        "status": "pending",
+        "command": json!({
+            "questions": [{
+                "question": "Deploy to staging?",
+                "options": ["Yes", "No"]
+            }]
+        }).to_string()
+    })
+    .to_string();
+    service::create_message(&db, sess.id.clone(), "tool".to_string(), ask_payload, None)
+        .await
+        .unwrap();
+
+    let inbox_with_q = rpc_call(&client, &base, token, "get_inbox_summary", json!({})).await;
+    assert_eq!(inbox_with_q["actionNeededCount"], 1);
+
+    let ans_res = rpc_call(
+        &client,
+        &base,
+        token,
+        "answer_session_question",
+        json!({ "sessionId": sess.id, "answer": "Yes" }),
+    )
+    .await;
+    assert_eq!(ans_res["answered"], true);
+
+    let inbox_after_ans = rpc_call(&client, &base, token, "get_inbox_summary", json!({})).await;
+    assert_eq!(inbox_after_ans["actionNeededCount"], 0);
+
+    // 6. delete_session cleans up pending permission and action_needed notification
+    let (tx, _rx) = oneshot::channel();
+    acp.pending_permissions.lock().await.insert(
+        "rpc-del-perm".to_string(),
+        PendingPermission {
+            session_id: sess.id.clone(),
+            project_id: None,
+            tool_name: "run_shell".to_string(),
+            event_payload: json!({ "requestId": "rpc-del-perm" }),
+            created_at: Utc::now(),
+            tx,
+        },
+    );
+    rpc_call(
+        &client,
+        &base,
+        token,
+        "create_notification",
+        json!({
+            "input": {
+                "projectId": proj.id,
+                "sessionId": sess.id,
+                "urgency": "action_needed",
+                "title": "Before delete"
+            }
+        }),
+    )
+    .await;
+
+    rpc_call(
+        &client,
+        &base,
+        token,
+        "delete_session",
+        json!({ "id": sess.id }),
+    )
+    .await;
+
+    let inbox_after_del = rpc_call(&client, &base, token, "get_inbox_summary", json!({})).await;
+    assert_eq!(inbox_after_del["actionNeededCount"], 0);
+    assert_eq!(inbox_after_del["unreadNotificationsCount"], 0);
 
     server.abort();
 }

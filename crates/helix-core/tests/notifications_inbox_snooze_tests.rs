@@ -299,6 +299,7 @@ async fn inbox_aggregation_collects_all_five_action_needed_sources_and_inline_re
                     { "optionId": "reject_once_id", "name": "Deny", "kind": "reject_once" }
                 ]
             }),
+            created_at: chrono::Utc::now(),
             tx: perm_tx,
         },
     );

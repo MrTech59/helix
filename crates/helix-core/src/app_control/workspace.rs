@@ -617,6 +617,7 @@ pub async fn request_inline_approval(
             project_id: project_id.clone(),
             tool_name: tool_name.to_string(),
             event_payload: event_payload.clone(),
+            created_at: Utc::now(),
             tx,
         },
     );
@@ -625,8 +626,9 @@ pub async fn request_inline_approval(
         .get("parentSessionId")
         .and_then(|v| v.as_str())
         .map(str::to_string);
-    let _ = crate::notifications::auto_wake_snoozed_session_on_permission(
+    let _ = crate::notifications::auto_wake_snoozed_session_on_permission_with_activity(
         ctx.db,
+        Some(ctx.acp_manager.as_ref()),
         Some(sink),
         sid,
         parent_sid_for_wake.as_deref(),
@@ -860,41 +862,7 @@ fn extract_pending_ask_questions(messages: &[Message]) -> Option<Value> {
             return None;
         }
         if msg.role == "tool" {
-            let parsed = serde_json::from_str::<Value>(&msg.content).ok()?;
-            let name = parsed
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or_default();
-            let title = parsed
-                .get("title")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or_default();
-            let is_ask = name.eq_ignore_ascii_case("ask_question")
-                || (name.is_empty()
-                    && (title.eq_ignore_ascii_case("ask_question")
-                        || title.eq_ignore_ascii_case("run ask_question")));
-            if !is_ask {
-                return None;
-            }
-            let status = parsed
-                .get("status")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .unwrap_or_default();
-            if matches!(
-                status.as_str(),
-                "completed" | "failed" | "cancelled" | "canceled" | "error"
-            ) {
-                return None;
-            }
-            if let Some(cmd_str) = parsed.get("command").and_then(Value::as_str) {
-                if let Ok(cmd_val) = serde_json::from_str::<Value>(cmd_str) {
-                    return Some(cmd_val);
-                }
-            }
-            return Some(parsed);
+            return crate::activity::parse_ask_question_payload(&msg.content);
         }
     }
     None

@@ -1159,11 +1159,39 @@ pub fn emit_run_updated(sink: Option<&Arc<dyn EventSink>>, run: &TeamworkRun) {
     if let Some(s) = sink {
         s.emit("teamwork:run_updated", json!(run));
     }
+    if matches!(
+        run.status.as_str(),
+        "paused" | "failed" | "completed" | "cancelled"
+    ) {
+        crate::notifications::emit_inbox_updated(
+            sink,
+            "teamwork_run_updated",
+            None,
+            Some(&run.session_id),
+        );
+    }
 }
 
 pub fn emit_task_updated(sink: Option<&Arc<dyn EventSink>>, task: &TeamworkTask) {
     if let Some(s) = sink {
         s.emit("teamwork:task_updated", json!(task));
+    }
+    let has_merge_err = task
+        .worktree_merge_error
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_merge_err
+        || matches!(
+            task.status.as_str(),
+            "failed" | "blocked" | "completed" | "cancelled"
+        )
+    {
+        crate::notifications::emit_inbox_updated(
+            sink,
+            "teamwork_task_updated",
+            None,
+            task.worker_session_id.as_deref(),
+        );
     }
 }
 

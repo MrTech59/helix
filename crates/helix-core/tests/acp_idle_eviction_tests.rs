@@ -407,6 +407,7 @@ async fn evict_idle_sessions_defers_active_turns_permissions_locks_and_teamwork(
             project_id: None,
             tool_name: "bash".to_string(),
             event_payload: json!({}),
+            created_at: chrono::Utc::now(),
             tx,
         },
     );

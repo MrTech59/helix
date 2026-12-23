@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   Archive,
@@ -91,6 +92,32 @@ export function subscribeDismissedActionItemIds(
     window.removeEventListener(DISMISSED_ACTION_ITEMS_EVENT, handler);
     window.removeEventListener("storage", storageHandler);
   };
+}
+
+/**
+ * Remove dismissed IDs that are no longer present in the full active Action Needed
+ * list from the backend, so deterministic IDs (`teamwork:<taskId>`, `task_review:<taskId>`)
+ * are not suppressed forever if the same task later fails or needs review again.
+ */
+export function pruneDismissedActionItemIds(
+  activeIds: Iterable<string>,
+): Set<string> {
+  const current = loadDismissedActionItemIds();
+  if (current.size === 0) return current;
+  const activeSet = new Set(activeIds);
+  const next = new Set<string>();
+  let changed = false;
+  for (const id of current) {
+    if (activeSet.has(id)) {
+      next.add(id);
+    } else {
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveDismissedActionItemIds(next);
+  }
+  return next;
 }
 
 export interface ActionNeededCardProps {
@@ -202,6 +229,20 @@ export async function runPermissionResolution(
   }
 }
 
+export function canQuickApproveActionNeededItem(
+  item: ActionNeededItem | null | undefined,
+): boolean {
+  if (!item) return false;
+  if (item.kind === "pending_permission" || item.kind === "task_needs_review") {
+    return true;
+  }
+  if (item.kind === "teamwork_blocked") {
+    const payload = item.payload as TeamworkBlockedActionPayload;
+    return Boolean((payload.canRetry && payload.taskId) || payload.canResume);
+  }
+  return false;
+}
+
 export async function quickApproveActionNeededItem(
   item: ActionNeededItem,
 ): Promise<boolean> {
@@ -217,8 +258,15 @@ export async function quickApproveActionNeededItem(
   }
   if (item.kind === "teamwork_blocked") {
     const payload = item.payload as TeamworkBlockedActionPayload;
-    await retryTeamworkTask(payload.taskId);
-    return true;
+    if (payload.canRetry && payload.taskId) {
+      await retryTeamworkTask(payload.taskId);
+      return true;
+    }
+    if (payload.canResume) {
+      await resumeTeamworkRun(payload.runId);
+      return true;
+    }
+    return false;
   }
   return false;
 }
@@ -297,17 +345,71 @@ export default function ActionNeededCard({
   const [inlineInput, setInlineInput] = useState("");
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [customSnoozeValue, setCustomSnoozeValue] = useState("");
+  const [customSnoozeError, setCustomSnoozeError] = useState<string | null>(
+    null,
+  );
+  const [snoozeMenuPos, setSnoozeMenuPos] = useState<{
+    top: number;
+    left: number;
+    openUpward: boolean;
+  } | null>(null);
   const snoozeRef = useRef<HTMLDivElement>(null);
+  const snoozeMenuRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (!snoozeOpen) {
+      setSnoozeMenuPos(null);
+      return;
+    }
+    const updatePosition = () => {
+      const anchor = snoozeRef.current;
+      if (!anchor) return;
+      const rect = anchor.getBoundingClientRect();
+      const menuWidth = 200;
+      const estimatedMenuHeight = 230;
+      const openUpward =
+        rect.bottom + estimatedMenuHeight > window.innerHeight &&
+        rect.top > estimatedMenuHeight;
+      const left = Math.max(
+        8,
+        Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8),
+      );
+      const top = openUpward ? rect.top - 4 : rect.bottom + 4;
+      setSnoozeMenuPos({ top, left, openUpward });
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+    };
+  }, [snoozeOpen]);
 
   useEffect(() => {
     if (!snoozeOpen) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (snoozeRef.current && !snoozeRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        snoozeRef.current?.contains(target) ||
+        snoozeMenuRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setSnoozeOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
         setSnoozeOpen(false);
       }
     };
     window.addEventListener("mousedown", onPointerDown);
-    return () => window.removeEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [snoozeOpen]);
 
   const isBusy = busyAction !== null;
@@ -494,7 +596,9 @@ export default function ActionNeededCard({
             </span>
             {teamworkPayload?.taskKey && (
               <span className="px-1.5 py-0 rounded bg-muted text-[10px] font-mono text-muted-foreground shrink-0">
-                {teamworkPayload.taskKey} · {teamworkPayload.role}
+                {teamworkPayload.role
+                  ? `${teamworkPayload.taskKey} · ${teamworkPayload.role}`
+                  : teamworkPayload.taskKey}
               </span>
             )}
           </div>
@@ -650,15 +754,17 @@ export default function ActionNeededCard({
 
           {teamworkPayload && (
             <>
-              {teamworkPayload.canRetry && (
+              {teamworkPayload.canRetry && teamworkPayload.taskId && (
                 <Button
                   type="button"
                   size="xs"
                   disabled={isBusy}
                   onClick={(e) => {
                     e.stopPropagation();
+                    const taskId = teamworkPayload.taskId;
+                    if (!taskId) return;
                     void runAction("retry", async () => {
-                      await retryTeamworkTask(teamworkPayload.taskId);
+                      await retryTeamworkTask(taskId);
                     });
                   }}
                 >
@@ -716,65 +822,99 @@ export default function ActionNeededCard({
                   <Clock className="h-3.5 w-3.5" />
                 )}
               </Button>
-              {snoozeOpen && (
-                <div
-                  role="menu"
-                  aria-label="Snooze presets"
-                  onClick={(e) => e.stopPropagation()}
-                  className="absolute right-0 top-full mt-1 z-50 w-48 rounded-lg border border-border bg-popover p-1.5 shadow-xl space-y-1 text-xs"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => handleSnoozeUntil(computeSnoozePresetIso("15m"))}
-                    className="w-full text-left px-2 py-1 rounded hover:bg-accent cursor-pointer"
-                  >
-                    15 minutes
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => handleSnoozeUntil(computeSnoozePresetIso("1h"))}
-                    className="w-full text-left px-2 py-1 rounded hover:bg-accent cursor-pointer"
-                  >
-                    1 hour
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() =>
-                      handleSnoozeUntil(computeSnoozePresetIso("tomorrow"))
+              {snoozeOpen &&
+                typeof document !== "undefined" &&
+                createPortal(
+                  <div
+                    ref={snoozeMenuRef}
+                    role="menu"
+                    aria-label="Snooze presets"
+                    onClick={(e) => e.stopPropagation()}
+                    style={
+                      snoozeMenuPos
+                        ? {
+                            position: "fixed",
+                            top: snoozeMenuPos.top,
+                            left: snoozeMenuPos.left,
+                            transform: snoozeMenuPos.openUpward
+                              ? "translateY(-100%)"
+                              : undefined,
+                          }
+                        : { position: "fixed", top: -9999, left: -9999 }
                     }
-                    className="w-full text-left px-2 py-1 rounded hover:bg-accent cursor-pointer"
+                    className="z-[70] w-50 rounded-lg border border-border bg-popover p-1.5 shadow-xl space-y-1 text-xs"
                   >
-                    Tomorrow (9:00 AM)
-                  </button>
-                  <div className="pt-1 border-t border-border/60 space-y-1 px-1">
-                    <input
-                      type="datetime-local"
-                      aria-label="Custom snooze time"
-                      value={customSnoozeValue}
-                      onChange={(e) => setCustomSnoozeValue(e.target.value)}
-                      className="w-full rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-foreground"
-                    />
-                    <Button
+                    <button
                       type="button"
-                      size="xs"
-                      variant="secondary"
-                      className="w-full h-6 text-[11px]"
-                      disabled={!customSnoozeValue}
-                      onClick={() => {
-                        const ts = Date.parse(customSnoozeValue);
-                        if (Number.isFinite(ts)) {
-                          handleSnoozeUntil(new Date(ts).toISOString());
-                        }
-                      }}
+                      role="menuitem"
+                      onClick={() =>
+                        handleSnoozeUntil(computeSnoozePresetIso("15m"))
+                      }
+                      className="w-full text-left px-2 py-1 rounded hover:bg-accent cursor-pointer"
                     >
-                      Set Custom Snooze
-                    </Button>
-                  </div>
-                </div>
-              )}
+                      15 minutes
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() =>
+                        handleSnoozeUntil(computeSnoozePresetIso("1h"))
+                      }
+                      className="w-full text-left px-2 py-1 rounded hover:bg-accent cursor-pointer"
+                    >
+                      1 hour
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() =>
+                        handleSnoozeUntil(computeSnoozePresetIso("tomorrow"))
+                      }
+                      className="w-full text-left px-2 py-1 rounded hover:bg-accent cursor-pointer"
+                    >
+                      Tomorrow (9:00 AM)
+                    </button>
+                    <div className="pt-1 border-t border-border/60 space-y-1 px-1">
+                      <input
+                        type="datetime-local"
+                        aria-label="Custom snooze time"
+                        value={customSnoozeValue}
+                        onChange={(e) => {
+                          setCustomSnoozeValue(e.target.value);
+                          setCustomSnoozeError(null);
+                        }}
+                        className="w-full rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-foreground"
+                      />
+                      {customSnoozeError && (
+                        <p
+                          role="alert"
+                          className="text-[10px] text-destructive px-0.5"
+                        >
+                          {customSnoozeError}
+                        </p>
+                      )}
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="secondary"
+                        className="w-full h-6 text-[11px]"
+                        disabled={!customSnoozeValue}
+                        onClick={() => {
+                          const ts = Date.parse(customSnoozeValue);
+                          if (!Number.isFinite(ts) || ts <= Date.now()) {
+                            setCustomSnoozeError("Choose a future time");
+                            return;
+                          }
+                          setCustomSnoozeError(null);
+                          handleSnoozeUntil(new Date(ts).toISOString());
+                        }}
+                      >
+                        Set Custom Snooze
+                      </Button>
+                    </div>
+                  </div>,
+                  document.body,
+                )}
             </div>
           )}
 

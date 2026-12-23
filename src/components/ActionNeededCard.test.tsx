@@ -1,0 +1,329 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import ActionNeededCard, {
+  DISMISSED_ACTION_ITEMS_KEY,
+  buildActionNeededFallbackFromActivity,
+  canQuickApproveActionNeededItem,
+  loadDismissedActionItemIds,
+  pruneDismissedActionItemIds,
+  quickApproveActionNeededItem,
+  saveDismissedActionItemIds,
+  subscribeDismissedActionItemIds,
+} from "./ActionNeededCard";
+import * as api from "../api";
+import type {
+  ActionNeededItem,
+  Project,
+  ProjectActivitySummary,
+} from "../types";
+
+vi.mock("../api", () => ({
+  resolvePermissionAction: vi.fn(),
+  respondPermission: vi.fn(),
+  answerSessionQuestion: vi.fn(),
+  replyToNotification: vi.fn(),
+  dismissNotification: vi.fn(),
+  approveQueuedTask: vi.fn(),
+  retryTeamworkTask: vi.fn(),
+  resumeTeamworkRun: vi.fn(),
+  snoozeSession: vi.fn(),
+}));
+
+describe("ActionNeededCard helpers & component", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.removeItem(DISMISSED_ACTION_ITEMS_KEY);
+    vi.mocked(api.resolvePermissionAction).mockResolvedValue(undefined);
+    vi.mocked(api.approveQueuedTask).mockResolvedValue({} as never);
+    vi.mocked(api.retryTeamworkTask).mockResolvedValue({} as never);
+    vi.mocked(api.resumeTeamworkRun).mockResolvedValue({} as never);
+    vi.mocked(api.snoozeSession).mockResolvedValue({} as never);
+  });
+
+  it("caps saved dismissedActionIds to 200 entries, notifies subscribers, and prunes resolved IDs", () => {
+    const onChange = vi.fn();
+    const unsub = subscribeDismissedActionItemIds(onChange);
+
+    const many = new Set<string>();
+    for (let i = 0; i < 210; i++) {
+      many.add(`item-${i}`);
+    }
+    saveDismissedActionItemIds(many);
+
+    const loaded = loadDismissedActionItemIds();
+    expect(loaded.size).toBe(200);
+    expect(loaded.has("item-0")).toBe(false);
+    expect(loaded.has("item-209")).toBe(true);
+    expect(onChange).toHaveBeenCalledTimes(1);
+
+    // Cross-tab StorageEvent also triggers subscriber
+    window.dispatchEvent(
+      new StorageEvent("storage", { key: DISMISSED_ACTION_ITEMS_KEY }),
+    );
+    expect(onChange).toHaveBeenCalledTimes(2);
+
+    // Pruning removes IDs no longer in the active backend list
+    const pruned = pruneDismissedActionItemIds(["item-209"]);
+    expect(Array.from(pruned)).toEqual(["item-209"]);
+    expect(Array.from(loadDismissedActionItemIds())).toEqual(["item-209"]);
+    expect(onChange).toHaveBeenCalledTimes(3);
+
+    // Pruning again with no removals does not emit redundant events
+    pruneDismissedActionItemIds(["item-209", "item-new"]);
+    expect(onChange).toHaveBeenCalledTimes(3);
+
+    unsub();
+  });
+
+  it("respects canRetry and canResume in canQuickApproveActionNeededItem and quickApproveActionNeededItem", async () => {
+    const retryableTeamwork: ActionNeededItem = {
+      id: "teamwork:t1",
+      kind: "teamwork_blocked",
+      projectId: "p1",
+      projectName: "Payments",
+      projectAccentColor: null,
+      sessionId: "s-tw",
+      sessionTitle: "Run 1",
+      title: "Worker failed",
+      subtitle: null,
+      createdAt: "2026-01-03T12:00:00Z",
+      payload: {
+        runId: "run-1",
+        taskId: "t1",
+        taskKey: "T1",
+        role: "backend",
+        taskStatus: "failed",
+        runStatus: "paused",
+        sessionId: "s-tw",
+        canRetry: true,
+        canResume: true,
+      },
+    };
+
+    const resumeOnlyTeamwork: ActionNeededItem = {
+      ...retryableTeamwork,
+      id: "teamwork:run:run-2",
+      payload: {
+        runId: "run-2",
+        taskId: null,
+        taskKey: null,
+        role: null,
+        taskStatus: "failed",
+        runStatus: "failed",
+        sessionId: "s-tw-2",
+        canRetry: false,
+        canResume: true,
+      },
+    };
+
+    const nonActionableTeamwork: ActionNeededItem = {
+      ...retryableTeamwork,
+      id: "teamwork:t3",
+      payload: {
+        runId: "run-3",
+        taskId: "t3",
+        taskKey: "T3",
+        role: "qa",
+        taskStatus: "blocked",
+        runStatus: "running",
+        sessionId: "s-tw-3",
+        canRetry: false,
+        canResume: false,
+      },
+    };
+
+    expect(canQuickApproveActionNeededItem(retryableTeamwork)).toBe(true);
+    expect(canQuickApproveActionNeededItem(resumeOnlyTeamwork)).toBe(true);
+    expect(canQuickApproveActionNeededItem(nonActionableTeamwork)).toBe(false);
+
+    expect(await quickApproveActionNeededItem(retryableTeamwork)).toBe(true);
+    expect(api.retryTeamworkTask).toHaveBeenCalledWith("t1");
+    expect(api.resumeTeamworkRun).not.toHaveBeenCalled();
+
+    expect(await quickApproveActionNeededItem(resumeOnlyTeamwork)).toBe(true);
+    expect(api.resumeTeamworkRun).toHaveBeenCalledWith("run-2");
+
+    expect(await quickApproveActionNeededItem(nonActionableTeamwork)).toBe(false);
+  });
+
+  it("renders Resume (not Retry) for failed teamwork runs with taskId=null and canRetry=false", async () => {
+    const user = userEvent.setup();
+    const onResolved = vi.fn();
+
+    const item: ActionNeededItem = {
+      id: "teamwork:run:run-deadlock",
+      kind: "teamwork_blocked",
+      projectId: "p1",
+      projectName: "Payments",
+      projectAccentColor: null,
+      sessionId: "s-tw",
+      sessionTitle: "Teamwork Run",
+      title: "Planner failed",
+      subtitle: "Dependency deadlock",
+      createdAt: "2026-01-03T12:00:00Z",
+      payload: {
+        runId: "run-deadlock",
+        taskId: null,
+        taskKey: null,
+        role: null,
+        taskStatus: "failed",
+        runStatus: "failed",
+        sessionId: "s-tw",
+        runError: "Circular task dependency detected",
+        canRetry: false,
+        canResume: true,
+      },
+    };
+
+    render(
+      <ActionNeededCard
+        item={item}
+        onOpenSession={vi.fn()}
+        onResolved={onResolved}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: /Retry/i }),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Resume/i }));
+    expect(api.resumeTeamworkRun).toHaveBeenCalledWith("run-deadlock");
+    expect(onResolved).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects past custom snooze timestamps, accepts future ones, and closes portaled menu on Escape", async () => {
+    const user = userEvent.setup();
+    const item: ActionNeededItem = {
+      id: "perm:req-snooze",
+      kind: "pending_permission",
+      projectId: "p1",
+      projectName: "Payments",
+      projectAccentColor: null,
+      sessionId: "s-1",
+      sessionTitle: "Fix checkout",
+      title: "run_command",
+      subtitle: "Tool permission requested",
+      createdAt: "2026-01-03T12:00:00Z",
+      payload: {
+        requestId: "req-snooze",
+        sessionId: "s-1",
+        toolName: "run_command",
+      },
+    };
+
+    render(<ActionNeededCard item={item} onOpenSession={vi.fn()} />);
+
+    // Open snooze menu (portaled to document.body)
+    await user.click(
+      screen.getByRole("button", { name: "Snooze run_command" }),
+    );
+    const menu = screen.getByRole("menu", { name: "Snooze presets" });
+    expect(menu.parentElement).toBe(document.body);
+
+    // Enter a past timestamp -> should show inline validation error and not call API
+    const input = screen.getByLabelText("Custom snooze time");
+    fireEvent.change(input, { target: { value: "2020-01-01T10:00" } });
+    await user.click(
+      screen.getByRole("button", { name: "Set Custom Snooze" }),
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("Choose a future time");
+    expect(api.snoozeSession).not.toHaveBeenCalled();
+
+    // Press Escape -> closes menu
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(
+      screen.queryByRole("menu", { name: "Snooze presets" }),
+    ).not.toBeInTheDocument();
+
+    // Re-open and enter a future timestamp -> calls snoozeSession
+    await user.click(
+      screen.getByRole("button", { name: "Snooze run_command" }),
+    );
+    const futureInput = screen.getByLabelText("Custom snooze time");
+    const futureDate = new Date(Date.now() + 2 * 60 * 60 * 1000);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const localIso = `${futureDate.getFullYear()}-${pad(futureDate.getMonth() + 1)}-${pad(futureDate.getDate())}T${pad(futureDate.getHours())}:${pad(futureDate.getMinutes())}`;
+    fireEvent.change(futureInput, { target: { value: localIso } });
+    await user.click(
+      screen.getByRole("button", { name: "Set Custom Snooze" }),
+    );
+    expect(api.snoozeSession).toHaveBeenCalledWith(
+      "s-1",
+      expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+    );
+  });
+
+  it("buildActionNeededFallbackFromActivity builds pending_permission and task_needs_review items", () => {
+    const projects: Project[] = [
+      {
+        id: "p1",
+        name: "Payments",
+        description: "",
+        instructions: "",
+        working_dir: "C:\\payments",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        accent_color: "#f59e0b",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const activityById: Record<string, ProjectActivitySummary> = {
+      p1: {
+        projectId: "p1",
+        lifecycleStatus: "active",
+        pinned: false,
+        groupName: null,
+        sortOrder: 0,
+        accentColor: "#f59e0b",
+        runningSessionsCount: 1,
+        runningTasksCount: 0,
+        queuedTasksCount: 0,
+        needsReviewTasksCount: 1,
+        pendingPermissionsCount: 1,
+        needsAttentionCount: 2,
+        lastActivityAt: "2026-01-03T12:00:00Z",
+        autoStart: true,
+        maxConcurrency: 1,
+        healthState: "needs_you",
+        activeSessions: [
+          {
+            sessionId: "s-1",
+            title: "Stripe fix",
+            isTeamwork: false,
+            hasPendingPermission: true,
+          },
+        ],
+        runningTasks: [],
+        needsReviewTasks: [
+          {
+            taskId: "t-1",
+            title: "Review PR",
+            status: "needs_review",
+            sessionId: "s-2",
+            worktreeBranch: "task/review",
+            prUrl: null,
+          },
+        ],
+        pendingPermissions: [
+          {
+            requestId: "r-1",
+            sessionId: "s-1",
+            projectId: "p1",
+            toolName: "write_file",
+            eventPayload: {},
+          },
+        ],
+      },
+    };
+
+    const items = buildActionNeededFallbackFromActivity(projects, activityById);
+    expect(items).toHaveLength(2);
+    expect(items[0].id).toBe("perm:r-1");
+    expect(items[0].sessionTitle).toBe("Stripe fix");
+    expect(items[1].id).toBe("task_review:t-1");
+    expect(items[1].subtitle).toBe("task/review · Needs review");
+  });
+});

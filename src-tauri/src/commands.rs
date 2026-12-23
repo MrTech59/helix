@@ -209,11 +209,20 @@ pub async fn reorder_projects(
 
 #[tauri::command]
 pub async fn delete_project(
+    app: AppHandle,
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     id: String,
 ) -> Result<(), String> {
-    service::delete_project(&db, &acp_manager, id).await
+    service::delete_project(&db, &acp_manager, id.clone()).await?;
+    let sink = sink_for(&app);
+    helix_core::notifications::emit_inbox_updated(
+        Some(&sink),
+        "project_deleted",
+        Some(&id),
+        None,
+    );
+    Ok(())
 }
 
 // Skills
@@ -405,16 +414,34 @@ pub async fn update_session_project(
 
 #[tauri::command]
 pub async fn delete_session(
+    app: AppHandle,
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     id: String,
 ) -> Result<(), String> {
-    service::delete_session(&db, &acp_manager, id).await
+    let project_id = service::get_session(&db, id.clone())
+        .await
+        .ok()
+        .and_then(|s| s.project_id);
+    service::delete_session(&db, &acp_manager, id.clone()).await?;
+    let sink = sink_for(&app);
+    helix_core::notifications::emit_inbox_updated(
+        Some(&sink),
+        "session_deleted",
+        project_id.as_deref(),
+        Some(&id),
+    );
+    if let Some(pid) = project_id {
+        helix_core::activity::emit_project_activity_updated(&db, &acp_manager, Some(&sink), &pid)
+            .await;
+    }
+    Ok(())
 }
 
 // Messages
 #[tauri::command]
 pub async fn create_message(
+    app: AppHandle,
     db: State<'_, Db>,
     acp: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
@@ -422,7 +449,39 @@ pub async fn create_message(
     content: String,
     attachments: Option<Vec<service::PromptAttachment>>,
 ) -> Result<Message, String> {
-    service::create_message_with_store(&db, &acp, session_id, role, content, attachments).await
+    let had_pending_question = if role == "user" {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(1) FROM pending_session_questions WHERE session_id = ?",
+        )
+        .bind(&session_id)
+        .fetch_one(&*db)
+        .await
+        .unwrap_or(0)
+            > 0
+    } else {
+        false
+    };
+    let msg =
+        service::create_message_with_store(&db, &acp, session_id.clone(), role, content, attachments)
+            .await?;
+    if had_pending_question {
+        let project_id = service::get_session(&db, session_id.clone())
+            .await
+            .ok()
+            .and_then(|s| s.project_id);
+        let sink = sink_for(&app);
+        helix_core::notifications::emit_inbox_updated(
+            Some(&sink),
+            "question_answered",
+            project_id.as_deref(),
+            Some(&session_id),
+        );
+        if let Some(pid) = project_id {
+            helix_core::activity::emit_project_activity_updated(&db, &acp, Some(&sink), &pid)
+                .await;
+        }
+    }
+    Ok(msg)
 }
 
 #[tauri::command]
@@ -2463,19 +2522,24 @@ pub async fn respond_permission(
     option_id: Option<String>,
     scope: Option<String>,
 ) -> Result<(), String> {
-    let project_id = acp_manager
-        .pending_permissions
-        .lock()
-        .await
-        .get(&request_id)
-        .and_then(|p| p.project_id.clone());
+    let ctx = helix_core::activity::resolve_pending_permission_context(
+        &db,
+        &acp_manager,
+        &request_id,
+    )
+    .await;
+    let project_id = ctx.as_ref().and_then(|(pid, _)| pid.clone());
+    let session_id = ctx
+        .as_ref()
+        .map(|(_, sid)| sid.clone())
+        .filter(|s| !s.is_empty());
     service::respond_permission(&db, &acp_manager, request_id, option_id, scope).await?;
     let sink = sink_for(&app);
     helix_core::notifications::emit_inbox_updated(
         Some(&sink),
         "permission_resolved",
         project_id.as_deref(),
-        None,
+        session_id.as_deref(),
     );
     if let Some(pid) = project_id {
         helix_core::activity::emit_project_activity_updated(&db, &acp_manager, Some(&sink), &pid)
@@ -4513,13 +4577,18 @@ pub async fn delete_queued_task(
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     id: String,
 ) -> Result<(), String> {
-    let project_id = helix_core::task_queue::get_queued_task(&db, &id)
-        .await
-        .ok()
-        .map(|t| t.project_id);
+    let existing = helix_core::task_queue::get_queued_task(&db, &id).await.ok();
+    let project_id = existing.as_ref().map(|t| t.project_id.clone());
+    let session_id = existing.as_ref().and_then(|t| t.session_id.clone());
     helix_core::task_queue::delete_queued_task(&db, &id).await?;
+    let sink = sink_for(&app);
+    helix_core::notifications::emit_inbox_updated(
+        Some(&sink),
+        "task_deleted",
+        project_id.as_deref(),
+        session_id.as_deref(),
+    );
     if let Some(pid) = project_id {
-        let sink = sink_for(&app);
         helix_core::activity::emit_project_activity_updated(&db, &acp_manager, Some(&sink), &pid)
             .await;
     }

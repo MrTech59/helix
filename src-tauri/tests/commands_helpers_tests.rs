@@ -955,7 +955,20 @@ fn tauri_commands_use_arc_managed_acp_session_manager_state() {
     {
     }
 
-    assert_command_signature(helix_acp_harness_lib::commands::delete_project);
+    fn assert_command_signature_with_app<'a, F, Fut>(_f: F)
+    where
+        F: Fn(
+            tauri::AppHandle,
+            tauri::State<'a, helix_core::db::Db>,
+            tauri::State<'a, std::sync::Arc<helix_core::service::AcpSessionManager>>,
+            String,
+        ) -> Fut,
+        Fut: std::future::Future<Output = Result<(), String>> + 'a,
+    {
+    }
+
+    assert_command_signature_with_app(helix_acp_harness_lib::commands::delete_project);
+    assert_command_signature_with_app(helix_acp_harness_lib::commands::delete_session);
     assert_command_signature(helix_acp_harness_lib::commands::delete_message);
 
     let commands_src = include_str!("../src/commands.rs");

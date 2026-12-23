@@ -115,6 +115,7 @@ export interface Notification {
 export interface ListNotificationsFilter {
   unreadOnly?: boolean;
   includeDismissed?: boolean;
+  includeSnoozed?: boolean;
   urgency?: NotificationUrgency;
   projectId?: string;
   sessionId?: string;
@@ -162,9 +163,9 @@ export interface PendingQuestionActionPayload {
 
 export interface TeamworkBlockedActionPayload {
   runId: string;
-  taskId: string;
-  taskKey: string;
-  role: string;
+  taskId: string | null;
+  taskKey?: string | null;
+  role?: string | null;
   taskStatus: string;
   runStatus: string;
   sessionId: string;

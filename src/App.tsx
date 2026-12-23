@@ -78,6 +78,7 @@ import {
   validateServerUrl,
 } from "./backend";
 import type {
+  ActionNeededItem,
   AgentConnection,
   AppControlChangedEvent,
   AppControlRequestEvent,
@@ -141,10 +142,13 @@ import ProjectCreateModal, {
 import ProjectWorkerSyncModal from "./components/ProjectWorkerSyncModal";
 import PullRemoteProjectModal from "./components/PullRemoteProjectModal";
 import ProjectDetail from "./components/ProjectDetail";
-import MissionControlView from "./components/MissionControlView";
+import MissionControlView, {
+  type MissionControlTab,
+} from "./components/MissionControlView";
 import UnifiedInboxView from "./components/UnifiedInboxView";
 import {
   loadDismissedActionItemIds,
+  pruneDismissedActionItemIds,
   subscribeDismissedActionItemIds,
 } from "./components/ActionNeededCard";
 import ProjectSidebar, {
@@ -294,8 +298,15 @@ function App() {
   const [initialIssueProjectFilter, setInitialIssueProjectFilter] =
     useState<InitialIssueProjectFilter | null>(null);
   const [showMissionControl, setShowMissionControl] = useState<boolean>(false);
+  const [missionControlNavTarget, setMissionControlNavTarget] = useState<{
+    tab: MissionControlTab;
+    taskStatusFilter: "active" | "needs_review" | "running" | "queued" | "all";
+    taskProjectFilter: string;
+    nonce: number;
+  } | null>(null);
   const [showInbox, setShowInbox] = useState<boolean>(false);
   const [inboxSummary, setInboxSummary] = useState<InboxSummary | null>(null);
+  const inboxSummarySeqRef = useRef(0);
   const [dismissedActionIds, setDismissedActionIds] = useState<Set<string>>(() =>
     loadDismissedActionItemIds(),
   );
@@ -2419,6 +2430,9 @@ function App() {
           setStandaloneSessions(standalone);
         }
       }
+      if (!found && typeof getSession === "function") {
+        found = (await getSession(sessionId)) ?? undefined;
+      }
       if (found) {
         openSession(found, "focus");
       }
@@ -2903,10 +2917,19 @@ function App() {
         entry.priority !== null,
     )
     .sort((a, b) => a.priority - b.priority || a.idx - b.idx);
+  const visibleActionNeededItems = (inboxSummary?.actionNeeded ?? []).filter(
+    (item) => !dismissedActionIds.has(item.id),
+  );
+  const dismissedVisibleActionCount =
+    (inboxSummary?.actionNeeded?.length ?? 0) - visibleActionNeededItems.length;
+  const inboxBadgeCount = Math.max(
+    0,
+    (inboxSummary?.totalBadgeCount ?? 0) - dismissedVisibleActionCount,
+  );
   const attentionTabCount =
     attentionCandidates.length > 0
       ? attentionCandidates.length
-      : (inboxSummary?.actionNeededCount ?? 0);
+      : visibleActionNeededItems.length;
 
   const handleJumpToNextAttentionTab = () => {
     if (attentionCandidates.length > 0) {
@@ -2921,16 +2944,29 @@ function App() {
       openSession(target, "focus");
       return;
     }
-    const actionItems = inboxSummary?.actionNeeded ?? [];
-    const nextActionWithSession = actionItems.find((item) => item.sessionId);
-    if (nextActionWithSession?.sessionId) {
-      void handleOpenSessionById(
-        nextActionWithSession.sessionId,
-        nextActionWithSession.projectId,
-      );
-      return;
+    const nextActionWithSession = visibleActionNeededItems.find((item) => {
+      if (item.kind === "teamwork_blocked") {
+        const p = item.payload as { workerSessionId?: string | null; sessionId?: string | null };
+        return Boolean(p.workerSessionId || p.sessionId || item.sessionId);
+      }
+      return Boolean(item.sessionId);
+    });
+    if (nextActionWithSession) {
+      const targetSessionId =
+        nextActionWithSession.kind === "teamwork_blocked"
+          ? ((nextActionWithSession.payload as { workerSessionId?: string | null; sessionId?: string | null }).workerSessionId ||
+              (nextActionWithSession.payload as { sessionId?: string | null }).sessionId ||
+              nextActionWithSession.sessionId)
+          : nextActionWithSession.sessionId;
+      if (targetSessionId) {
+        void handleOpenSessionById(
+          targetSessionId,
+          nextActionWithSession.projectId,
+        );
+        return;
+      }
     }
-    if ((inboxSummary?.totalBadgeCount ?? 0) > 0 || actionItems.length > 0) {
+    if (inboxBadgeCount > 0 || visibleActionNeededItems.length > 0) {
       setFocusedPrTabId(null);
       setFocusedIssueTabId(null);
       setFocusedProjectTabId(null);
@@ -3114,6 +3150,27 @@ function App() {
     [],
   );
 
+  const refreshInboxSummary = useCallback(() => {
+    if (needsWebPairing || typeof getInboxSummary !== "function") return;
+    const seq = ++inboxSummarySeqRef.current;
+    void Promise.resolve(getInboxSummary())
+      .then((next) => {
+        if (seq !== inboxSummarySeqRef.current || !next) return;
+        setInboxSummary(next);
+        pruneDismissedActionItemIds(
+          (next.actionNeeded ?? []).map((item) => item.id),
+        );
+      })
+      .catch(() => {});
+  }, [needsWebPairing]);
+
+  const handleMissionControlActionNeededChange = useCallback(
+    (_items: ActionNeededItem[]) => {
+      refreshInboxSummary();
+    },
+    [refreshInboxSummary],
+  );
+
   const openMissionControl = useCallback(() => {
     setFocusedPrTabId(null);
     setFocusedIssueTabId(null);
@@ -3121,7 +3178,27 @@ function App() {
     setShowInbox(false);
     setShowMissionControl(true);
     if (isMobile) setSidebarOpen(false);
-  }, [isMobile]);
+    refreshInboxSummary();
+  }, [isMobile, refreshInboxSummary]);
+
+  const openMissionControlTaskQueue = useCallback(
+    (projectId?: string | null) => {
+      setMissionControlNavTarget({
+        tab: "task_queue",
+        taskStatusFilter: "needs_review",
+        taskProjectFilter: projectId || "__all__",
+        nonce: Date.now(),
+      });
+      setFocusedPrTabId(null);
+      setFocusedIssueTabId(null);
+      setFocusedProjectTabId(null);
+      setShowInbox(false);
+      setShowMissionControl(true);
+      if (isMobile) setSidebarOpen(false);
+      refreshInboxSummary();
+    },
+    [isMobile, refreshInboxSummary],
+  );
 
   const openInbox = useCallback(() => {
     setFocusedPrTabId(null);
@@ -3130,7 +3207,8 @@ function App() {
     setShowMissionControl(false);
     setShowInbox(true);
     if (isMobile) setSidebarOpen(false);
-  }, [isMobile]);
+    refreshInboxSummary();
+  }, [isMobile, refreshInboxSummary]);
 
   workspaceShortcutsRef.current = {
     shortcuts: settings.workspaceShortcuts,
@@ -3139,15 +3217,6 @@ function App() {
     openPullRequests: openPullRequestInboxTab,
     openIssues: () => openIssuesInboxTab(),
   };
-
-  const refreshInboxSummary = useCallback(() => {
-    if (needsWebPairing || typeof getInboxSummary !== "function") return;
-    void Promise.resolve(getInboxSummary())
-      .then((next) => {
-        if (next) setInboxSummary(next);
-      })
-      .catch(() => {});
-  }, [needsWebPairing]);
 
   const handleSnoozeSession = useCallback(
     async (session: Session, snoozedUntil: string) => {
@@ -3173,14 +3242,33 @@ function App() {
     if (needsWebPairing) return;
     let active = true;
     const unlisteners: Array<() => void> = [];
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+    setInboxSummary(null);
+    setProjectActivityById({});
 
     const loadSummary = () => {
       if (typeof getInboxSummary !== "function") return;
+      const seq = ++inboxSummarySeqRef.current;
       void Promise.resolve(getInboxSummary())
         .then((next) => {
-          if (active && next) setInboxSummary(next);
+          if (active && seq === inboxSummarySeqRef.current && next) {
+            setInboxSummary(next);
+            pruneDismissedActionItemIds(
+              (next.actionNeeded ?? []).map((item) => item.id),
+            );
+          }
         })
         .catch(() => {});
+    };
+
+    const scheduleLoadSummary = () => {
+      if (!active) return;
+      if (refreshTimer !== null) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        if (active) loadSummary();
+      }, 25);
     };
 
     loadSummary();
@@ -3198,7 +3286,7 @@ function App() {
     if (typeof onInboxUpdated === "function") {
       register(
         onInboxUpdated(() => {
-          if (active) loadSummary();
+          scheduleLoadSummary();
         }),
       );
     }
@@ -3206,7 +3294,7 @@ function App() {
       register(
         onNotificationCreated((notif) => {
           if (!active) return;
-          loadSummary();
+          scheduleLoadSummary();
           const curSettings = settingsRef.current;
           const isUnfocused = !isWindowFocusedRef.current;
           if (
@@ -3247,7 +3335,7 @@ function App() {
     if (typeof onNotificationUpdated === "function") {
       register(
         onNotificationUpdated(() => {
-          if (active) loadSummary();
+          scheduleLoadSummary();
         }),
       );
     }
@@ -3270,13 +3358,17 @@ function App() {
             return next;
           });
           setOpenSessions((prev) => patchSnooze(prev));
-          loadSummary();
+          scheduleLoadSummary();
         }),
       );
     }
 
     return () => {
       active = false;
+      if (refreshTimer !== null) {
+        clearTimeout(refreshTimer);
+        refreshTimer = null;
+      }
       for (const fn of unlisteners) {
         try {
           fn();
@@ -3286,18 +3378,6 @@ function App() {
       }
     };
   }, [needsWebPairing, activeBackendId]);
-
-  const dismissedVisibleActionCount =
-    inboxSummary?.actionNeeded?.length && dismissedActionIds.size > 0
-      ? inboxSummary.actionNeeded.filter((item) =>
-          dismissedActionIds.has(item.id),
-        ).length
-      : 0;
-
-  const inboxBadgeCount = Math.max(
-    0,
-    (inboxSummary?.totalBadgeCount ?? 0) - dismissedVisibleActionCount,
-  );
 
   useEffect(() => {
     if (typeof navigator === "undefined") return;
@@ -3777,10 +3857,13 @@ function App() {
     if (isMobile) setSidebarOpen(false);
   };
 
-  const missionControlAttentionCount = Object.values(projectActivityById).reduce(
-    (sum, s) => sum + (s?.needsAttentionCount ?? 0),
-    0,
-  );
+  const missionControlAttentionCount =
+    inboxSummary !== null
+      ? visibleActionNeededItems.length
+      : Object.values(projectActivityById).reduce(
+          (sum, s) => sum + (s?.needsAttentionCount ?? 0),
+          0,
+        );
   const isMissionControlActive =
     showMissionControl ||
     (!showInbox &&
@@ -4187,21 +4270,25 @@ function App() {
         <main className="flex-1 min-h-0 overflow-hidden">
           {showInbox ? (
             <UnifiedInboxView
+              key={activeBackendId}
               projects={projects}
               initialSummary={inboxSummary}
               onOpenSession={(sid, pid) => void handleOpenSessionById(sid, pid)}
-              onOpenMissionControlTaskQueue={() => {
-                setShowInbox(false);
-                setShowMissionControl(true);
-              }}
+              onOpenMissionControlTaskQueue={openMissionControlTaskQueue}
               onInboxSummaryChange={setInboxSummary}
             />
           ) : showMissionControl ? (
             <MissionControlView
+              key={activeBackendId}
               projects={projects}
               projectActivityById={projectActivityById}
               initialActionNeededItems={inboxSummary?.actionNeeded ?? null}
+              initialTab={missionControlNavTarget?.tab}
+              initialTaskStatusFilter={missionControlNavTarget?.taskStatusFilter}
+              initialTaskProjectFilter={missionControlNavTarget?.taskProjectFilter}
+              navigationNonce={missionControlNavTarget?.nonce}
               onActivityRollupChange={handleActivityRollupChange}
+              onActionNeededChange={handleMissionControlActionNeededChange}
               agentConnections={agentConnections}
               activeBackendLabel={activeBackendLabel}
               isCreatingSession={isCreatingSession}
@@ -4915,10 +5002,16 @@ function App() {
               </div>
             ) : (
               <MissionControlView
+                key={activeBackendId}
                 projects={projects}
                 projectActivityById={projectActivityById}
                 initialActionNeededItems={inboxSummary?.actionNeeded ?? null}
+                initialTab={missionControlNavTarget?.tab}
+                initialTaskStatusFilter={missionControlNavTarget?.taskStatusFilter}
+                initialTaskProjectFilter={missionControlNavTarget?.taskProjectFilter}
+                navigationNonce={missionControlNavTarget?.nonce}
                 onActivityRollupChange={handleActivityRollupChange}
+                onActionNeededChange={handleMissionControlActionNeededChange}
                 agentConnections={agentConnections}
                 activeBackendLabel={activeBackendLabel}
                 isCreatingSession={isCreatingSession}

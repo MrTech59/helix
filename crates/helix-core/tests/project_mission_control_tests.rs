@@ -402,6 +402,7 @@ async fn activity_rollup_health_states_cross_project_queue_and_events() {
             project_id: Some(p_needs.id.clone()),
             tool_name: "run_shell".to_string(),
             event_payload: json!({ "requestId": "perm-1", "sessionId": s_needs.id }),
+            created_at: chrono::Utc::now(),
             tx,
         },
     );

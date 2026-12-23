@@ -46,10 +46,13 @@ import type {
 } from "../types";
 import { cn } from "../lib/utils";
 import ActionNeededCard, {
+  canQuickApproveActionNeededItem,
   loadDismissedActionItemIds,
+  pruneDismissedActionItemIds,
   quickApproveActionNeededItem,
   runPermissionResolution,
   saveDismissedActionItemIds,
+  subscribeDismissedActionItemIds,
 } from "./ActionNeededCard";
 import { formatRelativeTime } from "./ProjectSidebar";
 import SearchableConfigSelect from "./SearchableConfigSelect";
@@ -77,6 +80,20 @@ function isEditableElement(target: EventTarget | null): boolean {
     tag === "SELECT" ||
     target.isContentEditable
   );
+}
+
+function isInteractiveControl(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return Boolean(
+    target.closest(
+      'button, a, [role="button"], [role="tab"], [role="menuitem"], [role="option"]',
+    ),
+  );
+}
+
+function hasOpenModalDialog(): boolean {
+  if (typeof document === "undefined") return false;
+  return Boolean(document.querySelector('[role="dialog"]'));
 }
 
 export function formatSnoozeUntilLabel(iso: string): string {
@@ -114,6 +131,7 @@ export default function UnifiedInboxView({
   const [activeTab, setActiveTab] = useState<InboxTab>(initialTab);
   const [summary, setSummary] = useState<InboxSummary | null>(initialSummary);
   const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [notificationsLoaded, setNotificationsLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [projectFilter, setProjectFilter] = useState<string>("__all__");
@@ -129,7 +147,29 @@ export default function UnifiedInboxView({
   );
   const [previewMessages, setPreviewMessages] = useState<Message[]>([]);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewVersion, setPreviewVersion] = useState(0);
   const previewCacheRef = useRef<Map<string, Message[]>>(new Map());
+  const loadSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+  const keyboardActionBusyRef = useRef(false);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => subscribeDismissedActionItemIds(setDismissedActionIds), []);
+
+  useEffect(() => {
+    if (
+      projectFilter !== "__all__" &&
+      !projects.some((p) => p.id === projectFilter)
+    ) {
+      setProjectFilter("__all__");
+    }
+  }, [projects, projectFilter]);
 
   const handleDismissActionItem = useCallback((item: ActionNeededItem) => {
     setDismissedActionIds((prev) => {
@@ -157,7 +197,11 @@ export default function UnifiedInboxView({
   }, [projects]);
 
   const loadInbox = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    setLoading(true);
     setError(null);
+    previewCacheRef.current.clear();
+    setPreviewVersion((v) => v + 1);
     try {
       const [nextSummary, nextNotifications] = await Promise.all([
         typeof getInboxSummary === "function"
@@ -179,13 +223,21 @@ export default function UnifiedInboxView({
             })
           : Promise.resolve([] as Notification[]),
       ]);
+      if (!isMountedRef.current || seq !== loadSeqRef.current) return;
       setSummary(nextSummary);
+      pruneDismissedActionItemIds(
+        (nextSummary.actionNeeded ?? []).map((item) => item.id),
+      );
       onInboxSummaryChangeRef.current?.(nextSummary);
       setNotifications(Array.isArray(nextNotifications) ? nextNotifications : []);
+      setNotificationsLoaded(true);
     } catch (err) {
+      if (!isMountedRef.current || seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (isMountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [projectFilter, unreadOnly]);
 
@@ -196,6 +248,16 @@ export default function UnifiedInboxView({
   useEffect(() => {
     let active = true;
     const unlisteners: Array<() => void> = [];
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleRefresh = () => {
+      if (!active) return;
+      if (refreshTimer !== null) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        if (active) void loadInbox();
+      }, 25);
+    };
 
     const register = (promise?: Promise<() => void>) => {
       if (!promise) return;
@@ -210,34 +272,38 @@ export default function UnifiedInboxView({
     if (typeof onInboxUpdated === "function") {
       register(
         onInboxUpdated(() => {
-          if (active) void loadInbox();
+          scheduleRefresh();
         }),
       );
     }
     if (typeof onNotificationCreated === "function") {
       register(
         onNotificationCreated(() => {
-          if (active) void loadInbox();
+          scheduleRefresh();
         }),
       );
     }
     if (typeof onNotificationUpdated === "function") {
       register(
         onNotificationUpdated(() => {
-          if (active) void loadInbox();
+          scheduleRefresh();
         }),
       );
     }
     if (typeof onSessionSnoozeUpdated === "function") {
       register(
         onSessionSnoozeUpdated(() => {
-          if (active) void loadInbox();
+          scheduleRefresh();
         }),
       );
     }
 
     return () => {
       active = false;
+      if (refreshTimer !== null) {
+        clearTimeout(refreshTimer);
+        refreshTimer = null;
+      }
       for (const fn of unlisteners) {
         try {
           fn();
@@ -313,12 +379,8 @@ export default function UnifiedInboxView({
     return selectedActionItem.sessionId;
   }, [selectedActionItem]);
 
-  const canQuickApproveSelected = Boolean(
-    selectedActionItem &&
-      (selectedActionItem.kind === "pending_permission" ||
-        selectedActionItem.kind === "task_needs_review" ||
-        selectedActionItem.kind === "teamwork_blocked"),
-  );
+  const canQuickApproveSelected =
+    canQuickApproveActionNeededItem(selectedActionItem);
 
   const canInlineReplySelected = Boolean(
     selectedActionItem &&
@@ -363,7 +425,7 @@ export default function UnifiedInboxView({
     return () => {
       active = false;
     };
-  }, [activeTab, selectedPreviewSessionId]);
+  }, [activeTab, selectedPreviewSessionId, previewVersion]);
 
   const jumpToActionItem = useCallback(
     (item: ActionNeededItem) => {
@@ -396,6 +458,7 @@ export default function UnifiedInboxView({
     if (activeTab !== "action_needed") return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (isEditableElement(e.target)) return;
+      if (hasOpenModalDialog()) return;
       if (filteredActionItems.length === 0) return;
 
       if (e.key === "ArrowDown") {
@@ -407,6 +470,7 @@ export default function UnifiedInboxView({
         e.preventDefault();
         setSelectedIndex((prev) => Math.max(0, prev - 1));
       } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (isInteractiveControl(e.target)) return;
         const current = filteredActionItems[selectedIndex];
         if (current) {
           e.preventDefault();
@@ -419,15 +483,20 @@ export default function UnifiedInboxView({
         !e.altKey &&
         !e.shiftKey
       ) {
+        if (keyboardActionBusyRef.current) return;
         const current = filteredActionItems[selectedIndex];
-        if (current) {
+        if (current && canQuickApproveActionNeededItem(current)) {
           e.preventDefault();
+          keyboardActionBusyRef.current = true;
           void quickApproveActionNeededItem(current)
             .then((handled) => {
               if (handled) void loadInbox();
             })
             .catch((err) => {
               setError(err instanceof Error ? err.message : String(err));
+            })
+            .finally(() => {
+              keyboardActionBusyRef.current = false;
             });
         }
       } else if (
@@ -451,10 +520,12 @@ export default function UnifiedInboxView({
         !e.altKey &&
         !e.shiftKey
       ) {
+        if (keyboardActionBusyRef.current) return;
         const current = filteredActionItems[selectedIndex];
         if (!current) return;
         if (current.kind === "pending_permission") {
           e.preventDefault();
+          keyboardActionBusyRef.current = true;
           void runPermissionResolution(
             current.payload as PendingPermissionActionPayload,
             "deny",
@@ -462,15 +533,22 @@ export default function UnifiedInboxView({
             .then(() => void loadInbox())
             .catch((err) =>
               setError(err instanceof Error ? err.message : String(err)),
-            );
+            )
+            .finally(() => {
+              keyboardActionBusyRef.current = false;
+            });
         } else if (current.kind === "agent_notification") {
           e.preventDefault();
           const p = current.payload as AgentNotificationActionPayload;
+          keyboardActionBusyRef.current = true;
           void dismissNotification(p.notificationId)
             .then(() => void loadInbox())
             .catch((err) =>
               setError(err instanceof Error ? err.message : String(err)),
-            );
+            )
+            .finally(() => {
+              keyboardActionBusyRef.current = false;
+            });
         } else {
           e.preventDefault();
           handleDismissActionItem(current);
@@ -577,6 +655,14 @@ export default function UnifiedInboxView({
   );
   const unreadNotifCount = summary?.unreadNotificationsCount ?? 0;
   const snoozedSessions = summary?.snoozedSessions ?? [];
+  const hasActiveActionFilters =
+    searchQuery.trim().length > 0 || projectFilter !== "__all__";
+  const hasActiveNotifFilters =
+    searchQuery.trim().length > 0 || projectFilter !== "__all__" || unreadOnly;
+  const hasUnreadFilteredNotifications = useMemo(
+    () => filteredNotifications.some((n) => !n.readAt),
+    [filteredNotifications],
+  );
 
   return (
     <div
@@ -735,7 +821,7 @@ export default function UnifiedInboxView({
                 type="button"
                 size="xs"
                 variant="outline"
-                disabled={bulkBusy || notifications.length === 0}
+                disabled={bulkBusy || !hasUnreadFilteredNotifications}
                 onClick={() => void handleMarkAllRead()}
               >
                 <CheckCheck className="h-3.5 w-3.5 mr-1" />
@@ -745,7 +831,7 @@ export default function UnifiedInboxView({
                 type="button"
                 size="xs"
                 variant="ghost"
-                disabled={bulkBusy || notifications.length === 0}
+                disabled={bulkBusy || filteredNotifications.length === 0}
                 onClick={() => void handleDismissAll()}
               >
                 <Trash2 className="h-3.5 w-3.5 mr-1" />
@@ -791,6 +877,35 @@ export default function UnifiedInboxView({
                 <p className="text-xs text-muted-foreground">
                   Loading inbox items…
                 </p>
+              </div>
+            ) : filteredActionItems.length === 0 &&
+              actionCount > 0 &&
+              hasActiveActionFilters ? (
+              <div
+                data-testid="inbox-action-filtered-empty"
+                className="rounded-xl border border-border/70 bg-card/40 p-10 text-center space-y-2"
+              >
+                <Inbox className="h-8 w-8 text-muted-foreground mx-auto opacity-70" />
+                <h2 className="text-sm font-semibold text-foreground">
+                  No matching items
+                </h2>
+                <p className="text-xs text-muted-foreground max-w-md mx-auto">
+                  {actionCount} action item{actionCount === 1 ? "" : "s"} hidden
+                  by your current filters.
+                </p>
+                <div className="pt-1">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setProjectFilter("__all__");
+                    }}
+                  >
+                    Clear filters
+                  </Button>
+                </div>
               </div>
             ) : filteredActionItems.length === 0 ? (
               <div
@@ -992,6 +1107,16 @@ export default function UnifiedInboxView({
               </section>
             )}
           </>
+        ) : loading && !notificationsLoaded ? (
+          <div
+            data-testid="inbox-notifications-loading"
+            className="rounded-xl border border-border/70 bg-card/40 p-10 text-center space-y-2"
+          >
+            <Loader2 className="h-7 w-7 text-muted-foreground mx-auto animate-spin" />
+            <p className="text-xs text-muted-foreground">
+              Loading notifications…
+            </p>
+          </div>
         ) : filteredNotifications.length === 0 ? (
           <div
             data-testid="inbox-notifications-empty"
@@ -999,13 +1124,31 @@ export default function UnifiedInboxView({
           >
             <BellOff className="h-8 w-8 text-muted-foreground mx-auto opacity-60" />
             <h2 className="text-sm font-semibold text-foreground">
-              No notifications
+              {hasActiveNotifFilters ? "No matching notifications" : "No notifications"}
             </h2>
             <p className="text-xs text-muted-foreground">
               {unreadOnly
                 ? "You have no unread notifications."
-                : "Agent updates, automation runs, and alerts will appear here."}
+                : hasActiveNotifFilters
+                  ? "Try clearing your search or project filter."
+                  : "Agent updates, automation runs, and alerts will appear here."}
             </p>
+            {hasActiveNotifFilters && (
+              <div className="pt-1">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setProjectFilter("__all__");
+                    setUnreadOnly(false);
+                  }}
+                >
+                  Clear filters
+                </Button>
+              </div>
+            )}
           </div>
         ) : (
           <div data-testid="inbox-notifications-list" className="space-y-2">

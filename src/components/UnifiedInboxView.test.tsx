@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import UnifiedInboxView from "./UnifiedInboxView";
+import {
+  DISMISSED_ACTION_ITEMS_KEY,
+  saveDismissedActionItemIds,
+} from "./ActionNeededCard";
 import * as api from "../api";
 import type {
   ActionNeededItem,
@@ -203,6 +207,7 @@ const sampleNotifications: Notification[] = [
 describe("UnifiedInboxView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.removeItem(DISMISSED_ACTION_ITEMS_KEY);
     vi.mocked(api.getInboxSummary).mockResolvedValue(sampleSummary);
     vi.mocked(api.listNotifications).mockResolvedValue(sampleNotifications);
     vi.mocked(api.resolvePermissionAction).mockResolvedValue(undefined);
@@ -447,5 +452,299 @@ describe("UnifiedInboxView", () => {
     });
     await user.click(notifBtn);
     expect(await screen.findByTestId("inbox-notifications-list")).toBeInTheDocument();
+  });
+
+  it("shows filtered-empty state with Clear filters button instead of 'All caught up' when filters hide items", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("inbox-action-list");
+
+    const searchInput = screen.getByLabelText("Filter inbox");
+    await user.type(searchInput, "nonexistent-needle");
+
+    const filteredEmpty = screen.getByTestId("inbox-action-filtered-empty");
+    expect(within(filteredEmpty).getByText("No matching items")).toBeInTheDocument();
+    expect(screen.queryByTestId("inbox-action-empty")).not.toBeInTheDocument();
+
+    await user.click(
+      within(filteredEmpty).getByRole("button", { name: "Clear filters" }),
+    );
+    expect(screen.getByTestId("inbox-action-list")).toBeInTheDocument();
+  });
+
+  it("shows Notifications loading state while initial fetch is pending instead of flashing empty", async () => {
+    vi.mocked(api.getInboxSummary).mockReturnValue(new Promise(() => {}));
+    vi.mocked(api.listNotifications).mockReturnValue(new Promise(() => {}));
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        initialTab="notifications"
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("inbox-notifications-loading")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("inbox-notifications-empty"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("disables Refresh button while a subsequent manual refresh is in-flight", async () => {
+    const user = userEvent.setup();
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("inbox-action-list");
+
+    let resolveNext!: (v: InboxSummary) => void;
+    vi.mocked(api.getInboxSummary).mockReturnValueOnce(
+      new Promise<InboxSummary>((r) => {
+        resolveNext = r;
+      }),
+    );
+
+    const refreshBtn = screen.getByRole("button", { name: "Refresh Inbox" });
+    expect(refreshBtn).not.toBeDisabled();
+
+    await user.click(refreshBtn);
+    expect(refreshBtn).toBeDisabled();
+
+    await act(async () => {
+      resolveNext(sampleSummary);
+    });
+    await waitFor(() => {
+      expect(refreshBtn).not.toBeDisabled();
+    });
+  });
+
+  it("ignores out-of-order async loadInbox responses and coalesces back-to-back event bursts", async () => {
+    let inboxHandler: (() => void) | null = null;
+    let notifCreatedHandler: (() => void) | null = null;
+    let notifUpdatedHandler: (() => void) | null = null;
+    vi.mocked(api.onInboxUpdated).mockImplementation(async (cb) => {
+      inboxHandler = () =>
+        cb({ reason: "test", projectId: null, sessionId: null });
+      return () => {};
+    });
+    vi.mocked(api.onNotificationCreated).mockImplementation(async (cb) => {
+      notifCreatedHandler = () => cb(sampleNotifications[0]);
+      return () => {};
+    });
+    vi.mocked(api.onNotificationUpdated).mockImplementation(async (cb) => {
+      notifUpdatedHandler = () => cb(sampleNotifications[0]);
+      return () => {};
+    });
+
+    let resolveFirst!: (v: InboxSummary) => void;
+    let resolveSecond!: (v: InboxSummary) => void;
+    vi.mocked(api.getInboxSummary)
+      .mockReturnValueOnce(
+        new Promise<InboxSummary>((r) => {
+          resolveFirst = r;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise<InboxSummary>((r) => {
+          resolveSecond = r;
+        }),
+      );
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    // Trigger a newer refresh before the first resolves (via coalesced burst)
+    await act(async () => {
+      inboxHandler?.();
+      notifCreatedHandler?.();
+      notifUpdatedHandler?.();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    // Only 2 total calls (initial + 1 coalesced burst, NOT 4)
+    expect(api.getInboxSummary).toHaveBeenCalledTimes(2);
+
+    // Resolve newer (2nd) request with empty summary first
+    await act(async () => {
+      resolveSecond({
+        ...sampleSummary,
+        actionNeededCount: 0,
+        totalBadgeCount: 0,
+        actionNeeded: [],
+      });
+    });
+    expect(await screen.findByTestId("inbox-action-empty")).toBeInTheDocument();
+
+    // Now resolve stale (1st) request with 5 items -> must be ignored
+    await act(async () => {
+      resolveFirst(sampleSummary);
+    });
+    expect(screen.getByTestId("inbox-action-empty")).toBeInTheDocument();
+  });
+
+  it("handles keyboard shortcut edge cases: focused buttons, resume-only teamwork, modal suppression, and double-press guard", async () => {
+    const onOpenSession = vi.fn();
+    let resolvePerm!: () => void;
+    vi.mocked(api.resolvePermissionAction).mockReturnValueOnce(
+      new Promise<void>((r) => {
+        resolvePerm = r;
+      }),
+    );
+
+    const resumeOnlyItem: ActionNeededItem = {
+      id: "teamwork:run:run-9",
+      kind: "teamwork_blocked",
+      projectId: "p1",
+      projectName: "Payments",
+      projectAccentColor: null,
+      sessionId: "s-tw-9",
+      sessionTitle: "Run 9",
+      title: "Planner failed",
+      subtitle: null,
+      createdAt: "2026-01-03T11:50:00Z",
+      payload: {
+        runId: "run-9",
+        taskId: null,
+        taskKey: null,
+        role: null,
+        taskStatus: "failed",
+        runStatus: "failed",
+        sessionId: "s-tw-9",
+        canRetry: false,
+        canResume: true,
+      },
+    };
+
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      ...sampleSummary,
+      actionNeededCount: 2,
+      actionNeeded: [sampleActionItems[0], resumeOnlyItem],
+    });
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={onOpenSession}
+      />,
+    );
+
+    await screen.findByTestId("inbox-action-list");
+
+    // Enter on a focused button must NOT hijack and call onOpenSession
+    const refreshBtn = screen.getByRole("button", { name: "Refresh Inbox" });
+    refreshBtn.focus();
+    fireEvent.keyDown(refreshBtn, { key: "Enter" });
+    expect(onOpenSession).not.toHaveBeenCalled();
+
+    // Rapid double-press 'a' while permission RPC is in-flight only fires once
+    fireEvent.keyDown(window, { key: "a" });
+    fireEvent.keyDown(window, { key: "a" });
+    expect(api.resolvePermissionAction).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolvePerm();
+    });
+
+    // Move to resume-only teamwork item and press 'a' -> calls resumeTeamworkRun, not retryTeamworkTask
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "a" });
+    });
+    expect(api.resumeTeamworkRun).toHaveBeenCalledWith("run-9");
+    expect(api.retryTeamworkTask).not.toHaveBeenCalled();
+
+    // When a modal dialog is open, shortcuts are suppressed
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.appendChild(dialog);
+    try {
+      fireEvent.keyDown(window, { key: "Enter" });
+      expect(onOpenSession).not.toHaveBeenCalled();
+    } finally {
+      dialog.remove();
+    }
+  });
+
+  it("invalidates conversation preview cache on Refresh and syncs external dismissedActionIds", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listMessagesForSession)
+      .mockResolvedValueOnce([
+        {
+          id: "m-old",
+          session_id: "s-perm",
+          role: "assistant",
+          content: "Old message",
+          created_at: "2026-01-03T11:59:00Z",
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          id: "m-new",
+          session_id: "s-perm",
+          role: "assistant",
+          content: "Fresh message after refresh",
+          created_at: "2026-01-03T12:01:00Z",
+        },
+      ]);
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Old message")).toBeInTheDocument();
+
+    // Clicking Refresh invalidates preview cache and fetches fresh messages
+    await user.click(screen.getByRole("button", { name: "Refresh Inbox" }));
+    expect(
+      await screen.findByText("Fresh message after refresh"),
+    ).toBeInTheDocument();
+
+    // External dismissal syncs immediately via subscribeDismissedActionItemIds
+    await act(async () => {
+      saveDismissedActionItemIds(new Set(["perm:req-1"]));
+    });
+    expect(
+      screen.queryByTestId("action-needed-card-perm:req-1"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("inbox-tab-action-count")).toHaveTextContent("4");
+  });
+
+  it("disables Mark all read when all notifications are already read", async () => {
+    vi.mocked(api.listNotifications).mockResolvedValue([
+      { ...sampleNotifications[0], readAt: "2026-01-03T12:00:00Z" },
+    ]);
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        initialTab="notifications"
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("inbox-notifications-list");
+    expect(
+      screen.getByRole("button", { name: /Mark all read/i }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: /Dismiss all/i }),
+    ).not.toBeDisabled();
   });
 });

@@ -463,6 +463,7 @@ async fn live_state_and_active_sessions_rpcs_report_running_turns_and_teamwork()
                         { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" }
                     ]
                 }),
+                created_at: chrono::Utc::now(),
                 tx,
             },
         );

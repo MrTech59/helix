@@ -3782,14 +3782,21 @@ describe("App", () => {
     // Ctrl+Shift+A jumps to UnifiedInboxView when action item has no session
     fireEvent.keyDown(window, { key: "A", ctrlKey: true, shiftKey: true });
     expect(await screen.findByTestId("unified-inbox-view")).toBeInTheDocument();
-    expect(screen.getByText("Review deployment")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("inbox-action-list")).getByText(
+        "Review deployment",
+      ),
+    ).toBeInTheDocument();
 
     // Clicking Mission Control switches back, then clicking Inbox opens it again
-    await user.click(screen.getByRole("button", { name: "Mission Control" }));
+    const nav = screen.getByTestId("sidebar-workspace-nav");
+    await user.click(
+      within(nav).getByRole("button", { name: /Mission Control/i }),
+    );
     expect(
       await screen.findByTestId("mission-control-view"),
     ).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Inbox" }));
+    await user.click(within(nav).getByRole("button", { name: /Inbox/i }));
     expect(await screen.findByTestId("unified-inbox-view")).toBeInTheDocument();
   });
 
@@ -4028,6 +4035,223 @@ describe("App", () => {
     fireEvent.keyDown(window, { key: "1", code: "Digit1", altKey: true });
     expect(
       await screen.findByTestId("mission-control-view"),
+    ).toBeInTheDocument();
+  });
+
+  it("syncs Inbox & Mission Control sidebar badges with dismissedActionIds and standalone Quick Chat items, and skips dismissed items on Ctrl+Shift+A", async () => {
+    const {
+      DISMISSED_ACTION_ITEMS_KEY,
+      saveDismissedActionItemIds,
+    } = await import("./components/ActionNeededCard");
+    localStorage.removeItem(DISMISSED_ACTION_ITEMS_KEY);
+
+    vi.mocked(api.listProjects).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([]);
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      actionNeededCount: 1,
+      unreadNotificationsCount: 0,
+      totalBadgeCount: 1,
+      snoozedSessionsCount: 0,
+      actionNeeded: [
+        {
+          id: "perm:req-standalone",
+          kind: "pending_permission",
+          projectId: null,
+          projectName: null,
+          projectAccentColor: null,
+          sessionId: "s-quick",
+          sessionTitle: "Quick Chat",
+          title: "run_command",
+          subtitle: "Tool permission requested",
+          createdAt: "2026-01-03T12:00:00Z",
+          payload: {
+            requestId: "req-standalone",
+            sessionId: "s-quick",
+            toolName: "run_command",
+          },
+        },
+      ],
+      snoozedSessions: [],
+    });
+
+    render(<App />);
+
+    // Both Mission Control and Inbox sidebar badges should reflect the standalone Quick Chat item (1)
+    const nav = await screen.findByTestId("sidebar-workspace-nav");
+    await waitFor(() => {
+      const mcBtn = within(nav).getByRole("button", { name: /Mission Control/i });
+      const inboxBtn = within(nav).getByRole("button", { name: /Inbox/i });
+      expect(mcBtn).toHaveTextContent("1");
+      expect(inboxBtn).toHaveTextContent("1");
+    });
+
+    // Open Command Palette via Ctrl+K to verify attentionTabCount === 1
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    await waitFor(() => {
+      expect(latestCommandPaletteProps?.attentionTabCount).toBe(1);
+    });
+
+    // Dismissing the action item should drop both badges and attentionTabCount to 0
+    await act(async () => {
+      saveDismissedActionItemIds(new Set(["perm:req-standalone"]));
+    });
+
+    await waitFor(() => {
+      const mcBtn = within(nav).getByRole("button", { name: /Mission Control/i });
+      const inboxBtn = within(nav).getByRole("button", { name: /Inbox/i });
+      expect(mcBtn).not.toHaveTextContent("1");
+      expect(inboxBtn).not.toHaveTextContent("1");
+    });
+    expect(latestCommandPaletteProps?.attentionTabCount).toBe(0);
+
+    // Close Command Palette and trigger Ctrl+Shift+A -> should not jump to dismissed session or open empty Inbox
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(window, { key: "A", ctrlKey: true, shiftKey: true });
+    expect(api.getSession).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("unified-inbox-view")).not.toBeInTheDocument();
+
+    localStorage.removeItem(DISMISSED_ACTION_ITEMS_KEY);
+  });
+
+  it("falls back to getSession(sessionId) when jumping from Inbox to an unloaded worker session, and opens filtered Task Queue for sessionless task_needs_review", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listProjects).mockResolvedValue([
+      {
+        id: "p1",
+        name: "Payments",
+        description: "",
+        instructions: "",
+        working_dir: "C:\\payments",
+        default_agent_connection_id: "a1",
+        default_config_options: "{}",
+        permission_policy: "ask" as const,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Antigravity",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([]);
+    vi.mocked(api.getSession).mockResolvedValue({
+      id: "s-worker-99",
+      project_id: "p1",
+      title: "Teamwork Worker T2",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(api.listAllQueuedTasks).mockResolvedValue([
+      {
+        id: "qt-no-session",
+        projectId: "p1",
+        projectName: "Payments",
+        projectLifecycleStatus: "active",
+        projectAccentColor: null,
+        title: "Sessionless Review Task",
+        description: "",
+        prompt: "Review",
+        status: "needs_review",
+        priority: 1,
+        position: 0,
+        executionMode: "prompt",
+        configOptionsJson: "{}",
+        useWorktree: false,
+        sessionId: null,
+        attemptCount: 1,
+        maxRetries: 1,
+        createdAt: "2026-01-03T10:00:00Z",
+        updatedAt: "2026-01-03T11:30:00Z",
+      },
+    ]);
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      actionNeededCount: 2,
+      unreadNotificationsCount: 0,
+      totalBadgeCount: 2,
+      snoozedSessionsCount: 0,
+      actionNeeded: [
+        {
+          id: "teamwork:t-w99",
+          kind: "teamwork_blocked",
+          projectId: "p1",
+          projectName: "Payments",
+          projectAccentColor: null,
+          sessionId: "s-parent",
+          sessionTitle: "Teamwork Run",
+          title: "Worker blocked",
+          subtitle: null,
+          createdAt: "2026-01-03T12:00:00Z",
+          payload: {
+            runId: "run-99",
+            taskId: "t-w99",
+            taskKey: "T2",
+            role: "backend",
+            taskStatus: "blocked",
+            runStatus: "paused",
+            sessionId: "s-parent",
+            workerSessionId: "s-worker-99",
+            canRetry: true,
+            canResume: true,
+          },
+        },
+        {
+          id: "task_review:qt-no-session",
+          kind: "task_needs_review",
+          projectId: "p1",
+          projectName: "Payments",
+          projectAccentColor: null,
+          sessionId: null,
+          sessionTitle: null,
+          title: "Sessionless Review Task",
+          subtitle: "Needs review",
+          createdAt: "2026-01-03T11:50:00Z",
+          payload: {
+            taskId: "qt-no-session",
+            title: "Sessionless Review Task",
+            status: "needs_review",
+            sessionId: null,
+          },
+        },
+      ],
+      snoozedSessions: [],
+    });
+
+    render(<App />);
+
+    // Open Inbox
+    const nav = await screen.findByTestId("sidebar-workspace-nav");
+    await user.click(within(nav).getByRole("button", { name: /Inbox/i }));
+    await screen.findByTestId("inbox-action-list");
+
+    // 1. Jump on sessionless task_needs_review -> opens Mission Control Task Queue tab filtered to p1 + needs_review
+    const reviewCard = screen.getByTestId(
+      "action-needed-card-task_review:qt-no-session",
+    );
+    await user.click(within(reviewCard).getByRole("button", { name: /Jump/i }));
+    expect(await screen.findByTestId("mc-task-queue-tab")).toBeInTheDocument();
+    expect(screen.getByTestId("mc-task-item-qt-no-session")).toBeInTheDocument();
+
+    // 2. Return to Inbox and Jump on worker session -> falls back to getSession("s-worker-99") and opens it
+    await user.click(within(nav).getByRole("button", { name: /Inbox/i }));
+    const twCard = await screen.findByTestId(
+      "action-needed-card-teamwork:t-w99",
+    );
+    await user.click(within(twCard).getByRole("button", { name: /Jump/i }));
+    await waitFor(() => {
+      expect(api.getSession).toHaveBeenCalledWith("s-worker-99");
+    });
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Teamwork Worker T2" }),
     ).toBeInTheDocument();
   });
 });

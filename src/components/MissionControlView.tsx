@@ -69,7 +69,9 @@ import { cn } from "../lib/utils";
 import ActionNeededCard, {
   buildActionNeededFallbackFromActivity,
   loadDismissedActionItemIds,
+  pruneDismissedActionItemIds,
   saveDismissedActionItemIds,
+  subscribeDismissedActionItemIds,
 } from "./ActionNeededCard";
 import { formatRelativeTime, projectMonogram } from "./ProjectSidebar";
 import SearchableConfigSelect from "./SearchableConfigSelect";
@@ -89,7 +91,12 @@ export interface MissionControlViewProps {
   projects: Project[];
   projectActivityById?: Record<string, ProjectActivitySummary>;
   initialActionNeededItems?: ActionNeededItem[] | null;
+  initialTab?: MissionControlTab;
+  initialTaskStatusFilter?: "active" | "needs_review" | "running" | "queued" | "all";
+  initialTaskProjectFilter?: string;
+  navigationNonce?: number;
   onActivityRollupChange?: (summaries: ProjectActivitySummary[]) => void;
+  onActionNeededChange?: (items: ActionNeededItem[]) => void;
   agentConnections?: AgentConnection[];
   activeBackendLabel?: string;
   isCreatingSession?: boolean;
@@ -192,7 +199,12 @@ export default function MissionControlView({
   projects,
   projectActivityById: externalActivityById,
   initialActionNeededItems = null,
+  initialTab = "projects",
+  initialTaskStatusFilter = "active",
+  initialTaskProjectFilter = "__all__",
+  navigationNonce,
   onActivityRollupChange,
+  onActionNeededChange,
   agentConnections = [],
   activeBackendLabel = "Local",
   isCreatingSession = false,
@@ -211,7 +223,7 @@ export default function MissionControlView({
   onTogglePinProject,
   onSetProjectLifecycle,
 }: MissionControlViewProps) {
-  const [activeTab, setActiveTab] = useState<MissionControlTab>("projects");
+  const [activeTab, setActiveTab] = useState<MissionControlTab>(initialTab);
   const [viewMode, setViewMode] = useState<MissionControlViewMode>(() => {
     if (typeof window === "undefined") return "cards";
     return localStorage.getItem(VIEW_MODE_STORAGE_KEY) === "table"
@@ -234,8 +246,10 @@ export default function MissionControlView({
   const [quickPrompts, setQuickPrompts] = useState<Record<string, string>>({});
   const [taskStatusFilter, setTaskStatusFilter] = useState<
     "active" | "needs_review" | "running" | "queued" | "all"
-  >("active");
-  const [taskProjectFilter, setTaskProjectFilter] = useState<string>("__all__");
+  >(initialTaskStatusFilter);
+  const [taskProjectFilter, setTaskProjectFilter] = useState<string>(
+    initialTaskProjectFilter,
+  );
   const [expandedDiffTaskId, setExpandedDiffTaskId] = useState<string | null>(
     null,
   );
@@ -275,6 +289,58 @@ export default function MissionControlView({
   const [pausedArchivedExpanded, setPausedArchivedExpanded] = useState(true);
   const onActivityRollupChangeRef = useRef(onActivityRollupChange);
   onActivityRollupChangeRef.current = onActivityRollupChange;
+  const onActionNeededChangeRef = useRef(onActionNeededChange);
+  onActionNeededChangeRef.current = onActionNeededChange;
+  const loadSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => subscribeDismissedActionItemIds(setDismissedActionIds), []);
+
+  useEffect(() => {
+    if (navigationNonce === undefined) return;
+    setActiveTab(initialTab);
+    setTaskStatusFilter(initialTaskStatusFilter);
+    setTaskProjectFilter(initialTaskProjectFilter);
+  }, [
+    navigationNonce,
+    initialTab,
+    initialTaskStatusFilter,
+    initialTaskProjectFilter,
+  ]);
+
+  useEffect(() => {
+    if (
+      taskProjectFilter !== "__all__" &&
+      !projects.some((p) => p.id === taskProjectFilter)
+    ) {
+      setTaskProjectFilter("__all__");
+    }
+  }, [projects, taskProjectFilter]);
+
+  useEffect(() => {
+    if (
+      groupFilter !== "__all__" &&
+      groupFilter !== "__ungrouped__" &&
+      !projects.some((p) => (p.group_name?.trim() ?? "") === groupFilter)
+    ) {
+      setGroupFilter("__all__");
+    }
+  }, [projects, groupFilter]);
+
+  useEffect(() => {
+    if (!externalActivityById) return;
+    setLocalActivityById((prev) => ({
+      ...prev,
+      ...externalActivityById,
+    }));
+  }, [externalActivityById]);
 
   useEffect(() => {
     try {
@@ -285,12 +351,18 @@ export default function MissionControlView({
   }, [viewMode]);
 
   const activityById = useMemo(() => {
-    const merged: Record<string, ProjectActivitySummary> = {
+    const validIds = new Set(projects.map((p) => p.id));
+    const merged: Record<string, ProjectActivitySummary> = {};
+    for (const [pid, summary] of Object.entries({
       ...(externalActivityById ?? {}),
       ...localActivityById,
-    };
+    })) {
+      if (validIds.has(pid)) {
+        merged[pid] = summary;
+      }
+    }
     return merged;
-  }, [externalActivityById, localActivityById]);
+  }, [projects, externalActivityById, localActivityById]);
 
   const projectById = useMemo(
     () => new Map(projects.map((p) => [p.id, p])),
@@ -298,43 +370,97 @@ export default function MissionControlView({
   );
 
   const loadData = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    setLoading(true);
     setError(null);
     try {
-      const [rollup, tasks, globalState, actionItems] = await Promise.all([
-        typeof getProjectActivityRollup === "function"
-          ? getProjectActivityRollup().catch(() => [] as ProjectActivitySummary[])
-          : Promise.resolve([] as ProjectActivitySummary[]),
-        typeof listAllQueuedTasks === "function"
-          ? listAllQueuedTasks().catch(() => [] as CrossProjectQueuedTask[])
-          : Promise.resolve([] as CrossProjectQueuedTask[]),
-        typeof getGlobalTaskQueueState === "function"
-          ? getGlobalTaskQueueState().catch(() => ({ globalPaused: false }))
-          : Promise.resolve({ globalPaused: false }),
-        typeof listActionNeededItems === "function"
-          ? listActionNeededItems().catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      if (Array.isArray(rollup)) {
-        const nextMap: Record<string, ProjectActivitySummary> = {};
-        for (const item of rollup) {
-          nextMap[item.projectId] = item;
+      const [rollupRes, tasksRes, globalRes, actionRes] =
+        await Promise.allSettled([
+          typeof getProjectActivityRollup === "function"
+            ? getProjectActivityRollup()
+            : Promise.resolve([] as ProjectActivitySummary[]),
+          typeof listAllQueuedTasks === "function"
+            ? listAllQueuedTasks()
+            : Promise.resolve([] as CrossProjectQueuedTask[]),
+          typeof getGlobalTaskQueueState === "function"
+            ? getGlobalTaskQueueState()
+            : Promise.resolve({ globalPaused: false }),
+          typeof listActionNeededItems === "function"
+            ? listActionNeededItems()
+            : Promise.resolve(null),
+        ]);
+      if (!isMountedRef.current || seq !== loadSeqRef.current) return;
+
+      const errors: string[] = [];
+
+      if (rollupRes.status === "fulfilled") {
+        if (Array.isArray(rollupRes.value)) {
+          const nextMap: Record<string, ProjectActivitySummary> = {};
+          for (const item of rollupRes.value) {
+            nextMap[item.projectId] = item;
+          }
+          setLocalActivityById(nextMap);
+          onActivityRollupChangeRef.current?.(rollupRes.value);
         }
-        setLocalActivityById(nextMap);
-        onActivityRollupChangeRef.current?.(rollup);
+      } else {
+        errors.push(
+          rollupRes.reason instanceof Error
+            ? rollupRes.reason.message
+            : String(rollupRes.reason),
+        );
       }
-      if (Array.isArray(tasks)) {
-        setAllTasks(tasks);
+
+      if (tasksRes.status === "fulfilled") {
+        if (Array.isArray(tasksRes.value)) {
+          setAllTasks(tasksRes.value);
+        }
+      } else {
+        errors.push(
+          tasksRes.reason instanceof Error
+            ? tasksRes.reason.message
+            : String(tasksRes.reason),
+        );
       }
-      if (globalState && typeof globalState.globalPaused === "boolean") {
-        setGlobalPaused(globalState.globalPaused);
+
+      if (globalRes.status === "fulfilled") {
+        if (
+          globalRes.value &&
+          typeof globalRes.value.globalPaused === "boolean"
+        ) {
+          setGlobalPaused(globalRes.value.globalPaused);
+        }
+      } else {
+        errors.push(
+          globalRes.reason instanceof Error
+            ? globalRes.reason.message
+            : String(globalRes.reason),
+        );
       }
-      if (Array.isArray(actionItems)) {
-        setActionNeededFromApi(actionItems);
+
+      if (actionRes.status === "fulfilled") {
+        if (Array.isArray(actionRes.value)) {
+          setActionNeededFromApi(actionRes.value);
+          pruneDismissedActionItemIds(actionRes.value.map((item) => item.id));
+          onActionNeededChangeRef.current?.(actionRes.value);
+        }
+      } else {
+        errors.push(
+          actionRes.reason instanceof Error
+            ? actionRes.reason.message
+            : String(actionRes.reason),
+        );
+      }
+
+      if (errors.length > 0) {
+        setError(errors[0]);
       }
     } catch (err) {
+      if (!isMountedRef.current || seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (isMountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -345,6 +471,45 @@ export default function MissionControlView({
   useEffect(() => {
     let active = true;
     const unlisteners: Array<() => void> = [];
+    let actionRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let actionRefreshSeq = 0;
+
+    const scheduleActionAndRollupRefresh = (includeRollup: boolean) => {
+      if (!active) return;
+      if (actionRefreshTimer !== null) return;
+      actionRefreshTimer = setTimeout(() => {
+        actionRefreshTimer = null;
+        if (!active) return;
+        const seq = ++actionRefreshSeq;
+        if (typeof listActionNeededItems === "function") {
+          void listActionNeededItems()
+            .then((items) => {
+              if (!active || seq !== actionRefreshSeq) return;
+              if (Array.isArray(items)) {
+                setActionNeededFromApi(items);
+                pruneDismissedActionItemIds(items.map((item) => item.id));
+                onActionNeededChangeRef.current?.(items);
+              }
+            })
+            .catch(() => {});
+        }
+        if (includeRollup && typeof getProjectActivityRollup === "function") {
+          void getProjectActivityRollup()
+            .then((rollup) => {
+              if (!active || seq !== actionRefreshSeq) return;
+              if (Array.isArray(rollup)) {
+                const nextMap: Record<string, ProjectActivitySummary> = {};
+                for (const item of rollup) {
+                  nextMap[item.projectId] = item;
+                }
+                setLocalActivityById(nextMap);
+                onActivityRollupChangeRef.current?.(rollup);
+              }
+            })
+            .catch(() => {});
+        }
+      }, 25);
+    };
 
     if (typeof onProjectActivityUpdated === "function") {
       void onProjectActivityUpdated((summary) => {
@@ -353,6 +518,7 @@ export default function MissionControlView({
           ...prev,
           [summary.projectId]: summary,
         }));
+        scheduleActionAndRollupRefresh(false);
       })
         .then((fn) => {
           if (active) unlisteners.push(fn);
@@ -375,14 +541,7 @@ export default function MissionControlView({
 
     if (typeof onInboxUpdated === "function") {
       void onInboxUpdated(() => {
-        if (!active) return;
-        if (typeof listActionNeededItems === "function") {
-          void listActionNeededItems()
-            .then((items) => {
-              if (active && Array.isArray(items)) setActionNeededFromApi(items);
-            })
-            .catch(() => {});
-        }
+        scheduleActionAndRollupRefresh(true);
       })
         .then((fn) => {
           if (active) unlisteners.push(fn);
@@ -411,6 +570,10 @@ export default function MissionControlView({
 
     return () => {
       active = false;
+      if (actionRefreshTimer !== null) {
+        clearTimeout(actionRefreshTimer);
+        actionRefreshTimer = null;
+      }
       for (const fn of unlisteners) {
         try {
           fn();

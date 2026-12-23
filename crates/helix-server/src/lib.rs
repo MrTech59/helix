@@ -1979,7 +1979,14 @@ async fn dispatch_command_core(
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "delete_project" => {
-            service::delete_project(db, acp, str_arg(args, "id")?).await?;
+            let id = str_arg(args, "id")?;
+            service::delete_project(db, acp, id.clone()).await?;
+            helix_core::notifications::emit_inbox_updated(
+                Some(&state.event_sink),
+                "project_deleted",
+                Some(&id),
+                None,
+            );
             Ok(Value::Null)
         }
         "create_skill" => {
@@ -2148,25 +2155,81 @@ async fn dispatch_command_core(
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "delete_session" => {
-            service::delete_session(db, acp, str_arg(args, "id")?).await?;
+            let id = str_arg(args, "id")?;
+            let project_id = service::get_session(db, id.clone())
+                .await
+                .ok()
+                .and_then(|s| s.project_id);
+            service::delete_session(db, acp, id.clone()).await?;
+            helix_core::notifications::emit_inbox_updated(
+                Some(&state.event_sink),
+                "session_deleted",
+                project_id.as_deref(),
+                Some(&id),
+            );
+            if let Some(pid) = project_id {
+                helix_core::activity::emit_project_activity_updated(
+                    db,
+                    acp,
+                    Some(&state.event_sink),
+                    &pid,
+                )
+                .await;
+            }
             Ok(Value::Null)
         }
         "create_message" => {
+            let session_id = str_arg(args, "sessionId")?;
+            let role = str_arg(args, "role")?;
+            let content = str_arg(args, "content")?;
             let attachments: Option<Vec<service::PromptAttachment>> = args
                 .get("attachments")
                 .filter(|v| !v.is_null())
                 .map(|v| serde_json::from_value(v.clone()))
                 .transpose()
                 .map_err(|e| e.to_string())?;
+            let had_pending_question = if role == "user" {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT COUNT(1) FROM pending_session_questions WHERE session_id = ?",
+                )
+                .bind(&session_id)
+                .fetch_one(db)
+                .await
+                .unwrap_or(0)
+                    > 0
+            } else {
+                false
+            };
             let res = service::create_message_with_store(
                 db,
                 acp,
-                str_arg(args, "sessionId")?,
-                str_arg(args, "role")?,
-                str_arg(args, "content")?,
+                session_id.clone(),
+                role,
+                content,
                 attachments,
             )
             .await?;
+            if had_pending_question {
+                let project_id = service::get_session(db, session_id.clone())
+                    .await
+                    .ok()
+                    .and_then(|s| s.project_id);
+                helix_core::notifications::emit_inbox_updated(
+                    Some(&state.event_sink),
+                    "question_answered",
+                    project_id.as_deref(),
+                    Some(&session_id),
+                );
+                if let Some(pid) = project_id {
+                    helix_core::activity::emit_project_activity_updated(
+                        db,
+                        acp,
+                        Some(&state.event_sink),
+                        &pid,
+                    )
+                    .await;
+                }
+            }
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "upload_attachment" => {
@@ -2481,12 +2544,17 @@ async fn dispatch_command_core(
         }
         "respond_permission" => {
             let request_id = str_arg(args, "requestId")?;
-            let project_id = acp
-                .pending_permissions
-                .lock()
-                .await
-                .get(&request_id)
-                .and_then(|p| p.project_id.clone());
+            let ctx = helix_core::activity::resolve_pending_permission_context(
+                db,
+                acp,
+                &request_id,
+            )
+            .await;
+            let project_id = ctx.as_ref().and_then(|(pid, _)| pid.clone());
+            let session_id = ctx
+                .as_ref()
+                .map(|(_, sid)| sid.clone())
+                .filter(|s| !s.is_empty());
             service::respond_permission(
                 db,
                 acp,
@@ -2499,7 +2567,7 @@ async fn dispatch_command_core(
                 Some(&state.event_sink),
                 "permission_resolved",
                 project_id.as_deref(),
-                None,
+                session_id.as_deref(),
             );
             if let Some(pid) = project_id {
                 helix_core::activity::emit_project_activity_updated(
@@ -3615,11 +3683,16 @@ async fn dispatch_command_extended(
         }
         "delete_queued_task" => {
             let id = str_arg(args, "id")?;
-            let project_id = helix_core::task_queue::get_queued_task(db, &id)
-                .await
-                .ok()
-                .map(|t| t.project_id);
+            let existing = helix_core::task_queue::get_queued_task(db, &id).await.ok();
+            let project_id = existing.as_ref().map(|t| t.project_id.clone());
+            let session_id = existing.as_ref().and_then(|t| t.session_id.clone());
             helix_core::task_queue::delete_queued_task(db, &id).await?;
+            helix_core::notifications::emit_inbox_updated(
+                Some(&state.event_sink),
+                "task_deleted",
+                project_id.as_deref(),
+                session_id.as_deref(),
+            );
             if let Some(pid) = project_id {
                 helix_core::activity::emit_project_activity_updated(
                     db,

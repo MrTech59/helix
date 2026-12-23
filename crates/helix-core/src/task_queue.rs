@@ -295,6 +295,17 @@ fn emit_task_updated(sink: Option<&Arc<dyn EventSink>>, task: &QueuedTask) {
             }),
         );
     }
+    if matches!(
+        task.status.as_str(),
+        TASK_STATUS_NEEDS_REVIEW | TASK_STATUS_DONE | TASK_STATUS_CANCELLED | TASK_STATUS_FAILED
+    ) {
+        crate::notifications::emit_inbox_updated(
+            sink,
+            "task_queue_updated",
+            Some(&task.project_id),
+            task.session_id.as_deref(),
+        );
+    }
 }
 
 fn truncate_summary(text: &str, max_chars: usize) -> String {

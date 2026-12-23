@@ -28,6 +28,7 @@ pub struct PendingPermission {
     pub project_id: Option<String>,
     pub tool_name: String,
     pub event_payload: Value,
+    pub created_at: chrono::DateTime<Utc>,
     pub tx: oneshot::Sender<Option<String>>,
 }
 
@@ -352,6 +353,60 @@ impl AcpSessionManager {
         if let Ok(mut map) = self.session_memory_versions.lock() {
             map.remove(session_id);
         }
+    }
+
+    pub async fn clear_pending_permissions_for_sessions(&self, session_ids: &[String]) -> usize {
+        if session_ids.is_empty() {
+            return 0;
+        }
+        let target: HashSet<&str> = session_ids.iter().map(String::as_str).collect();
+        let mut perms = self.pending_permissions.lock().await;
+        let to_remove: Vec<String> = perms
+            .iter()
+            .filter(|(_, p)| {
+                target.contains(p.session_id.as_str())
+                    || p.event_payload
+                        .get("parentSessionId")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|psid| target.contains(psid))
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        let count = to_remove.len();
+        for req_id in to_remove {
+            if let Some(pending) = perms.remove(&req_id) {
+                let _ = pending.tx.send(None);
+            }
+        }
+        count
+    }
+
+    pub async fn clear_pending_permissions_for_project(
+        &self,
+        project_id: &str,
+        session_ids: &[String],
+    ) -> usize {
+        let target_sessions: HashSet<&str> = session_ids.iter().map(String::as_str).collect();
+        let mut perms = self.pending_permissions.lock().await;
+        let to_remove: Vec<String> = perms
+            .iter()
+            .filter(|(_, p)| {
+                p.project_id.as_deref() == Some(project_id)
+                    || target_sessions.contains(p.session_id.as_str())
+                    || p.event_payload
+                        .get("parentSessionId")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|psid| target_sessions.contains(psid))
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        let count = to_remove.len();
+        for req_id in to_remove {
+            if let Some(pending) = perms.remove(&req_id) {
+                let _ = pending.tx.send(None);
+            }
+        }
+        count
     }
 
     pub async fn agent_probe_lock(&self, agent_connection_id: &str) -> Arc<TokioMutex<()>> {
@@ -865,7 +920,35 @@ pub async fn delete_project(
             .await
             .map_err(|e| e.to_string())?;
     let ids: Vec<String> = session_ids.into_iter().map(|(sid,)| sid).collect();
+    let _ = acp_manager
+        .clear_pending_permissions_for_project(&id, &ids)
+        .await;
+    let now = Utc::now();
+    let _ = query(
+        "UPDATE notifications
+         SET dismissed_at = COALESCE(dismissed_at, ?),
+             read_at = COALESCE(read_at, ?)
+         WHERE dismissed_at IS NULL AND project_id = ?",
+    )
+    .bind(now)
+    .bind(now)
+    .bind(&id)
+    .execute(db)
+    .await;
     if !ids.is_empty() {
+        for sid in &ids {
+            let _ = query(
+                "UPDATE notifications
+                 SET dismissed_at = COALESCE(dismissed_at, ?),
+                     read_at = COALESCE(read_at, ?)
+                 WHERE dismissed_at IS NULL AND session_id = ?",
+            )
+            .bind(now)
+            .bind(now)
+            .bind(sid)
+            .execute(db)
+            .await;
+        }
         let _ = crate::attachments::delete_attachments_for_sessions(
             db,
             &acp_manager.attachment_store,
@@ -1438,6 +1521,23 @@ pub async fn delete_session(
     for (child_id,) in &child_ids {
         deleted_session_ids.push(child_id.clone());
     }
+    let _ = acp_manager
+        .clear_pending_permissions_for_sessions(&deleted_session_ids)
+        .await;
+    let now = Utc::now();
+    for sid in &deleted_session_ids {
+        let _ = query(
+            "UPDATE notifications
+             SET dismissed_at = COALESCE(dismissed_at, ?),
+                 read_at = COALESCE(read_at, ?)
+             WHERE dismissed_at IS NULL AND session_id = ?",
+        )
+        .bind(now)
+        .bind(now)
+        .bind(sid)
+        .execute(db)
+        .await;
+    }
     let _ = crate::attachments::delete_attachments_for_sessions(
         db,
         &acp_manager.attachment_store,
@@ -1586,6 +1686,13 @@ pub async fn fork_session(
         .await
         .map_err(|e| e.to_string())?;
     }
+
+    // Do not duplicate unanswered `ask_question` items from the source session into Mission Control / Inbox.
+    query("DELETE FROM pending_session_questions WHERE session_id = ?")
+        .bind(&new_session_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
 
     // Copy any conversation tags from the source session to the fork
     query(
@@ -4427,6 +4534,33 @@ pub async fn cancel_prompt_for_session(
     acp_manager: &AcpSessionManager,
     session_id: String,
 ) -> Result<(), String> {
+    let cleared_perms = acp_manager
+        .clear_pending_permissions_for_sessions(&[session_id.clone()])
+        .await;
+    if cleared_perms > 0 {
+        let project_id: Option<String> = if let Some(db) = db {
+            sqlx::query_scalar::<_, Option<String>>("SELECT project_id FROM sessions WHERE id = ?")
+                .bind(&session_id)
+                .fetch_optional(db)
+                .await
+                .ok()
+                .flatten()
+                .flatten()
+        } else {
+            None
+        };
+        crate::notifications::emit_inbox_updated(
+            sink.as_ref(),
+            "permission_cancelled",
+            project_id.as_deref(),
+            Some(&session_id),
+        );
+        if let (Some(db), Some(pid)) = (db, &project_id) {
+            crate::activity::emit_project_activity_updated(db, acp_manager, sink.as_ref(), pid)
+                .await;
+        }
+    }
+
     let remote_cancel_tx = acp_manager
         .remote_session_cancels
         .lock()
@@ -4734,21 +4868,27 @@ pub fn finalize_turn_subagents(
     updated
 }
 
-/// Finalizes any non-terminal tool calls (excluding `ask_question`, which intentionally
-/// remains pending awaiting user input) when a turn finishes or errors.
+fn is_ask_question_tool_call(call: &PersistedToolCall) -> bool {
+    let name = call.name.as_deref().map(str::trim).unwrap_or_default();
+    let title = call.title.trim();
+    name.eq_ignore_ascii_case("ask_question")
+        || (name.is_empty()
+            && (title.eq_ignore_ascii_case("ask_question")
+                || title.eq_ignore_ascii_case("run ask_question")))
+}
+
+/// Finalizes any non-terminal tool calls when a turn finishes or errors.
+/// On normal `"completed"` turns, `ask_question` intentionally remains pending
+/// awaiting user input; on `"cancelled"` / `"failed"` turns, it is finalized so
+/// cancelled/errored turns do not leave phantom pending questions.
 pub fn finalize_turn_tool_calls(
     calls: &mut [PersistedToolCall],
     terminal_status: &str,
 ) -> Vec<PersistedToolCall> {
+    let preserve_ask_question = terminal_status.trim().eq_ignore_ascii_case("completed");
     let mut updated = Vec::new();
     for call in calls.iter_mut() {
-        let is_ask_question = call
-            .name
-            .as_deref()
-            .map(|n| n.eq_ignore_ascii_case("ask_question"))
-            .unwrap_or(false)
-            || call.title.eq_ignore_ascii_case("ask_question");
-        if is_ask_question {
+        if preserve_ask_question && is_ask_question_tool_call(call) {
             continue;
         }
         if is_non_terminal_tool_or_subagent_status(&call.status) {
@@ -6297,6 +6437,7 @@ async fn send_prompt_inner(
                         project_id: project_id_perm.clone(),
                         tool_name: tool_key,
                         event_payload: event_payload.clone(),
+                        created_at: Utc::now(),
                         tx,
                     },
                 );
@@ -7488,6 +7629,30 @@ async fn send_prompt_inner(
         .unwrap_or_default();
     finalize_turn_tool_calls(&mut recorded_calls, turn_terminal_status);
     persist_turn_tool_calls(db, &session_id, &recorded_calls).await;
+    if recorded_calls
+        .iter()
+        .any(|c| is_ask_question_tool_call(c) && is_non_terminal_tool_or_subagent_status(&c.status))
+    {
+        let project_id: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT project_id FROM sessions WHERE id = ?",
+        )
+        .bind(&session_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .flatten();
+        crate::notifications::emit_inbox_updated(
+            sink.as_ref(),
+            "question_asked",
+            project_id.as_deref(),
+            Some(&session_id),
+        );
+        if let Some(ref pid) = project_id {
+            crate::activity::emit_project_activity_updated(db, acp_manager, sink.as_ref(), pid)
+                .await;
+        }
+    }
     let recorded_plan = turn_plan
         .lock()
         .map(|g| g.clone())

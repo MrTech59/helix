@@ -589,6 +589,7 @@ async fn execute_tool(
                         project_id: project_id.clone(),
                         tool_name: tool_key.clone(),
                         event_payload: event_payload.clone(),
+                        created_at: chrono::Utc::now(),
                         tx,
                     },
                 );

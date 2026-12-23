@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import MissionControlView from "./MissionControlView";
+import {
+  DISMISSED_ACTION_ITEMS_KEY,
+  saveDismissedActionItemIds,
+} from "./ActionNeededCard";
 import * as api from "../api";
 import type {
   CrossProjectQueuedTask,
@@ -305,6 +309,7 @@ describe("MissionControlView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.removeItem("helix_mc_view_mode");
+    localStorage.removeItem(DISMISSED_ACTION_ITEMS_KEY);
     vi.mocked(api.getProjectActivityRollup).mockResolvedValue(sampleRollup);
     vi.mocked(api.listAllQueuedTasks).mockResolvedValue(sampleTasks);
     vi.mocked(api.getGlobalTaskQueueState).mockResolvedValue({
@@ -485,5 +490,150 @@ describe("MissionControlView", () => {
 
     const needsYou = screen.getByTestId("mc-needs-you-strip");
     expect(within(needsYou).getByText("Cached question title")).toBeInTheDocument();
+  });
+
+  it("surfaces RPC errors in loadData without wiping previously loaded state", async () => {
+    const user = userEvent.setup();
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("mc-needs-you-strip");
+    expect(screen.getByTestId("mc-section-needs-attention")).toHaveTextContent(
+      "Payments",
+    );
+
+    // Subsequent refresh fails on rollup RPC -> error alert appears, existing cards remain
+    vi.mocked(api.getProjectActivityRollup).mockRejectedValueOnce(
+      new Error("Backend unreachable"),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Refresh Mission Control" }),
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Backend unreachable",
+    );
+    expect(screen.getByTestId("mc-section-needs-attention")).toHaveTextContent(
+      "Payments",
+    );
+  });
+
+  it("disables Refresh button during subsequent manual refreshes and protects against out-of-order responses", async () => {
+    const user = userEvent.setup();
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("mc-needs-you-strip");
+
+    let resolveNext!: (v: ProjectActivitySummary[]) => void;
+    vi.mocked(api.getProjectActivityRollup).mockReturnValueOnce(
+      new Promise<ProjectActivitySummary[]>((r) => {
+        resolveNext = r;
+      }),
+    );
+
+    const refreshBtn = screen.getByRole("button", {
+      name: "Refresh Mission Control",
+    });
+    await user.click(refreshBtn);
+    expect(refreshBtn).toBeDisabled();
+
+    await act(async () => {
+      resolveNext(sampleRollup);
+    });
+    await waitFor(() => {
+      expect(refreshBtn).not.toBeDisabled();
+    });
+  });
+
+  it("syncs Needs You and rollup on inbox:updated and hides strip when last item is dismissed externally", async () => {
+    let inboxHandler: (() => void) | null = null;
+    vi.mocked(api.onInboxUpdated).mockImplementation(async (cb) => {
+      inboxHandler = () =>
+        cb({ reason: "updated", projectId: "p-attn", sessionId: null });
+      return () => {};
+    });
+
+    const onActionNeededChange = vi.fn();
+    vi.mocked(api.listActionNeededItems).mockResolvedValue([
+      {
+        id: "perm:req-1",
+        kind: "pending_permission",
+        projectId: "p-attn",
+        projectName: "Payments",
+        projectAccentColor: null,
+        sessionId: "s-pay-1",
+        sessionTitle: "Fix Stripe webhook",
+        title: "run_command",
+        subtitle: "Tool permission requested",
+        createdAt: "2026-01-03T12:00:00Z",
+        payload: {
+          requestId: "req-1",
+          sessionId: "s-pay-1",
+          toolName: "run_command",
+        },
+      },
+    ]);
+
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onActionNeededChange={onActionNeededChange}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("mc-needs-you-strip");
+    expect(onActionNeededChange).toHaveBeenCalled();
+
+    // External dismissal hides the last Needs You item and collapses the strip
+    await act(async () => {
+      saveDismissedActionItemIds(new Set(["perm:req-1"]));
+    });
+    expect(
+      screen.queryByTestId("mc-needs-you-strip"),
+    ).not.toBeInTheDocument();
+
+    // inbox:updated refreshes both actionNeeded and rollup
+    vi.mocked(api.listActionNeededItems).mockResolvedValueOnce([]);
+    await act(async () => {
+      inboxHandler?.();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(api.getProjectActivityRollup).toHaveBeenCalledTimes(2);
+    expect(onActionNeededChange).toHaveBeenLastCalledWith([]);
+  });
+
+  it("opens directly to filtered Task Queue when initialTab and initialTaskProjectFilter are provided", async () => {
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        initialTab="task_queue"
+        initialTaskStatusFilter="needs_review"
+        initialTaskProjectFilter="p-attn"
+        navigationNonce={1}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByTestId("mc-task-queue-tab")).toBeInTheDocument();
+    expect(screen.getByTestId("mc-task-item-t-rev-1")).toBeInTheDocument();
+    expect(screen.queryByTestId("mc-task-item-t-run-1")).not.toBeInTheDocument();
   });
 });

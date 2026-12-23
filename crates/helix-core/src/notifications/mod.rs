@@ -63,6 +63,7 @@ pub struct CreateNotificationInput {
 pub struct ListNotificationsFilter {
     pub unread_only: Option<bool>,
     pub include_dismissed: Option<bool>,
+    pub include_snoozed: Option<bool>,
     pub urgency: Option<String>,
     pub project_id: Option<String>,
     pub session_id: Option<String>,
@@ -206,6 +207,7 @@ pub async fn list_notifications(
     filter: ListNotificationsFilter,
 ) -> Result<Vec<Notification>, String> {
     let include_dismissed = filter.include_dismissed.unwrap_or(false);
+    let include_snoozed = filter.include_snoozed.unwrap_or(false);
     let unread_only = filter.unread_only.unwrap_or(false);
     let urgency_filter = match filter.urgency.as_deref() {
         Some(raw) if !raw.trim().is_empty() => Some(normalize_notification_urgency(Some(raw))?),
@@ -224,15 +226,35 @@ pub async fn list_notifications(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let limit = filter.limit.unwrap_or(100).clamp(1, 500);
+    let now = Utc::now();
 
     let rows = query_as::<_, Notification>(
-        "SELECT * FROM notifications
-         WHERE (? = 1 OR dismissed_at IS NULL)
-           AND (? = 0 OR read_at IS NULL)
-           AND (? IS NULL OR urgency = ?)
-           AND (? IS NULL OR project_id = ?)
-           AND (? IS NULL OR session_id = ?)
-         ORDER BY created_at DESC
+        "SELECT n.* FROM notifications n
+         WHERE (? = 1 OR n.dismissed_at IS NULL)
+           AND (? = 0 OR n.read_at IS NULL)
+           AND (? IS NULL OR n.urgency = ?)
+           AND (? IS NULL OR n.project_id = ?)
+           AND (? IS NULL OR n.session_id = ?)
+           AND (
+               ? = 1
+               OR n.session_id IS NULL
+               OR NOT EXISTS (
+                   SELECT 1 FROM sessions s
+                   WHERE s.id = n.session_id
+                     AND s.snoozed_until IS NOT NULL
+                     AND s.snoozed_until > ?
+               )
+           )
+           AND (
+               ? IS NOT NULL
+               OR n.project_id IS NULL
+               OR NOT EXISTS (
+                   SELECT 1 FROM projects p
+                   WHERE p.id = n.project_id
+                     AND p.lifecycle_status = 'archived'
+               )
+           )
+         ORDER BY n.created_at DESC
          LIMIT ?",
     )
     .bind(if include_dismissed { 1i64 } else { 0i64 })
@@ -243,6 +265,9 @@ pub async fn list_notifications(
     .bind(&project_id)
     .bind(&session_id)
     .bind(&session_id)
+    .bind(if include_snoozed { 1i64 } else { 0i64 })
+    .bind(now)
+    .bind(&project_id)
     .bind(limit)
     .fetch_all(db)
     .await
@@ -296,10 +321,22 @@ pub async fn mark_all_notifications_read(
         query(
             "UPDATE notifications
              SET read_at = ?
-             WHERE read_at IS NULL AND dismissed_at IS NULL AND project_id = ?",
+             WHERE read_at IS NULL
+               AND dismissed_at IS NULL
+               AND project_id = ?
+               AND (
+                   session_id IS NULL
+                   OR NOT EXISTS (
+                       SELECT 1 FROM sessions s
+                       WHERE s.id = notifications.session_id
+                         AND s.snoozed_until IS NOT NULL
+                         AND s.snoozed_until > ?
+                   )
+               )",
         )
         .bind(now)
         .bind(project_id)
+        .bind(now)
         .execute(db)
         .await
         .map_err(|e| e.to_string())?
@@ -307,8 +344,27 @@ pub async fn mark_all_notifications_read(
         query(
             "UPDATE notifications
              SET read_at = ?
-             WHERE read_at IS NULL AND dismissed_at IS NULL",
+             WHERE read_at IS NULL
+               AND dismissed_at IS NULL
+               AND (
+                   session_id IS NULL
+                   OR NOT EXISTS (
+                       SELECT 1 FROM sessions s
+                       WHERE s.id = notifications.session_id
+                         AND s.snoozed_until IS NOT NULL
+                         AND s.snoozed_until > ?
+                   )
+               )
+               AND (
+                   project_id IS NULL
+                   OR NOT EXISTS (
+                       SELECT 1 FROM projects p
+                       WHERE p.id = notifications.project_id
+                         AND p.lifecycle_status = 'archived'
+                   )
+               )",
         )
+        .bind(now)
         .bind(now)
         .execute(db)
         .await
@@ -376,11 +432,22 @@ pub async fn dismiss_all_notifications(
         query(
             "UPDATE notifications
              SET dismissed_at = ?, read_at = COALESCE(read_at, ?)
-             WHERE dismissed_at IS NULL AND project_id = ?",
+             WHERE dismissed_at IS NULL
+               AND project_id = ?
+               AND (
+                   session_id IS NULL
+                   OR NOT EXISTS (
+                       SELECT 1 FROM sessions s
+                       WHERE s.id = notifications.session_id
+                         AND s.snoozed_until IS NOT NULL
+                         AND s.snoozed_until > ?
+                   )
+               )",
         )
         .bind(now)
         .bind(now)
         .bind(project_id)
+        .bind(now)
         .execute(db)
         .await
         .map_err(|e| e.to_string())?
@@ -388,8 +455,26 @@ pub async fn dismiss_all_notifications(
         query(
             "UPDATE notifications
              SET dismissed_at = ?, read_at = COALESCE(read_at, ?)
-             WHERE dismissed_at IS NULL",
+             WHERE dismissed_at IS NULL
+               AND (
+                   session_id IS NULL
+                   OR NOT EXISTS (
+                       SELECT 1 FROM sessions s
+                       WHERE s.id = notifications.session_id
+                         AND s.snoozed_until IS NOT NULL
+                         AND s.snoozed_until > ?
+                   )
+               )
+               AND (
+                   project_id IS NULL
+                   OR NOT EXISTS (
+                       SELECT 1 FROM projects p
+                       WHERE p.id = notifications.project_id
+                         AND p.lifecycle_status = 'archived'
+                   )
+               )",
         )
+        .bind(now)
         .bind(now)
         .bind(now)
         .execute(db)
@@ -419,9 +504,11 @@ pub async fn snooze_session(
     snoozed_until: DateTime<Utc>,
 ) -> Result<Session, String> {
     let now = Utc::now();
-    let res = query("UPDATE sessions SET snoozed_until = ?, updated_at = ? WHERE id = ?")
+    if snoozed_until <= now {
+        return Err("Snooze timestamp must be in the future".to_string());
+    }
+    let res = query("UPDATE sessions SET snoozed_until = ? WHERE id = ?")
         .bind(snoozed_until)
-        .bind(now)
         .bind(session_id)
         .execute(db)
         .await
@@ -467,9 +554,7 @@ pub async fn unsnooze_session(
     sink: Option<&Arc<dyn EventSink>>,
     session_id: &str,
 ) -> Result<Session, String> {
-    let now = Utc::now();
-    let res = query("UPDATE sessions SET snoozed_until = NULL, updated_at = ? WHERE id = ?")
-        .bind(now)
+    let res = query("UPDATE sessions SET snoozed_until = NULL WHERE id = ?")
         .bind(session_id)
         .execute(db)
         .await
@@ -517,6 +602,25 @@ pub async fn auto_wake_snoozed_session_on_permission(
     session_id: &str,
     parent_session_id: Option<&str>,
 ) -> Result<bool, String> {
+    auto_wake_snoozed_session_on_permission_with_activity(
+        db,
+        None,
+        sink,
+        session_id,
+        parent_session_id,
+    )
+    .await
+}
+
+/// Variant of `auto_wake_snoozed_session_on_permission` that also emits
+/// `project:activity_updated` when an `AcpSessionManager` is provided.
+pub async fn auto_wake_snoozed_session_on_permission_with_activity(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+    parent_session_id: Option<&str>,
+) -> Result<bool, String> {
     let mut target_ids: Vec<String> = Vec::new();
     if !session_id.trim().is_empty() {
         target_ids.push(session_id.trim().to_string());
@@ -528,6 +632,7 @@ pub async fn auto_wake_snoozed_session_on_permission(
     }
 
     let mut woke_any = false;
+    let mut touched_projects: std::collections::HashSet<String> = std::collections::HashSet::new();
     let now = Utc::now();
 
     for sid in target_ids {
@@ -540,14 +645,16 @@ pub async fn auto_wake_snoozed_session_on_permission(
         .map_err(|e| e.to_string())?;
 
         if let Some((project_id, snoozed_until, db_parent_id)) = row {
-            if snoozed_until.is_some() {
-                query("UPDATE sessions SET snoozed_until = NULL, updated_at = ? WHERE id = ?")
-                    .bind(now)
+            if is_session_currently_snoozed(snoozed_until, now) {
+                query("UPDATE sessions SET snoozed_until = NULL WHERE id = ?")
                     .bind(&sid)
                     .execute(db)
                     .await
                     .map_err(|e| e.to_string())?;
                 woke_any = true;
+                if let Some(ref pid) = project_id {
+                    touched_projects.insert(pid.clone());
+                }
                 if let Some(s) = sink {
                     s.emit(
                         EVENT_SESSION_SNOOZE_UPDATED,
@@ -578,15 +685,17 @@ pub async fn auto_wake_snoozed_session_on_permission(
                         .fetch_optional(db)
                         .await
                     {
-                        if parent_snooze.is_some() {
+                        if is_session_currently_snoozed(parent_snooze, now) {
                             let _ = query(
-                                "UPDATE sessions SET snoozed_until = NULL, updated_at = ? WHERE id = ?",
+                                "UPDATE sessions SET snoozed_until = NULL WHERE id = ?",
                             )
-                            .bind(now)
                             .bind(&parent_sid)
                             .execute(db)
                             .await;
                             woke_any = true;
+                            if let Some(ref pid) = parent_pid {
+                                touched_projects.insert(pid.clone());
+                            }
                             if let Some(s) = sink {
                                 s.emit(
                                     EVENT_SESSION_SNOOZE_UPDATED,
@@ -608,6 +717,12 @@ pub async fn auto_wake_snoozed_session_on_permission(
                     }
                 }
             }
+        }
+    }
+
+    if let Some(acp) = acp_manager {
+        for pid in touched_projects {
+            crate::activity::emit_project_activity_updated(db, acp, sink, &pid).await;
         }
     }
 
@@ -638,14 +753,12 @@ pub async fn process_due_snoozes_tick(
     let mut touched_projects: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for mut session in due_sessions {
-        query("UPDATE sessions SET snoozed_until = NULL, updated_at = ? WHERE id = ?")
-            .bind(now)
+        query("UPDATE sessions SET snoozed_until = NULL WHERE id = ?")
             .bind(&session.id)
             .execute(db)
             .await
             .map_err(|e| e.to_string())?;
         session.snoozed_until = None;
-        session.updated_at = now;
 
         if let Some(s) = sink {
             s.emit(

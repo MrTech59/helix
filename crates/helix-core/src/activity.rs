@@ -236,7 +236,62 @@ struct BlockedTeamworkRow {
     run_error: Option<String>,
 }
 
-fn parse_ask_question_payload(content: &str) -> Option<Value> {
+#[derive(Debug, sqlx::FromRow)]
+struct FailedTeamworkRunRow {
+    run_id: String,
+    session_id: String,
+    goal_prompt: String,
+    status: String,
+    error: Option<String>,
+    updated_at: DateTime<Utc>,
+}
+
+fn has_recorded_question_answer(output: Option<&str>) -> bool {
+    let Some(raw) = output else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    // Match structured answer lines like "A1: ..." (mirrors QuestionChoiceCard.tsx)
+    for line in trimmed.lines() {
+        let l = line.trim_start();
+        if let Some(rest) = l.strip_prefix('A') {
+            let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+            if digits > 0 && rest.as_bytes().get(digits) == Some(&b':') {
+                return true;
+            }
+        }
+    }
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
+        if map.contains_key("answers") || map.contains_key("answer") || map.contains_key("selected") {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_renderable_questions(val: &Value) -> bool {
+    if let Some(arr) = val.get("questions").and_then(Value::as_array) {
+        let has_valid = arr.iter().any(|item| {
+            item.get("question")
+                .or_else(|| item.get("header"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
+        });
+        if has_valid {
+            return true;
+        }
+    }
+    val.get("question")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+}
+
+pub(crate) fn parse_ask_question_payload(content: &str) -> Option<Value> {
     let parsed = serde_json::from_str::<Value>(content).ok()?;
     let name = parsed
         .get("name")
@@ -262,16 +317,29 @@ fn parse_ask_question_payload(content: &str) -> Option<Value> {
         .unwrap_or_default();
     if matches!(
         status.as_str(),
-        "completed" | "failed" | "cancelled" | "canceled" | "error"
+        "completed" | "failed" | "cancelled" | "canceled" | "error" | "killed" | "stopped"
     ) {
         return None;
     }
-    if let Some(cmd_str) = parsed.get("command").and_then(Value::as_str) {
-        if let Ok(cmd_val) = serde_json::from_str::<Value>(cmd_str) {
+    if has_recorded_question_answer(parsed.get("output").and_then(Value::as_str)) {
+        return None;
+    }
+    let candidate = if let Some(cmd_str) = parsed.get("command").and_then(Value::as_str) {
+        serde_json::from_str::<Value>(cmd_str).ok()
+    } else if parsed.get("command").is_some_and(Value::is_object) {
+        parsed.get("command").cloned()
+    } else {
+        None
+    };
+    if let Some(cmd_val) = candidate {
+        if has_renderable_questions(&cmd_val) {
             return Some(cmd_val);
         }
     }
-    Some(parsed)
+    if has_renderable_questions(&parsed) {
+        return Some(parsed);
+    }
+    None
 }
 
 fn extract_question_headline(questions_val: &Value) -> String {
@@ -314,6 +382,11 @@ pub async fn get_inbox_summary(
         .map_err(|e| e.to_string())?;
     let project_map: HashMap<String, Project> =
         projects.into_iter().map(|p| (p.id.clone(), p)).collect();
+    let archived_project_ids: HashSet<String> = project_map
+        .values()
+        .filter(|p| p.lifecycle_status == PROJECT_LIFECYCLE_ARCHIVED)
+        .map(|p| p.id.clone())
+        .collect();
 
     let session_rows: Vec<(String, Option<String>, String, Option<DateTime<Utc>>)> =
         query_as("SELECT id, project_id, title, snoozed_until FROM sessions")
@@ -327,20 +400,25 @@ pub async fn get_inbox_summary(
     let mut snoozed_sessions: Vec<SnoozedSessionBrief> = Vec::new();
 
     for (sid, pid, title, snoozed_until) in session_rows {
+        let is_archived = pid
+            .as_deref()
+            .is_some_and(|id| archived_project_ids.contains(id));
         if is_session_currently_snoozed(snoozed_until, now) {
             snoozed_session_ids.insert(sid.clone());
-            if let Some(until) = snoozed_until {
-                let project_name = pid
-                    .as_deref()
-                    .and_then(|id| project_map.get(id))
-                    .map(|p| p.name.clone());
-                snoozed_sessions.push(SnoozedSessionBrief {
-                    session_id: sid.clone(),
-                    project_id: pid.clone(),
-                    project_name,
-                    title: title.clone(),
-                    snoozed_until: until,
-                });
+            if !is_archived {
+                if let Some(until) = snoozed_until {
+                    let project_name = pid
+                        .as_deref()
+                        .and_then(|id| project_map.get(id))
+                        .map(|p| p.name.clone());
+                    snoozed_sessions.push(SnoozedSessionBrief {
+                        session_id: sid.clone(),
+                        project_id: pid.clone(),
+                        project_name,
+                        title: title.clone(),
+                        snoozed_until: until,
+                    });
+                }
             }
         }
         session_map.insert(sid, (pid, title, snoozed_until));
@@ -349,22 +427,27 @@ pub async fn get_inbox_summary(
 
     let mut items: Vec<ActionNeededItem> = Vec::new();
 
-    // 1. Pending tool permissions (never hidden by snooze)
-    let pending_perms_snapshot: Vec<PendingPermissionBrief> = {
+    // 1. Pending tool permissions (never hidden by snooze; archived projects excluded)
+    let pending_perms_snapshot: Vec<(PendingPermissionBrief, DateTime<Utc>)> = {
         let guard = acp_manager.pending_permissions.lock().await;
         guard
             .iter()
-            .map(|(req_id, p)| PendingPermissionBrief {
-                request_id: req_id.clone(),
-                session_id: p.session_id.clone(),
-                project_id: p.project_id.clone(),
-                tool_name: p.tool_name.clone(),
-                event_payload: p.event_payload.clone(),
+            .map(|(req_id, p)| {
+                (
+                    PendingPermissionBrief {
+                        request_id: req_id.clone(),
+                        session_id: p.session_id.clone(),
+                        project_id: p.project_id.clone(),
+                        tool_name: p.tool_name.clone(),
+                        event_payload: p.event_payload.clone(),
+                    },
+                    p.created_at,
+                )
             })
             .collect()
     };
 
-    for perm in pending_perms_snapshot {
+    for (perm, perm_created_at) in pending_perms_snapshot {
         let parent_sid = perm
             .event_payload
             .get("parentSessionId")
@@ -386,6 +469,12 @@ pub async fn get_inbox_summary(
                     .and_then(|psid| session_map.get(psid))
                     .and_then(|(pid, _, _)| pid.clone())
             });
+        if resolved_pid
+            .as_deref()
+            .is_some_and(|id| archived_project_ids.contains(id))
+        {
+            continue;
+        }
         let proj = resolved_pid.as_deref().and_then(|id| project_map.get(id));
         let session_title = session_map
             .get(&nav_session_id)
@@ -412,7 +501,7 @@ pub async fn get_inbox_summary(
             session_title,
             title,
             subtitle: Some(perm.tool_name.clone()),
-            created_at: now,
+            created_at: perm_created_at,
             payload: json!({
                 "requestId": perm.request_id,
                 "sessionId": perm.session_id,
@@ -427,7 +516,7 @@ pub async fn get_inbox_summary(
     let question_rows = query_as::<_, PendingQuestionRow>(
         "SELECT message_id, session_id, content, created_at
          FROM pending_session_questions
-         ORDER BY created_at DESC, message_rowid DESC",
+         ORDER BY julianday(created_at) DESC, message_rowid DESC",
     )
     .fetch_all(db)
     .await
@@ -448,6 +537,12 @@ pub async fn get_inbox_summary(
             .get(&row.session_id)
             .map(|(p, t, _)| (p.clone(), Some(t.clone())))
             .unwrap_or((None, None));
+        if pid
+            .as_deref()
+            .is_some_and(|id| archived_project_ids.contains(id))
+        {
+            continue;
+        }
         let proj = pid.as_deref().and_then(|id| project_map.get(id));
         let headline = extract_question_headline(&questions_val);
 
@@ -470,7 +565,7 @@ pub async fn get_inbox_summary(
         });
     }
 
-    // 3. Blocked / failed Teamwork tasks (excluding completed/cancelled runs and snoozed sessions)
+    // 3. Blocked / failed Teamwork tasks & failed runs (excluding completed/cancelled runs, snoozed sessions, archived projects)
     let blocked_tw_rows = query_as::<_, BlockedTeamworkRow>(
         "SELECT
             t.id AS task_id,
@@ -491,7 +586,8 @@ pub async fn get_inbox_summary(
          INNER JOIN teamwork_runs r ON r.id = t.run_id
          WHERE r.status NOT IN ('completed', 'cancelled')
            AND (
-               t.status IN ('failed', 'blocked', 'needs_rework')
+               t.status IN ('failed', 'blocked')
+               OR (t.status = 'needs_rework' AND r.status != 'running')
                OR (t.worktree_merge_error IS NOT NULL AND TRIM(t.worktree_merge_error) != '')
            )
          ORDER BY t.updated_at DESC",
@@ -500,7 +596,9 @@ pub async fn get_inbox_summary(
     .await
     .map_err(|e| e.to_string())?;
 
+    let mut runs_with_blocked_tasks: HashSet<String> = HashSet::new();
     for row in blocked_tw_rows {
+        runs_with_blocked_tasks.insert(row.run_id.clone());
         if snoozed_session_ids.contains(&row.run_session_id) {
             continue;
         }
@@ -508,6 +606,12 @@ pub async fn get_inbox_summary(
             .get(&row.run_session_id)
             .map(|(p, t, _)| (p.clone(), Some(t.clone())))
             .unwrap_or((None, None));
+        if pid
+            .as_deref()
+            .is_some_and(|id| archived_project_ids.contains(id))
+        {
+            continue;
+        }
         let proj = pid.as_deref().and_then(|id| project_map.get(id));
         let subtitle = row
             .worktree_merge_error
@@ -549,6 +653,88 @@ pub async fn get_inbox_summary(
         });
     }
 
+    // 3b. Failed teamwork runs that have no failed/blocked task (e.g. planner failure or dependency deadlock)
+    let failed_tw_runs = query_as::<_, FailedTeamworkRunRow>(
+        "SELECT
+            id AS run_id,
+            session_id,
+            goal_prompt,
+            status,
+            error,
+            updated_at
+         FROM teamwork_runs
+         WHERE status = 'failed'
+         ORDER BY updated_at DESC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    for run in failed_tw_runs {
+        if runs_with_blocked_tasks.contains(&run.run_id) {
+            continue;
+        }
+        if snoozed_session_ids.contains(&run.session_id) {
+            continue;
+        }
+        let (pid, session_title) = session_map
+            .get(&run.session_id)
+            .map(|(p, t, _)| (p.clone(), Some(t.clone())))
+            .unwrap_or((None, None));
+        if pid
+            .as_deref()
+            .is_some_and(|id| archived_project_ids.contains(id))
+        {
+            continue;
+        }
+        let proj = pid.as_deref().and_then(|id| project_map.get(id));
+        let goal_trimmed = run.goal_prompt.trim();
+        let title = if goal_trimmed.is_empty() {
+            "Teamwork run failed".to_string()
+        } else {
+            let short: String = goal_trimmed.chars().take(80).collect();
+            if goal_trimmed.chars().count() > 80 {
+                format!("Teamwork failed: {}…", short.trim_end())
+            } else {
+                format!("Teamwork failed: {}", short)
+            }
+        };
+        let subtitle = run
+            .error
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| Some("Teamwork run failed without runnable tasks".to_string()));
+
+        items.push(ActionNeededItem {
+            id: format!("teamwork:run:{}", run.run_id),
+            kind: ActionNeededKind::TeamworkBlocked,
+            project_id: pid,
+            project_name: proj.map(|p| p.name.clone()),
+            project_accent_color: proj.and_then(|p| p.accent_color.clone()),
+            session_id: Some(run.session_id.clone()),
+            session_title,
+            title,
+            subtitle,
+            created_at: run.updated_at,
+            payload: json!({
+                "runId": run.run_id,
+                "taskId": Value::Null,
+                "taskKey": Value::Null,
+                "role": "planner",
+                "taskStatus": "failed",
+                "runStatus": run.status,
+                "sessionId": run.session_id,
+                "workerSessionId": Value::Null,
+                "worktreeMergeError": Value::Null,
+                "resultSummary": Value::Null,
+                "reworkFeedback": Value::Null,
+                "runError": run.error,
+                "canRetry": false,
+                "canResume": true,
+            }),
+        });
+    }
+
     // 4. TaskQueue needs_review items
     let review_tasks = query_as::<_, QueuedTask>(
         "SELECT * FROM queued_tasks
@@ -561,6 +747,9 @@ pub async fn get_inbox_summary(
     .map_err(|e| e.to_string())?;
 
     for task in review_tasks {
+        if archived_project_ids.contains(&task.project_id) {
+            continue;
+        }
         if let Some(ref sid) = task.session_id {
             if snoozed_session_ids.contains(sid) {
                 continue;
@@ -616,6 +805,13 @@ pub async fn get_inbox_summary(
     let mut unread_non_action_notifications_count: usize = 0;
 
     for notif in active_notifications {
+        if notif
+            .project_id
+            .as_deref()
+            .is_some_and(|id| archived_project_ids.contains(id))
+        {
+            continue;
+        }
         let is_snoozed = notif
             .session_id
             .as_deref()
@@ -679,6 +875,7 @@ pub async fn get_inbox_summary(
             .sort_priority()
             .cmp(&b.kind.sort_priority())
             .then_with(|| b.created_at.cmp(&a.created_at))
+            .then_with(|| a.id.cmp(&b.id))
     });
 
     let action_needed_count = items.len();
@@ -745,6 +942,58 @@ fn pick_option_id_from_payload(event_payload: &Value, allow: bool) -> Option<Str
     })
 }
 
+/// Resolves `(project_id, session_id)` for a pending permission, falling back
+/// from `pending.project_id` to the session's or parent session's `project_id`.
+pub async fn resolve_pending_permission_context(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    request_id: &str,
+) -> Option<(Option<String>, String)> {
+    let (direct_pid, session_id, parent_sid) = {
+        let guard = acp_manager.pending_permissions.lock().await;
+        let pending = guard.get(request_id)?;
+        let parent_sid = pending
+            .event_payload
+            .get("parentSessionId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        (
+            pending.project_id.clone(),
+            pending.session_id.clone(),
+            parent_sid,
+        )
+    };
+
+    if direct_pid.is_some() {
+        return Some((direct_pid, session_id));
+    }
+
+    if !session_id.is_empty() {
+        if let Ok(Some(Some(pid))) =
+            query_scalar::<_, Option<String>>("SELECT project_id FROM sessions WHERE id = ?")
+                .bind(&session_id)
+                .fetch_optional(db)
+                .await
+        {
+            return Some((Some(pid), session_id));
+        }
+    }
+
+    if let Some(ref psid) = parent_sid {
+        if let Ok(Some(Some(pid))) =
+            query_scalar::<_, Option<String>>("SELECT project_id FROM sessions WHERE id = ?")
+                .bind(psid)
+                .fetch_optional(db)
+                .await
+        {
+            return Some((Some(pid), session_id));
+        }
+    }
+
+    Some((None, session_id))
+}
+
 /// Inline permission resolution convenience RPC for Action Needed / Needs You cards.
 /// `decision`: `"allow_once" | "allow_session" | "allow_session_all" | "deny"`
 pub async fn resolve_permission_action(
@@ -770,15 +1019,17 @@ pub async fn resolve_permission_action(
         }
     };
 
-    let (option_id, project_id, session_id) = {
+    let option_id = {
         let guard = acp_manager.pending_permissions.lock().await;
         let pending = guard
             .get(request_id)
             .ok_or_else(|| format!("Pending permission '{}' not found", request_id))?;
-        let opt_id = pick_option_id_from_payload(&pending.event_payload, is_allow)
-            .or_else(|| if is_allow { Some("allow".to_string()) } else { None });
-        (opt_id, pending.project_id.clone(), pending.session_id.clone())
+        pick_option_id_from_payload(&pending.event_payload, is_allow)
+            .or_else(|| if is_allow { Some("allow".to_string()) } else { None })
     };
+    let (project_id, session_id) = resolve_pending_permission_context(db, acp_manager, request_id)
+        .await
+        .unwrap_or((None, String::new()));
 
     service::respond_permission(db, acp_manager, request_id.to_string(), option_id, scope).await?;
 
@@ -786,7 +1037,11 @@ pub async fn resolve_permission_action(
         sink,
         "permission_resolved",
         project_id.as_deref(),
-        Some(&session_id),
+        if session_id.is_empty() {
+            None
+        } else {
+            Some(session_id.as_str())
+        },
     );
     if let Some(ref pid) = project_id {
         emit_project_activity_updated(db, acp_manager, sink, pid).await;
@@ -815,10 +1070,9 @@ pub async fn answer_session_question(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Session '{}' not found", session_id))?;
 
-    // Clear snooze if the user is actively answering the session.
+    // Clear snooze if the user is actively answering the session (without bumping updated_at; create_message updates it).
     if session.snoozed_until.is_some() {
-        let _ = query("UPDATE sessions SET snoozed_until = NULL, updated_at = ? WHERE id = ?")
-            .bind(Utc::now())
+        let _ = query("UPDATE sessions SET snoozed_until = NULL WHERE id = ?")
             .bind(session_id)
             .execute(db)
             .await;
@@ -878,6 +1132,12 @@ pub async fn reply_to_notification(
         .session_id
         .clone()
         .ok_or_else(|| "Notification is not linked to a session".to_string())?;
+
+    // Clear snooze if the user is actively replying to a notification on a snoozed session.
+    let _ = query("UPDATE sessions SET snoozed_until = NULL WHERE id = ? AND snoozed_until IS NOT NULL")
+        .bind(&session_id)
+        .execute(db)
+        .await;
 
     let msg = service::create_message(
         db,
@@ -1192,21 +1452,42 @@ async fn compute_rollup_for_projects(
         let auto_start = cfg.map(|c| c.auto_start).unwrap_or(false);
         let max_concurrency = cfg.map(|c| c.max_concurrency).unwrap_or(1);
 
+        let is_archived = proj.lifecycle_status == PROJECT_LIFECYCLE_ARCHIVED;
         let active_sessions = active_sessions_by_proj.remove(&proj.id).unwrap_or_default();
         let running_tasks = running_tasks_by_proj.remove(&proj.id).unwrap_or_default();
-        let needs_review_tasks = needs_review_tasks_by_proj
-            .remove(&proj.id)
-            .unwrap_or_default();
-        let pending_permissions = pending_perms_by_proj.remove(&proj.id).unwrap_or_default();
+        let needs_review_tasks = if is_archived {
+            Vec::new()
+        } else {
+            needs_review_tasks_by_proj
+                .remove(&proj.id)
+                .unwrap_or_default()
+        };
+        let pending_permissions = if is_archived {
+            Vec::new()
+        } else {
+            pending_perms_by_proj.remove(&proj.id).unwrap_or_default()
+        };
 
         let running_sessions_count = active_sessions.len();
         let running_tasks_count = running_tasks.len();
         let queued_tasks_count = queued_count_by_proj.get(&proj.id).copied().unwrap_or(0);
         let needs_review_tasks_count = needs_review_tasks.len();
         let pending_permissions_count = pending_permissions.len();
-        let pending_questions_count = questions_by_proj.get(&proj.id).copied().unwrap_or(0);
-        let blocked_teamwork_count = blocked_tw_by_proj.get(&proj.id).copied().unwrap_or(0);
-        let action_notifications_count = action_notifs_by_proj.get(&proj.id).copied().unwrap_or(0);
+        let pending_questions_count = if is_archived {
+            0
+        } else {
+            questions_by_proj.get(&proj.id).copied().unwrap_or(0)
+        };
+        let blocked_teamwork_count = if is_archived {
+            0
+        } else {
+            blocked_tw_by_proj.get(&proj.id).copied().unwrap_or(0)
+        };
+        let action_notifications_count = if is_archived {
+            0
+        } else {
+            action_notifs_by_proj.get(&proj.id).copied().unwrap_or(0)
+        };
         let needs_attention_count = pending_permissions_count
             + pending_questions_count
             + blocked_teamwork_count
