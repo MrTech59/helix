@@ -10,12 +10,13 @@ use super::credentials::{apply_auth, ResolvedCredential};
 use super::http_resilience::HttpResilience;
 use super::remote::{normalize_host, parse_gitlab_repo_path, url_encode_segment};
 use super::{
-    CreateIssueInput, CreatePullRequestInput, IssueCapabilities, IssueComment, IssueDetail,
-    IssueLinkedPullRequest, IssueListFilter, IssuePage, IssueScope, IssueStateOption, IssueSummary,
-    IssueTracker, MergeMethod, PullRequestActor, PullRequestCapabilities, PullRequestCheck,
-    PullRequestComment, PullRequestDetail, PullRequestLabel, PullRequestListFilter,
-    PullRequestPage, PullRequestProvider, PullRequestReviewer, PullRequestSummary, RepoTarget,
-    ReviewVerdict, SourceControlError, SourceControlProviderKind,
+    truncate_log_tail, CreateIssueInput, CreatePullRequestInput, IssueCapabilities, IssueComment,
+    IssueDetail, IssueLinkedPullRequest, IssueListFilter, IssuePage, IssueScope, IssueStateOption,
+    IssueSummary, IssueTracker, MergeMethod, PullRequestActor, PullRequestCapabilities,
+    PullRequestCheck, PullRequestCheckFailure, PullRequestCheckFeedback, PullRequestComment,
+    PullRequestDetail, PullRequestLabel, PullRequestListFilter, PullRequestPage,
+    PullRequestProvider, PullRequestReviewer, PullRequestSummary, RepoTarget, ReviewVerdict,
+    SourceControlError, SourceControlProviderKind,
 };
 
 #[derive(Clone)]
@@ -1122,6 +1123,179 @@ impl PullRequestProvider for GitLabClient {
         )
         .await?;
         Ok(())
+    }
+
+    async fn get_pull_request_check_feedback(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        number: u64,
+    ) -> Result<PullRequestCheckFeedback, SourceControlError> {
+        let proj = self.encoded_project(&target.repo_path)?;
+        let base = self.api_base(&target.host);
+        let mr_url = format!("{}/projects/{}/merge_requests/{}", base, proj, number);
+        let mr_val = self
+            .send_json(
+                self.request(reqwest::Method::GET, &mr_url, cred),
+                "GET merge_request for check feedback",
+            )
+            .await?;
+
+        let pr_title = mr_val
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let pr_url = mr_val
+            .get("web_url")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let head_branch = mr_val
+            .get("source_branch")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let head_sha = mr_val
+            .get("sha")
+            .or_else(|| mr_val.get("diff_refs").and_then(|d| d.get("head_sha")))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+
+        let mut total_checks = 0usize;
+        let mut failing_checks: Vec<PullRequestCheckFailure> = Vec::new();
+
+        if let Some(hp) = mr_val.get("head_pipeline").filter(|v| v.is_object()) {
+            let pipeline_id = hp.get("id").and_then(Value::as_u64);
+            let pipeline_status = hp
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let pipeline_web_url = hp
+                .get("web_url")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+
+            if let Some(pid) = pipeline_id {
+                let jobs_url = format!(
+                    "{}/projects/{}/pipelines/{}/jobs?per_page=100",
+                    base, proj, pid
+                );
+                if let Ok(Value::Array(jobs)) = self
+                    .send_json(
+                        self.request(reqwest::Method::GET, &jobs_url, cred),
+                        "GET pipeline jobs",
+                    )
+                    .await
+                {
+                    let mut log_fetches_remaining = 5usize;
+                    for job in jobs {
+                        total_checks += 1;
+                        let job_status = job
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_ascii_lowercase();
+                        let allow_failure = job
+                            .get("allow_failure")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        if allow_failure
+                            || !matches!(job_status.as_str(), "failed" | "canceled" | "cancelled")
+                        {
+                            continue;
+                        }
+
+                        let job_name = job
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Job")
+                            .to_string();
+                        let stage = job.get("stage").and_then(Value::as_str);
+                        let failure_reason = job.get("failure_reason").and_then(Value::as_str);
+                        let summary = match (stage, failure_reason) {
+                            (Some(st), Some(reason)) if !reason.is_empty() => {
+                                Some(format!("Stage '{}': {}", st, reason))
+                            }
+                            (Some(st), _) => Some(format!("Stage '{}': {}", st, job_status)),
+                            (None, Some(reason)) if !reason.is_empty() => {
+                                Some(reason.to_string())
+                            }
+                            _ => Some(job_status.clone()),
+                        };
+
+                        let mut log_excerpt = None;
+                        if let Some(job_id) = job.get("id").and_then(Value::as_u64) {
+                            if log_fetches_remaining > 0 {
+                                log_fetches_remaining -= 1;
+                                let trace_url = format!(
+                                    "{}/projects/{}/jobs/{}/trace",
+                                    base, proj, job_id
+                                );
+                                if let Ok(resp) = apply_auth(
+                                    self.http.request(reqwest::Method::GET, &trace_url),
+                                    cred,
+                                )
+                                .header("Accept", "text/plain")
+                                .send()
+                                .await
+                                {
+                                    if resp.status().is_success() {
+                                        if let Ok(text) = resp.text().await {
+                                            let excerpt = truncate_log_tail(&text, 8_000, 120);
+                                            if !excerpt.is_empty() {
+                                                log_excerpt = Some(excerpt);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        failing_checks.push(PullRequestCheckFailure {
+                            name: job_name,
+                            status: "failing".to_string(),
+                            conclusion: Some(job_status),
+                            summary,
+                            log_excerpt,
+                            url: job
+                                .get("web_url")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                                .or_else(|| pipeline_web_url.clone()),
+                        });
+                    }
+                }
+            }
+
+            if failing_checks.is_empty()
+                && normalize_gitlab_pipeline_status(Some(pipeline_status)).as_deref()
+                    == Some("failing")
+            {
+                if total_checks == 0 {
+                    total_checks = 1;
+                }
+                failing_checks.push(PullRequestCheckFailure {
+                    name: format!("Pipeline #{}", pipeline_id.unwrap_or(0)),
+                    status: "failing".to_string(),
+                    conclusion: Some(pipeline_status.to_string()),
+                    summary: Some(format!("GitLab pipeline {}", pipeline_status)),
+                    log_excerpt: None,
+                    url: pipeline_web_url,
+                });
+            }
+        }
+
+        Ok(PullRequestCheckFeedback {
+            pr_number: number,
+            pr_title,
+            pr_url,
+            head_branch,
+            head_sha,
+            total_checks,
+            failing_count: failing_checks.len(),
+            failing_checks,
+        })
     }
 }
 

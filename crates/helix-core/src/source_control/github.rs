@@ -10,12 +10,13 @@ use super::credentials::{apply_auth, ResolvedCredential};
 use super::http_resilience::HttpResilience;
 use super::remote::{normalize_host, parse_github_repo_path, url_encode_segment};
 use super::{
-    CreateIssueInput, CreatePullRequestInput, IssueCapabilities, IssueComment, IssueDetail,
-    IssueListFilter, IssuePage, IssueScope, IssueStateOption, IssueSummary, IssueTracker,
-    MergeMethod, PullRequestActor, PullRequestCapabilities, PullRequestCheck, PullRequestComment,
-    PullRequestDetail, PullRequestLabel, PullRequestListFilter, PullRequestPage,
-    PullRequestProvider, PullRequestReviewer, PullRequestSummary, RepoTarget, ReviewVerdict,
-    SourceControlError, SourceControlProviderKind,
+    truncate_log_tail, CreateIssueInput, CreatePullRequestInput, IssueCapabilities, IssueComment,
+    IssueDetail, IssueListFilter, IssuePage, IssueScope, IssueStateOption, IssueSummary,
+    IssueTracker, MergeMethod, PullRequestActor, PullRequestCapabilities, PullRequestCheck,
+    PullRequestCheckFailure, PullRequestCheckFeedback, PullRequestComment, PullRequestDetail,
+    PullRequestLabel, PullRequestListFilter, PullRequestPage, PullRequestProvider,
+    PullRequestReviewer, PullRequestSummary, RepoTarget, ReviewVerdict, SourceControlError,
+    SourceControlProviderKind,
 };
 
 #[derive(Clone)]
@@ -1825,6 +1826,277 @@ impl PullRequestProvider for GitHubClient {
             }
         }
         Ok(())
+    }
+
+    async fn get_pull_request_check_feedback(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        number: u64,
+    ) -> Result<PullRequestCheckFeedback, SourceControlError> {
+        let (owner, repo) = parse_github_repo_path(&target.repo_path).ok_or_else(|| {
+            SourceControlError::invalid_config(format!(
+                "Invalid GitHub repository '{}'.",
+                target.repo_path
+            ))
+        })?;
+        let base = self.api_base(&target.host);
+        let owner_enc = url_encode_segment(&owner);
+        let repo_enc = url_encode_segment(&repo);
+
+        let pr_url = format!("{}/repos/{}/{}/pulls/{}", base, owner_enc, repo_enc, number);
+        let pr_val = self
+            .send_json(
+                self.request(reqwest::Method::GET, &pr_url, cred),
+                "get pull request for check feedback",
+            )
+            .await?;
+
+        let pr_title = pr_val
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let pr_url_web = pr_val
+            .get("html_url")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let head_branch = pr_val
+            .pointer("/head/ref")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let head_sha = pr_val
+            .pointer("/head/sha")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+
+        let mut total_checks = 0usize;
+        let mut failing_checks: Vec<PullRequestCheckFailure> = Vec::new();
+        let mut seen_names = std::collections::HashSet::new();
+
+        if let Some(sha) = head_sha.as_deref().filter(|s| !s.trim().is_empty()) {
+            let checks_url = format!(
+                "{}/repos/{}/{}/commits/{}/check-runs?per_page=100",
+                base, owner_enc, repo_enc, sha
+            );
+            let status_url = format!(
+                "{}/repos/{}/{}/commits/{}/status",
+                base, owner_enc, repo_enc, sha
+            );
+            let (checks_res, status_res) = tokio::join!(
+                self.send_json(
+                    self.request(reqwest::Method::GET, &checks_url, cred),
+                    "list check runs for feedback",
+                ),
+                self.send_json(
+                    self.request(reqwest::Method::GET, &status_url, cred),
+                    "get commit status for feedback",
+                ),
+            );
+
+            let mut log_fetches_remaining = 5usize;
+
+            if let Ok(val) = checks_res {
+                if let Some(arr) = val.get("check_runs").and_then(Value::as_array) {
+                    for run in arr {
+                        total_checks += 1;
+                        let name = run
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Check")
+                            .to_string();
+                        seen_names.insert(name.to_ascii_lowercase());
+                        let run_status = run.get("status").and_then(Value::as_str).unwrap_or("");
+                        let conclusion = run.get("conclusion").and_then(Value::as_str);
+                        let is_failing = run_status == "completed"
+                            && !matches!(
+                                conclusion,
+                                Some("success") | Some("neutral") | Some("skipped")
+                            );
+                        if !is_failing {
+                            continue;
+                        }
+
+                        let check_id = run.get("id").and_then(Value::as_u64);
+                        let url = run
+                            .get("html_url")
+                            .or_else(|| run.get("details_url"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+
+                        let output_title = run
+                            .pointer("/output/title")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let output_summary = run
+                            .pointer("/output/summary")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let output_text = run
+                            .pointer("/output/text")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+
+                        let mut summary_parts = Vec::new();
+                        if let Some(t) = output_title {
+                            summary_parts.push(t.to_string());
+                        }
+                        if let Some(s) = output_summary {
+                            summary_parts.push(s.to_string());
+                        }
+                        let summary = if summary_parts.is_empty() {
+                            conclusion.map(str::to_string)
+                        } else {
+                            Some(truncate_log_tail(&summary_parts.join("\n"), 2_000, 40))
+                        };
+
+                        let mut log_parts: Vec<String> = Vec::new();
+                        if let Some(t) = output_text {
+                            log_parts.push(truncate_log_tail(t, 4_000, 80));
+                        }
+
+                        if let Some(cid) = check_id {
+                            if log_fetches_remaining > 0 {
+                                log_fetches_remaining -= 1;
+
+                                // Fetch check-run annotations (best-effort)
+                                let ann_url = format!(
+                                    "{}/repos/{}/{}/check-runs/{}/annotations?per_page=30",
+                                    base, owner_enc, repo_enc, cid
+                                );
+                                if let Ok(Value::Array(anns)) = self
+                                    .send_json(
+                                        self.request(reqwest::Method::GET, &ann_url, cred),
+                                        "list check run annotations",
+                                    )
+                                    .await
+                                {
+                                    let formatted: Vec<String> = anns
+                                        .iter()
+                                        .filter_map(|a| {
+                                            let msg = a
+                                                .get("message")
+                                                .and_then(Value::as_str)?
+                                                .trim();
+                                            if msg.is_empty() {
+                                                return None;
+                                            }
+                                            let path = a
+                                                .get("path")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("");
+                                            let line = a
+                                                .get("start_line")
+                                                .and_then(Value::as_u64)
+                                                .unwrap_or(0);
+                                            let level = a
+                                                .get("annotation_level")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("failure");
+                                            if path.is_empty() {
+                                                Some(format!("[{}] {}", level, msg))
+                                            } else if line > 0 {
+                                                Some(format!("{}:{} [{}]: {}", path, line, level, msg))
+                                            } else {
+                                                Some(format!("{} [{}]: {}", path, level, msg))
+                                            }
+                                        })
+                                        .collect();
+                                    if !formatted.is_empty() {
+                                        log_parts.push(formatted.join("\n"));
+                                    }
+                                }
+
+                                // Fetch GitHub Actions job logs (best-effort plain text)
+                                let job_logs_url = format!(
+                                    "{}/repos/{}/{}/actions/jobs/{}/logs",
+                                    base, owner_enc, repo_enc, cid
+                                );
+                                if let Ok(resp) = self
+                                    .request(reqwest::Method::GET, &job_logs_url, cred)
+                                    .send()
+                                    .await
+                                {
+                                    if resp.status().is_success() {
+                                        if let Ok(text) = resp.text().await {
+                                            let excerpt = truncate_log_tail(&text, 8_000, 120);
+                                            if !excerpt.is_empty() {
+                                                log_parts.push(excerpt);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        let log_excerpt = if log_parts.is_empty() {
+                            None
+                        } else {
+                            Some(truncate_log_tail(&log_parts.join("\n\n"), 8_000, 140))
+                        };
+
+                        failing_checks.push(PullRequestCheckFailure {
+                            name,
+                            status: "failing".to_string(),
+                            conclusion: conclusion.map(str::to_string),
+                            summary,
+                            log_excerpt,
+                            url,
+                        });
+                    }
+                }
+            }
+
+            if let Ok(val) = status_res {
+                if let Some(arr) = val.get("statuses").and_then(Value::as_array) {
+                    for st in arr {
+                        let name = st
+                            .get("context")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Status")
+                            .to_string();
+                        if !seen_names.insert(name.to_ascii_lowercase()) {
+                            continue;
+                        }
+                        total_checks += 1;
+                        let raw_state = st.get("state").and_then(Value::as_str).unwrap_or("");
+                        if !matches!(raw_state, "failure" | "error") {
+                            continue;
+                        }
+                        failing_checks.push(PullRequestCheckFailure {
+                            name,
+                            status: "failing".to_string(),
+                            conclusion: Some(raw_state.to_string()),
+                            summary: st
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            log_excerpt: None,
+                            url: st
+                                .get("target_url")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                        });
+                    }
+                }
+            }
+        }
+
+        Ok(PullRequestCheckFeedback {
+            pr_number: number,
+            pr_title,
+            pr_url: pr_url_web,
+            head_branch,
+            head_sha,
+            total_checks,
+            failing_count: failing_checks.len(),
+            failing_checks,
+        })
     }
 }
 

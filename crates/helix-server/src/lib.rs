@@ -3541,6 +3541,55 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "get_pull_request_check_feedback" => {
+            let number = args.get("number").and_then(|v| v.as_u64());
+            let res = service::get_pull_request_check_feedback(
+                db,
+                acp,
+                str_arg(args, "projectId")?,
+                number,
+                opt_str_arg(args, "branch"),
+                opt_str_arg(args, "sessionId"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_pull_request_review_threads" => {
+            let number = args.get("number").and_then(|v| v.as_u64());
+            let force_refresh = args.get("forceRefresh").and_then(|v| v.as_bool());
+            let res = service::get_pull_request_review_threads(
+                db,
+                acp,
+                str_arg(args, "projectId")?,
+                number,
+                opt_str_arg(args, "branch"),
+                opt_str_arg(args, "sessionId"),
+                force_refresh,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "revert_diff_file" => {
+            let res = service::revert_diff_file(
+                db,
+                opt_str_arg(args, "sessionId"),
+                opt_str_arg(args, "projectId"),
+                str_arg(args, "filePath")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "revert_diff_hunk" => {
+            let res = service::revert_diff_hunk(
+                db,
+                opt_str_arg(args, "sessionId"),
+                opt_str_arg(args, "projectId"),
+                str_arg(args, "filePath")?,
+                str_arg(args, "hunkPatch")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "list_issues" => {
             let filter: Option<helix_core::source_control::IssueListFilter> = args
                 .get("filter")
