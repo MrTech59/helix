@@ -14,7 +14,7 @@ fn temp_workspace(tag: &str) -> PathBuf {
 }
 
 #[test]
-fn list_workspace_files_returns_every_file_including_hidden_ignored_and_deep() {
+fn list_workspace_files_includes_hidden_and_deep_but_ignores_heavy_dirs() {
     let dir = temp_workspace("all");
     fs::create_dir_all(dir.join("src")).unwrap();
     fs::create_dir_all(dir.join(".git")).unwrap();
@@ -54,14 +54,14 @@ fn list_workspace_files_returns_every_file_including_hidden_ignored_and_deep() {
         fs::write(dir.join("many").join(format!("file-{i:02}.txt")), b"").unwrap();
     }
 
-    let all = list_workspace_files(&dir.to_string_lossy(), None);
-    assert_eq!(all.len(), 52);
+    // Hidden/config files and deep paths are listed, but heavy VCS/build/dep
+    // directories (.git, node_modules) are ignored.
+    let all = list_workspace_files(&dir.to_string_lossy(), None, 500);
+    assert_eq!(all.len(), 50);
     for expected in [
         "README.md",
         "src/App.tsx",
         ".env",
-        ".git/config",
-        "node_modules/pkg/index.js",
         ".github/workflows/ci.yml",
         "deep/a/b/c/d/e/f/leaf.txt",
         "many/file-00.txt",
@@ -69,12 +69,18 @@ fn list_workspace_files_returns_every_file_including_hidden_ignored_and_deep() {
     ] {
         assert!(all.contains(&expected.to_string()), "missing {expected}");
     }
+    for unexpected in [".git/config", "node_modules/pkg/index.js"] {
+        assert!(
+            !all.contains(&unexpected.to_string()),
+            "{unexpected} should be ignored"
+        );
+    }
 
-    let app = list_workspace_files(&dir.to_string_lossy(), Some("APP"));
+    let app = list_workspace_files(&dir.to_string_lossy(), Some("APP"), 50);
     assert_eq!(app, vec!["src/App.tsx"]);
 
-    let ignored = list_workspace_files(&dir.to_string_lossy(), Some("node_modules"));
-    assert_eq!(ignored, vec!["node_modules/pkg/index.js"]);
+    let ignored = list_workspace_files(&dir.to_string_lossy(), Some("node_modules"), 50);
+    assert_eq!(ignored, Vec::<String>::new());
 
     let _ = fs::remove_dir_all(&dir);
 }

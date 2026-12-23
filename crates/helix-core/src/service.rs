@@ -8060,7 +8060,27 @@ pub async fn cancel_agent_auth(
     acp_manager.auth_manager.cancel_flow(&flow_id, sink).await
 }
 
-pub fn list_workspace_files(working_dir: &str, query_str: Option<&str>) -> Vec<String> {
+pub fn list_workspace_files(
+    working_dir: &str,
+    query_str: Option<&str>,
+    limit: usize,
+) -> Vec<String> {
+    // Directories that are never listed by default: VCS metadata, build outputs,
+    // and dependency directories. These are large and noisy and are not useful in
+    // the workspace file browser or @-mention autocomplete. Dotfiles and hidden
+    // config directories (e.g. `.github`, `.env`) are still traversed.
+    const IGNORED_DIRS: &[&str] = &[
+        ".git",
+        "node_modules",
+        "target",
+        "dist",
+        ".next",
+        "build",
+        "__pycache__",
+        ".venv",
+    ];
+    const MAX_VISITED: usize = 2000;
+
     let root = std::path::PathBuf::from(working_dir);
     if !root.is_dir() {
         return Vec::new();
@@ -8072,22 +8092,38 @@ pub fn list_workspace_files(working_dir: &str, query_str: Option<&str>) -> Vec<S
 
     let mut stack: Vec<std::path::PathBuf> = vec![root.clone()];
     let mut results = Vec::new();
+    let mut visited = 0usize;
 
     while let Some(dir) = stack.pop() {
+        if results.len() >= limit || visited >= MAX_VISITED {
+            break;
+        }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
+            if results.len() >= limit || visited >= MAX_VISITED {
+                break;
+            }
+            visited += 1;
             let path = entry.path();
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
             if file_type.is_dir() {
-                // file_type() does not follow symlinks, so this cannot loop on
-                // symlinked directories. Traverse every real directory,
-                // including hidden/ignored ones such as .git and node_modules.
+                // file_type() does not follow symlinks, so symlinked directories
+                // are not traversed and traversal cannot loop.
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if IGNORED_DIRS.contains(&name) {
+                    continue;
+                }
                 stack.push(path);
-            } else if file_type.is_file() || file_type.is_symlink() {
+            } else if file_type.is_file() {
+                // Only regular files are listed. Symlinks (to directories or
+                // broken) are intentionally excluded so they are not mistaken for
+                // readable files.
                 if let Ok(rel) = path.strip_prefix(&root) {
                     let rel_str = rel.to_string_lossy().replace('\\', "/");
                     let matches = match &needle {
@@ -8103,11 +8139,12 @@ pub fn list_workspace_files(working_dir: &str, query_str: Option<&str>) -> Vec<S
     }
 
     results.sort();
+    results.truncate(limit);
     results
 }
 
 pub fn list_directory_workspace_files(dir: &str, query_str: Option<&str>) -> Vec<String> {
-    list_workspace_files(dir, query_str)
+    list_workspace_files(dir, query_str, 200)
 }
 
 pub async fn list_session_workspace_files(
@@ -8128,7 +8165,14 @@ pub async fn list_session_workspace_files(
         None => String::new(),
     };
     let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
-    Ok(list_workspace_files(&cwd, query_str.as_deref()))
+    // Offload the (potentially large) filesystem walk off the Tokio runtime so an
+    // unbounded workspace cannot stall RPC/event-stream handling.
+    let files = tokio::task::spawn_blocking(move || {
+        list_workspace_files(&cwd, query_str.as_deref(), 200)
+    })
+    .await
+    .map_err(|e| format!("Failed to list workspace files: {}", e))?;
+    Ok(files)
 }
 
 pub async fn list_session_workspace_files_with_manager(
@@ -8494,7 +8538,7 @@ pub fn read_workspace_file_at(
         && !norm_req.contains('/')
         && !norm_req.contains('\\')
     {
-        let matches = list_workspace_files(working_dir, Some(&norm_req));
+        let matches = list_workspace_files(working_dir, Some(&norm_req), 20);
         let lower_req = norm_req.to_lowercase();
         let best = matches
             .into_iter()
@@ -9210,7 +9254,7 @@ pub fn resolve_workspace_path_at(
         && !norm_req.contains('/')
         && !norm_req.contains('\\')
     {
-        let matches = list_workspace_files(working_dir, Some(&norm_req));
+        let matches = list_workspace_files(working_dir, Some(&norm_req), 20);
         let lower_req = norm_req.to_lowercase();
         let best = matches
             .into_iter()
@@ -9294,10 +9338,20 @@ pub fn read_workspace_file_for_download_at(
     working_dir: &str,
     requested_path: &str,
 ) -> Result<WorkspaceFileDownload, String> {
+    const MAX_DOWNLOAD_BYTES: u64 = 200 * 1024 * 1024;
     let canonical = resolve_workspace_path_at(working_dir, requested_path, false)?;
+    let meta = std::fs::metadata(&canonical)
+        .map_err(|e| format!("Failed to stat '{}': {}", requested_path, e))?;
+    let size_bytes = meta.len();
+    if size_bytes > MAX_DOWNLOAD_BYTES {
+        return Err(format!(
+            "File exceeds {} MB download limit ({} bytes)",
+            MAX_DOWNLOAD_BYTES / (1024 * 1024),
+            size_bytes
+        ));
+    }
     let raw_bytes = std::fs::read(&canonical)
         .map_err(|e| format!("Failed to read '{}': {}", requested_path, e))?;
-    let size_bytes = raw_bytes.len() as u64;
     let name = canonical
         .file_name()
         .and_then(|n| n.to_str())
@@ -9350,7 +9404,19 @@ pub fn read_workspace_file_for_download_for_dir(
     dir: &str,
     path: &str,
 ) -> Result<WorkspaceFileDownload, String> {
+    const MAX_DOWNLOAD_BYTES: u64 = 200 * 1024 * 1024;
     let canonical = resolve_workspace_path_with_fallback(dir, None, path, false)?;
+    let meta = std::fs::metadata(&canonical)
+        .map_err(|e| format!("Failed to stat '{}': {}", path, e))?;
+    let size_bytes = meta.len();
+    if size_bytes > MAX_DOWNLOAD_BYTES {
+        return Err(format!(
+            "File '{}' is too large to download ({} bytes, max {} bytes)",
+            path,
+            size_bytes,
+            MAX_DOWNLOAD_BYTES
+        ));
+    }
     let bytes = std::fs::read(&canonical)
         .map_err(|e| format!("Failed to read '{}': {}", path, e))?;
     let name = canonical
@@ -9412,9 +9478,10 @@ pub async fn read_session_workspace_file_for_download_with_secrets(
     session_id: String,
     path: String,
 ) -> Result<WorkspaceFileDownload, String> {
-    // Workspace downloads have no artificial size cap; remote fallback helpers
-    // still take a byte limit, so pass the largest representable value.
-    const MAX_DOWNLOAD_BYTES: u64 = u64::MAX;
+    // Workspace downloads are served over base64-over-JSON RPCs, so keep a
+    // bounded (but high) ceiling to avoid unbounded memory usage. Remote fallback
+    // helpers still take a byte limit, so pass the same bounded value.
+    const MAX_DOWNLOAD_BYTES: u64 = 200 * 1024 * 1024;
     let session = fetch_session(db, &session_id).await?;
     let project = match session.project_id.as_deref() {
         Some(pid) => Some(fetch_project(db, pid).await?),
@@ -9963,8 +10030,9 @@ pub async fn save_session_workspace_file_to_dir_with_secrets(
     path: String,
     dest_dir: &std::path::Path,
 ) -> Result<SavedDownloadResult, String> {
-    // No artificial size cap for workspace downloads.
-    const MAX_DOWNLOAD_BYTES: u64 = u64::MAX;
+    // Local saves stream to disk (no cap needed), but remote fallback helpers
+    // take a byte limit, so pass a bounded (but high) ceiling.
+    const MAX_DOWNLOAD_BYTES: u64 = 200 * 1024 * 1024;
     let session = fetch_session(db, &session_id).await?;
     let project = match session.project_id.as_deref() {
         Some(pid) => Some(fetch_project(db, pid).await?),

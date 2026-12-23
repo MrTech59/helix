@@ -112,11 +112,19 @@ export async function startWorkspaceFileDownload(
     } else {
       const res = await readSessionWorkspaceFileForDownload(sessionId, path);
       const link = document.createElement("a");
-      link.href = `data:${res.mimeType || "application/octet-stream"};base64,${res.base64Data}`;
+      // Use a Blob URL instead of a `data:` URL so large downloads are not
+      // limited by browser `data:` URL length restrictions.
+      const bytes = Uint8Array.from(atob(res.base64Data), (c) => c.charCodeAt(0));
+      const blob = new Blob([bytes], {
+        type: res.mimeType || "application/octet-stream",
+      });
+      const url = URL.createObjectURL(blob);
+      link.href = url;
       link.download = res.name || initialName;
       document.body.appendChild(link);
       link.click();
       link.remove();
+      URL.revokeObjectURL(url);
       setItems((prev) =>
         prev.map((d) =>
           d.id === id

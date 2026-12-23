@@ -197,24 +197,26 @@ fn list_workspace_files_includes_all_nested_hidden_and_ignored_files() {
         std::fs::write(tmp_dir.join("many").join(format!("file-{i:02}.txt")), b"").unwrap();
     }
 
-    let all = helix_core::service::list_workspace_files(&tmp_dir.to_string_lossy(), None);
-    assert_eq!(all.len(), 52);
+    // Hidden/config files and deep paths are listed, but heavy VCS/build/dep
+    // directories (.git, node_modules) are ignored.
+    let all = helix_core::service::list_workspace_files(&tmp_dir.to_string_lossy(), None, 500);
+    assert_eq!(all.len(), 50);
     assert!(all.contains(&"README.md".to_string()));
     assert!(all.contains(&"src/App.tsx".to_string()));
     assert!(all.contains(&".env".to_string()));
     assert!(all.contains(&".github/workflows/ci.yml".to_string()));
-    assert!(all.contains(&"node_modules/pkg/index.js".to_string()));
-    assert!(all.contains(&".git/config".to_string()));
+    assert!(!all.contains(&"node_modules/pkg/index.js".to_string()));
+    assert!(!all.contains(&".git/config".to_string()));
     assert!(all.contains(&"deep/a/b/c/d/e/f/leaf.txt".to_string()));
     assert!(all.contains(&"many/file-00.txt".to_string()));
     assert!(all.contains(&"many/file-44.txt".to_string()));
 
-    let filtered = helix_core::service::list_workspace_files(&tmp_dir.to_string_lossy(), Some("app"));
+    let filtered = helix_core::service::list_workspace_files(&tmp_dir.to_string_lossy(), Some("app"), 50);
     assert_eq!(filtered, vec!["src/App.tsx"]);
 
     let ignored_filtered =
-        helix_core::service::list_workspace_files(&tmp_dir.to_string_lossy(), Some("node_modules"));
-    assert_eq!(ignored_filtered, vec!["node_modules/pkg/index.js"]);
+        helix_core::service::list_workspace_files(&tmp_dir.to_string_lossy(), Some("node_modules"), 50);
+    assert_eq!(ignored_filtered, Vec::<String>::new());
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
