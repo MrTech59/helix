@@ -6,7 +6,7 @@ pub mod project_sync;
 pub mod service_mgr;
 pub mod updater;
 
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use axum::extract::{Multipart, Path, Query, State, WebSocketUpgrade};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
@@ -253,6 +253,10 @@ fn build_api_router(state: Arc<ServerState>) -> Router {
         .route("/api/rpc/{command}", post(rpc_dispatch))
         .route("/api/attachments", post(upload_attachment_http))
         .route("/api/attachments/{id}", get(get_attachment_http))
+        .route(
+            "/api/sessions/{id}/workspace-file-stream",
+            get(stream_session_workspace_file_http),
+        )
         .route("/api/events", get(ws_events))
         .route("/api/worker/capabilities", get(worker_capabilities))
         .route("/api/worker/sync-settings", post(worker_sync_settings))
@@ -1321,6 +1325,191 @@ async fn get_attachment_http(
     }
 
     Ok((StatusCode::OK, resp_headers, bytes).into_response())
+}
+
+#[derive(Deserialize)]
+struct WorkspaceMediaStreamQuery {
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default, alias = "deviceId")]
+    device_id: Option<String>,
+}
+
+async fn stream_media_source_body(
+    source: service::WorkspaceMediaSource,
+    start: u64,
+    len: u64,
+) -> Result<Body, std::io::Error> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+    match source {
+        service::WorkspaceMediaSource::InMemory { bytes, .. } => {
+            let start_idx = (start as usize).min(bytes.len());
+            let end_idx = start_idx.saturating_add(len as usize).min(bytes.len());
+            Ok(Body::from(Bytes::copy_from_slice(&bytes[start_idx..end_idx])))
+        }
+        service::WorkspaceMediaSource::LocalFile { path, .. } => {
+            let mut file = tokio::fs::File::open(&path).await?;
+            file.seek(std::io::SeekFrom::Start(start)).await?;
+            let reader = file.take(len);
+            let stream = futures::stream::try_unfold(
+                (reader, vec![0u8; 64 * 1024]),
+                |(mut reader, mut buf)| async move {
+                    let n = reader.read(&mut buf).await?;
+                    if n == 0 {
+                        Ok::<_, std::io::Error>(None)
+                    } else {
+                        let chunk = Bytes::copy_from_slice(&buf[..n]);
+                        Ok(Some((chunk, (reader, buf))))
+                    }
+                },
+            );
+            Ok(Body::from_stream(stream))
+        }
+    }
+}
+
+async fn stream_session_workspace_file_http(
+    State(state): State<Arc<ServerState>>,
+    Path(id): Path<String>,
+    Query(query): Query<WorkspaceMediaStreamQuery>,
+    headers: HeaderMap,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let header_token = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
+        .map(str::trim)
+        .unwrap_or("");
+    let header_device = headers
+        .get("x-helix-device-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("");
+
+    let token = if !header_token.is_empty() {
+        header_token
+    } else {
+        query.token.as_deref().map(str::trim).unwrap_or("")
+    };
+    let device_id = if !header_device.is_empty() {
+        header_device
+    } else {
+        query.device_id.as_deref().map(str::trim).unwrap_or("")
+    };
+
+    let ok = verify_device_token_with_scope(&state.db, token, device_id, SCOPE_RPC_FULL)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))?;
+    if !ok {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        ));
+    }
+
+    let requested_path = query
+        .path
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("");
+    if requested_path.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Missing 'path' query parameter" })),
+        ));
+    }
+
+    let source = service::resolve_session_workspace_media_source(
+        &state.db,
+        Some(&state.acp_manager.secret_store),
+        id,
+        requested_path.to_string(),
+    )
+    .await
+    .map_err(|e| {
+        let status = if e.contains("outside the workspace directory") {
+            StatusCode::FORBIDDEN
+        } else if e.contains("cannot be empty") {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::NOT_FOUND
+        };
+        (status, Json(json!({ "error": e })))
+    })?;
+
+    let total_size = source.size_bytes();
+    let safe_mime = sanitize_attachment_mime(source.mime_type());
+
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&safe_mime)
+            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+    );
+    resp_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    resp_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    resp_headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+
+    let raw_range = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(range_str) = raw_range {
+        match service::parse_http_byte_range(range_str, total_size) {
+            Err(()) => {
+                if let Ok(val) = HeaderValue::from_str(&format!("bytes */{}", total_size)) {
+                    resp_headers.insert(header::CONTENT_RANGE, val);
+                }
+                resp_headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+                return Ok((StatusCode::RANGE_NOT_SATISFIABLE, resp_headers, Body::empty()).into_response());
+            }
+            Ok(Some((start, end))) => {
+                let len = end - start + 1;
+                if let Ok(val) =
+                    HeaderValue::from_str(&format!("bytes {}-{}/{}", start, end, total_size))
+                {
+                    resp_headers.insert(header::CONTENT_RANGE, val);
+                }
+                if let Ok(val) = HeaderValue::from_str(&len.to_string()) {
+                    resp_headers.insert(header::CONTENT_LENGTH, val);
+                }
+                let body = stream_media_source_body(source, start, len)
+                    .await
+                    .map_err(|e| {
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({ "error": e.to_string() })),
+                        )
+                    })?;
+                return Ok((StatusCode::PARTIAL_CONTENT, resp_headers, body).into_response());
+            }
+            Ok(None) => {}
+        }
+    }
+
+    if let Ok(val) = HeaderValue::from_str(&total_size.to_string()) {
+        resp_headers.insert(header::CONTENT_LENGTH, val);
+    }
+    let body = stream_media_source_body(source, 0, total_size)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+    Ok((StatusCode::OK, resp_headers, body).into_response())
 }
 
 fn sanitize_attachment_mime(raw: &str) -> String {

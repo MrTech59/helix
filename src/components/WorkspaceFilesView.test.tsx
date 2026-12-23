@@ -6,6 +6,19 @@ import { clearFileDownloadsForTest } from "../utils/fileDownloads";
 import * as api from "../api";
 import * as backend from "../backend";
 
+vi.mock("../utils/mermaidRenderer", () => ({
+  getUnclosedMermaidSource: () => null,
+  getCachedMermaidSvg: () => null,
+  renderMermaidDiagram: vi.fn().mockResolvedValue("<svg></svg>"),
+  clearMermaidCacheForTest: vi.fn(),
+}));
+
+vi.mock("../utils/katexRenderer", () => ({
+  getCachedLatexHtml: () => null,
+  renderLatexToHtml: vi.fn().mockResolvedValue("<span>math</span>"),
+  clearKatexCacheForTest: vi.fn(),
+}));
+
 vi.mock("../backend", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../backend")>();
   return {
@@ -803,5 +816,282 @@ describe("WorkspaceFilesView", () => {
     await waitFor(() => {
       expect(api.listSessionWorkspaceFiles).toHaveBeenCalledWith("s-hermes");
     });
+  });
+
+  it("renders distinct video/audio icons in the file tree and opens inline video player with metadata and speed controls", async () => {
+    const win = window as unknown as Record<string, unknown>;
+    const prevTauri = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {
+      convertFileSrc: (_filePath: string, protocol: string) =>
+        `${protocol}://localhost/`,
+    };
+    localStorage.removeItem("helix_remote_backends");
+    localStorage.setItem("helix_active_backend", "local");
+    vi.mocked(backend.isLocalBackend).mockReturnValue(true);
+    vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+
+    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValueOnce([
+      "videos/demo.mp4",
+      "audio/voice.mp3",
+      "bin/blob.bin",
+    ]);
+    vi.mocked(api.readSessionWorkspaceFile).mockImplementation(
+      async (_sid: string, path: string) => {
+        if (path.endsWith(".mp4")) {
+          return {
+            path: "C:\\dev\\proj\\videos\\demo.mp4",
+            relativePath: "videos/demo.mp4",
+            content: "",
+            sizeBytes: 2 * 1024 * 1024,
+            truncated: false,
+            isBinary: true,
+            language: "text",
+            imageDataUrl: null,
+            mediaKind: "video",
+            mimeType: "video/mp4",
+          };
+        }
+        return {
+          path: `C:\\dev\\proj\\${path}`,
+          relativePath: path,
+          content: "",
+          sizeBytes: 512,
+          truncated: false,
+          isBinary: true,
+          language: "text",
+          imageDataUrl: null,
+        };
+      },
+    );
+
+    try {
+      const { container } = render(
+        <WorkspaceFilesView sessionId="s-vid" workspaceDir="C:\\dev\\proj" />,
+      );
+
+      await screen.findByText("videos");
+      fireEvent.click(screen.getByRole("button", { name: /^videos$/i }));
+      fireEvent.click(screen.getByRole("button", { name: /^audio$/i }));
+
+      const demoRow = screen.getByText("demo.mp4").closest('[role="button"]');
+      const voiceRow = screen.getByText("voice.mp3").closest('[role="button"]');
+      expect(demoRow?.querySelector("svg")).toHaveClass("text-fuchsia-400");
+      expect(voiceRow?.querySelector("svg")).toHaveClass("text-teal-400");
+
+      // Open demo.mp4 -> inline <video> player
+      fireEvent.click(screen.getByText("demo.mp4"));
+
+      const videoEl = await waitFor(() => {
+        const el = container.querySelector("video") as HTMLVideoElement | null;
+        expect(el).not.toBeNull();
+        return el!;
+      });
+
+      expect(videoEl).toHaveAttribute("controls");
+      expect(videoEl).toHaveAttribute("playsinline");
+      expect(videoEl).toHaveAttribute("preload", "metadata");
+      expect(videoEl).toHaveAttribute(
+        "src",
+        "helix-media://localhost/sessions/s-vid/workspace-file-stream?path=videos%2Fdemo.mp4",
+      );
+      expect(screen.getByText("video/mp4")).toBeInTheDocument();
+      expect(screen.getByText("2.0 MB")).toBeInTheDocument();
+
+      // Simulate loadedmetadata -> dimensions and duration appear
+      Object.defineProperty(videoEl, "videoWidth", { value: 1920, configurable: true });
+      Object.defineProperty(videoEl, "videoHeight", { value: 1080, configurable: true });
+      Object.defineProperty(videoEl, "duration", { value: 83, configurable: true });
+      fireEvent.loadedMetadata(videoEl);
+
+      expect(screen.getByTestId("media-dimensions")).toHaveTextContent("1920×1080");
+      expect(screen.getByTestId("media-duration")).toHaveTextContent("01:23");
+
+      // Playback speed button updates playbackRate without using native <select>
+      expect(container.querySelector("select")).toBeNull();
+      const speedBtn = screen.getByRole("button", { name: "1.5x" });
+      fireEvent.click(speedBtn);
+      expect(speedBtn).toHaveAttribute("aria-pressed", "true");
+      expect(videoEl.playbackRate).toBe(1.5);
+    } finally {
+      if (prevTauri === undefined) {
+        delete win.__TAURI_INTERNALS__;
+      } else {
+        win.__TAURI_INTERNALS__ = prevTauri;
+      }
+      localStorage.removeItem("helix_active_backend");
+    }
+  });
+
+  it("renders inline audio player and shows graceful unsupported codec fallback on error with local actions", async () => {
+    const win = window as unknown as Record<string, unknown>;
+    const prevTauri = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {
+      convertFileSrc: (_filePath: string, protocol: string) =>
+        `${protocol}://localhost/`,
+    };
+    localStorage.removeItem("helix_remote_backends");
+    localStorage.setItem("helix_active_backend", "local");
+    vi.mocked(backend.isLocalBackend).mockReturnValue(true);
+    vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+    vi.mocked(api.openFileInDefaultApp).mockClear();
+    vi.mocked(api.revealSessionWorkspaceFile).mockClear();
+    vi.mocked(api.downloadSessionWorkspaceFile).mockClear();
+
+    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValueOnce([
+      "voice.mp3",
+      "raw.bin",
+    ]);
+    vi.mocked(api.readSessionWorkspaceFile).mockImplementation(
+      async (_sid: string, path: string) => {
+        if (path.endsWith(".mp3")) {
+          return {
+            path: "C:\\dev\\proj\\voice.mp3",
+            relativePath: "voice.mp3",
+            content: "",
+            sizeBytes: 4096,
+            truncated: false,
+            isBinary: true,
+            language: "text",
+            imageDataUrl: null,
+            mediaKind: "audio",
+            mimeType: "audio/mpeg",
+          };
+        }
+        return {
+          path: "C:\\dev\\proj\\raw.bin",
+          relativePath: "raw.bin",
+          content: "",
+          sizeBytes: 128,
+          truncated: false,
+          isBinary: true,
+          language: "text",
+          imageDataUrl: null,
+        };
+      },
+    );
+
+    try {
+      const { container } = render(
+        <WorkspaceFilesView
+          sessionId="s-aud"
+          workspaceDir="C:\\dev\\proj"
+          requestedFile={{ path: "voice.mp3", nonce: 1 }}
+        />,
+      );
+
+      const audioEl = await waitFor(() => {
+        const el = container.querySelector("audio") as HTMLAudioElement | null;
+        expect(el).not.toBeNull();
+        return el!;
+      });
+
+      expect(audioEl).toHaveAttribute("controls");
+      expect(audioEl).toHaveAttribute("preload", "metadata");
+      expect(audioEl).toHaveAttribute(
+        "src",
+        "helix-media://localhost/sessions/s-aud/workspace-file-stream?path=voice.mp3",
+      );
+
+      // Trigger media playback / codec error -> fallback card appears
+      fireEvent.error(audioEl);
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(/Unable to play media inline/i);
+      expect(alert).toHaveTextContent(/\.mp3/i);
+      expect(alert).toHaveTextContent(/audio\/mpeg/i);
+
+      // Action buttons inside fallback card work
+      fireEvent.click(screen.getAllByRole("button", { name: "Open Externally" })[0]);
+      expect(api.openFileInDefaultApp).toHaveBeenCalledWith("C:\\dev\\proj\\voice.mp3");
+
+      fireEvent.click(screen.getAllByRole("button", { name: "Show in Explorer" })[0]);
+      expect(api.revealSessionWorkspaceFile).toHaveBeenCalledWith("s-aud", "voice.mp3");
+
+      fireEvent.click(screen.getAllByRole("button", { name: "Download" })[0]);
+      await waitFor(() => {
+        expect(api.downloadSessionWorkspaceFile).toHaveBeenCalledWith("s-aud", "voice.mp3");
+      });
+
+      // Retry restores the <audio> element
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => {
+        expect(container.querySelector("audio")).not.toBeNull();
+      });
+
+      // Non-media binary file still displays standard binary fallback
+      fireEvent.click(screen.getByRole("button", { name: /^files$/i }));
+      fireEvent.click(screen.getByText("raw.bin"));
+      await screen.findByText(/Binary file \(128 bytes\) — preview not available\./);
+    } finally {
+      if (prevTauri === undefined) {
+        delete win.__TAURI_INTERNALS__;
+      } else {
+        win.__TAURI_INTERNALS__ = prevTauri;
+      }
+      localStorage.removeItem("helix_active_backend");
+    }
+  });
+
+  it("builds authenticated remote HTTP stream URL for media files when connected to a remote backend", async () => {
+    localStorage.setItem("helix_device_id", "dev-remote-9");
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([
+        {
+          id: "rem-1",
+          name: "Linux Box",
+          url: "http://100.64.0.10:7878/",
+          token: "tok-secret-42",
+        },
+      ]),
+    );
+    localStorage.setItem("helix_active_backend", "rem-1");
+    vi.mocked(backend.isLocalBackend).mockReturnValue(false);
+    vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+
+    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValueOnce(["clips/test clip.webm"]);
+    vi.mocked(api.readSessionWorkspaceFile).mockResolvedValueOnce({
+      path: "/srv/proj/clips/test clip.webm",
+      relativePath: "clips/test clip.webm",
+      content: "",
+      sizeBytes: 512 * 1024,
+      truncated: false,
+      isBinary: true,
+      language: "text",
+      imageDataUrl: null,
+      mediaKind: "video",
+      mimeType: "video/webm",
+    });
+
+    try {
+      const { container } = render(
+        <WorkspaceFilesView
+          sessionId="s-rem"
+          workspaceDir="/srv/proj"
+          requestedFile={{ path: "clips/test clip.webm", nonce: 2 }}
+        />,
+      );
+
+      const videoEl = await waitFor(() => {
+        const el = container.querySelector("video") as HTMLVideoElement | null;
+        expect(el).not.toBeNull();
+        return el!;
+      });
+
+      expect(videoEl).toHaveAttribute(
+        "src",
+        "http://100.64.0.10:7878/api/sessions/s-rem/workspace-file-stream?path=clips%2Ftest%20clip.webm&token=tok-secret-42&deviceId=dev-remote-9",
+      );
+      expect(
+        screen.queryByRole("button", { name: "Open Externally" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Show in Explorer" }),
+      ).not.toBeInTheDocument();
+    } finally {
+      localStorage.removeItem("helix_remote_backends");
+      localStorage.removeItem("helix_active_backend");
+      localStorage.removeItem("helix_device_id");
+    }
   });
 });

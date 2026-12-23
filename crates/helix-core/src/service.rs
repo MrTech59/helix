@@ -7936,6 +7936,10 @@ pub struct WorkspaceFileContent {
     pub language: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_data_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
 }
 
 fn normalize_requested_workspace_path(raw: &str) -> String {
@@ -7993,6 +7997,43 @@ fn image_mime_for_path(path: &std::path::Path) -> Option<&'static str> {
         "bmp" => Some("image/bmp"),
         "ico" => Some("image/x-icon"),
         _ => None,
+    }
+}
+
+pub fn media_metadata_for_path(path: &std::path::Path) -> Option<(&'static str, &'static str)> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())?;
+    match ext.as_str() {
+        "mp4" => Some(("video", "video/mp4")),
+        "webm" => Some(("video", "video/webm")),
+        "mov" => Some(("video", "video/quicktime")),
+        "m4v" => Some(("video", "video/x-m4v")),
+        "ogv" => Some(("video", "video/ogg")),
+        "mkv" => Some(("video", "video/x-matroska")),
+        "mp3" => Some(("audio", "audio/mpeg")),
+        "wav" => Some(("audio", "audio/wav")),
+        "ogg" => Some(("audio", "audio/ogg")),
+        "m4a" => Some(("audio", "audio/mp4")),
+        "flac" => Some(("audio", "audio/flac")),
+        _ => None,
+    }
+}
+
+fn media_metadata_for_mime(mime: &str) -> Option<(&'static str, String)> {
+    let base = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if base.starts_with("video/") {
+        Some(("video", base))
+    } else if base.starts_with("audio/") {
+        Some(("audio", base))
+    } else {
+        None
     }
 }
 
@@ -8162,8 +8203,25 @@ pub fn read_workspace_file_at(
                 is_binary: true,
                 language: infer_language_from_path(&canonical),
                 image_data_url: Some(data_url),
+                media_kind: None,
+                mime_type: None,
             });
         }
+    }
+
+    if let Some((kind, mime)) = media_metadata_for_path(&canonical) {
+        return Ok(WorkspaceFileContent {
+            path: canonical.to_string_lossy().to_string(),
+            relative_path: rel,
+            content: String::new(),
+            size_bytes,
+            truncated: false,
+            is_binary: true,
+            language: infer_language_from_path(&canonical),
+            image_data_url: None,
+            media_kind: Some(kind.to_string()),
+            mime_type: Some(mime.to_string()),
+        });
     }
 
     let raw_bytes = std::fs::read(&canonical)
@@ -8192,6 +8250,8 @@ pub fn read_workspace_file_at(
         is_binary,
         language: infer_language_from_path(&canonical),
         image_data_url: None,
+        media_kind: None,
+        mime_type: None,
     })
 }
 
@@ -8504,8 +8564,28 @@ fn devin_attachment_to_workspace_content(
                 is_binary: true,
                 language: infer_language_from_path(name_path),
                 image_data_url: Some(data_url),
+                media_kind: None,
+                mime_type: None,
             };
         }
+    }
+
+    if let Some((kind, mime)) = media_metadata_for_path(name_path)
+        .map(|(k, m)| (k, m.to_string()))
+        .or_else(|| media_metadata_for_mime(&att.mime_type))
+    {
+        return WorkspaceFileContent {
+            path: requested_path.to_string(),
+            relative_path: att.name.clone(),
+            content: String::new(),
+            size_bytes: att.size_bytes,
+            truncated: false,
+            is_binary: true,
+            language: infer_language_from_path(name_path),
+            image_data_url: None,
+            media_kind: Some(kind.to_string()),
+            mime_type: Some(mime),
+        };
     }
 
     let truncated = att.bytes.len() > MAX_READ_BYTES;
@@ -8531,6 +8611,8 @@ fn devin_attachment_to_workspace_content(
         is_binary,
         language: infer_language_from_path(name_path),
         image_data_url: None,
+        media_kind: None,
+        mime_type: None,
     }
 }
 
@@ -8622,11 +8704,26 @@ pub async fn read_session_workspace_file_with_secrets(
                         .unwrap_or_else(|| remote.path.clone()),
                     None => remote.path.clone(),
                 };
+                let remote_path_ref = std::path::Path::new(&remote.path);
                 let language = if remote.language == "text" {
-                    infer_language_from_path(std::path::Path::new(&remote.path))
+                    infer_language_from_path(remote_path_ref)
                 } else {
                     remote.language
                 };
+                if let Some((kind, mime)) = media_metadata_for_path(remote_path_ref) {
+                    return Ok(WorkspaceFileContent {
+                        path: remote.path,
+                        relative_path: rel,
+                        content: String::new(),
+                        size_bytes: remote.size_bytes,
+                        truncated: false,
+                        is_binary: true,
+                        language,
+                        image_data_url: None,
+                        media_kind: Some(kind.to_string()),
+                        mime_type: Some(mime.to_string()),
+                    });
+                }
                 return Ok(WorkspaceFileContent {
                     path: remote.path,
                     relative_path: rel,
@@ -8636,6 +8733,8 @@ pub async fn read_session_workspace_file_with_secrets(
                     is_binary: remote.is_binary,
                     language,
                     image_data_url: remote.image_data_url,
+                    media_kind: None,
+                    mime_type: None,
                 });
             }
             Err(err) => {
@@ -8684,6 +8783,9 @@ pub fn strip_windows_verbatim_prefix(path: &std::path::Path) -> String {
 fn download_mime_for_path(path: &std::path::Path) -> String {
     if let Some(img) = image_mime_for_path(path) {
         return img.to_string();
+    }
+    if let Some((_, media_mime)) = media_metadata_for_path(path) {
+        return media_mime.to_string();
     }
     let ext = path
         .extension()
@@ -9010,6 +9112,326 @@ pub async fn read_session_workspace_file_for_download_with_secrets(
     }
 
     Err(current_agent_err.or(devin_err).unwrap_or(local_err))
+}
+
+/// Parses an RFC 7233/9110 HTTP `Range` header for a resource of `total_size` bytes.
+///
+/// - Returns `Ok(None)` if the header does not use the `bytes` range unit (ignored per RFC).
+/// - Returns `Ok(Some((start, end)))` for a satisfiable inclusive byte range `[start, end]`,
+///   clamping `end` to `total_size - 1`.
+/// - Returns `Err(())` for unsatisfiable or malformed `bytes=` ranges so callers can respond
+///   with `416 Range Not Satisfiable`.
+pub fn parse_http_byte_range(range_header: &str, total_size: u64) -> Result<Option<(u64, u64)>, ()> {
+    let trimmed = range_header.trim();
+    let Some((unit, spec_raw)) = trimmed.split_once('=') else {
+        return Ok(None);
+    };
+    if !unit.trim().eq_ignore_ascii_case("bytes") {
+        return Ok(None);
+    }
+    if total_size == 0 {
+        return Err(());
+    }
+    let spec = spec_raw.trim();
+    if spec.is_empty() || spec.contains(',') {
+        return Err(());
+    }
+    let Some((start_raw, end_raw)) = spec.split_once('-') else {
+        return Err(());
+    };
+    let start_str = start_raw.trim();
+    let end_str = end_raw.trim();
+
+    if start_str.is_empty() && end_str.is_empty() {
+        return Err(());
+    }
+
+    if start_str.is_empty() {
+        // Suffix range: bytes=-<suffix_length>
+        let suffix: u64 = end_str.parse().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        let start = total_size.saturating_sub(suffix);
+        return Ok(Some((start, total_size - 1)));
+    }
+
+    let start: u64 = start_str.parse().map_err(|_| ())?;
+    if start >= total_size {
+        return Err(());
+    }
+
+    if end_str.is_empty() {
+        return Ok(Some((start, total_size - 1)));
+    }
+
+    let end_parsed: u64 = end_str.parse().map_err(|_| ())?;
+    if start > end_parsed {
+        return Err(());
+    }
+    let end = end_parsed.min(total_size - 1);
+    Ok(Some((start, end)))
+}
+
+fn is_open_ended_byte_range(range_header: &str) -> bool {
+    let trimmed = range_header.trim();
+    let Some((unit, spec_raw)) = trimmed.split_once('=') else {
+        return false;
+    };
+    if !unit.trim().eq_ignore_ascii_case("bytes") {
+        return false;
+    }
+    let Some((start_raw, end_raw)) = spec_raw.trim().split_once('-') else {
+        return false;
+    };
+    !start_raw.trim().is_empty() && end_raw.trim().is_empty()
+}
+
+#[derive(Debug, Clone)]
+pub enum WorkspaceMediaSource {
+    LocalFile {
+        path: std::path::PathBuf,
+        size_bytes: u64,
+        mime_type: String,
+    },
+    InMemory {
+        bytes: Vec<u8>,
+        mime_type: String,
+    },
+}
+
+impl WorkspaceMediaSource {
+    pub fn size_bytes(&self) -> u64 {
+        match self {
+            Self::LocalFile { size_bytes, .. } => *size_bytes,
+            Self::InMemory { bytes, .. } => bytes.len() as u64,
+        }
+    }
+
+    pub fn mime_type(&self) -> &str {
+        match self {
+            Self::LocalFile { mime_type, .. } => mime_type,
+            Self::InMemory { mime_type, .. } => mime_type,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MediaRangeResponse {
+    Full {
+        bytes: Vec<u8>,
+        total_size: u64,
+        mime_type: String,
+    },
+    Partial {
+        bytes: Vec<u8>,
+        start: u64,
+        end: u64,
+        total_size: u64,
+        mime_type: String,
+    },
+    RangeNotSatisfiable {
+        total_size: u64,
+        mime_type: String,
+    },
+}
+
+pub async fn resolve_session_workspace_media_source(
+    db: &Db,
+    secret_store: Option<&crate::secrets::SecretStore>,
+    session_id: String,
+    path: String,
+) -> Result<WorkspaceMediaSource, String> {
+    const MAX_REMOTE_MEDIA_BYTES: u64 = 100 * 1024 * 1024;
+    let session = fetch_session(db, &session_id).await?;
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+
+    if crate::acp::devin_api::parse_devin_attachment_url(&path).is_some() {
+        let (att, devin_err) = download_devin_fallback_attachment(
+            db,
+            secret_store,
+            &session,
+            project.as_ref(),
+            &path,
+            MAX_REMOTE_MEDIA_BYTES,
+        )
+        .await;
+        if let Some(dl) = att {
+            let mime_type = if dl.mime_type.is_empty()
+                || dl.mime_type.eq_ignore_ascii_case("application/octet-stream")
+            {
+                download_mime_for_path(std::path::Path::new(&dl.name))
+            } else {
+                dl.mime_type
+            };
+            return Ok(WorkspaceMediaSource::InMemory {
+                bytes: dl.bytes,
+                mime_type,
+            });
+        }
+        return Err(devin_err.unwrap_or_else(|| {
+            format!("Failed to download Devin attachment '{}'", path)
+        }));
+    }
+
+    let (cwd, fallback) = resolve_session_workspace_dirs(db, &session_id).await?;
+    let local_err = match resolve_workspace_path_with_fallback(&cwd, fallback.as_deref(), &path, false) {
+        Ok(canonical) => {
+            let meta = std::fs::metadata(&canonical)
+                .map_err(|e| format!("Failed to stat '{}': {}", path, e))?;
+            return Ok(WorkspaceMediaSource::LocalFile {
+                size_bytes: meta.len(),
+                mime_type: download_mime_for_path(&canonical),
+                path: canonical,
+            });
+        }
+        Err(err) => {
+            if err.contains("outside the workspace directory") || err.contains("cannot be empty") {
+                return Err(err);
+            }
+            err
+        }
+    };
+
+    let remote_cwd = resolve_remote_unix_cwd(&session, project.as_ref());
+    let hermes_targets = resolve_hermes_fallback_targets(db, secret_store, &session).await;
+    let mut current_agent_err: Option<String> = None;
+
+    for target in hermes_targets {
+        let hermes_sid = if target.is_current_agent {
+            session.acp_session_id.as_deref()
+        } else {
+            None
+        };
+        match crate::acp::hermes_gateway::download_remote_file(
+            &target.config,
+            &path,
+            remote_cwd.as_deref(),
+            hermes_sid,
+            MAX_REMOTE_MEDIA_BYTES,
+        )
+        .await
+        {
+            Ok(remote) => {
+                let mime_type = if remote.mime_type.is_empty()
+                    || remote.mime_type.eq_ignore_ascii_case("application/octet-stream")
+                {
+                    download_mime_for_path(std::path::Path::new(&remote.name))
+                } else {
+                    remote.mime_type
+                };
+                return Ok(WorkspaceMediaSource::InMemory {
+                    bytes: remote.bytes,
+                    mime_type,
+                });
+            }
+            Err(err) => {
+                if target.is_current_agent {
+                    current_agent_err = Some(err);
+                }
+            }
+        }
+    }
+
+    let (devin_att, devin_err) = download_devin_fallback_attachment(
+        db,
+        secret_store,
+        &session,
+        project.as_ref(),
+        &path,
+        MAX_REMOTE_MEDIA_BYTES,
+    )
+    .await;
+    if let Some(dl) = devin_att {
+        let mime_type = if dl.mime_type.is_empty()
+            || dl.mime_type.eq_ignore_ascii_case("application/octet-stream")
+        {
+            download_mime_for_path(std::path::Path::new(&dl.name))
+        } else {
+            dl.mime_type
+        };
+        return Ok(WorkspaceMediaSource::InMemory {
+            bytes: dl.bytes,
+            mime_type,
+        });
+    }
+
+    Err(current_agent_err.or(devin_err).unwrap_or(local_err))
+}
+
+pub async fn read_media_source_range_chunk(
+    source: &WorkspaceMediaSource,
+    range_header: Option<&str>,
+    max_open_chunk_bytes: Option<u64>,
+) -> Result<MediaRangeResponse, String> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+    let total_size = source.size_bytes();
+    let mime_type = source.mime_type().to_string();
+
+    if let Some(raw_range) = range_header.map(str::trim).filter(|s| !s.is_empty()) {
+        match parse_http_byte_range(raw_range, total_size) {
+            Err(()) => {
+                return Ok(MediaRangeResponse::RangeNotSatisfiable {
+                    total_size,
+                    mime_type,
+                });
+            }
+            Ok(Some((start, mut end))) => {
+                if is_open_ended_byte_range(raw_range) {
+                    if let Some(cap) = max_open_chunk_bytes.filter(|c| *c > 0) {
+                        end = end
+                            .min(start.saturating_add(cap - 1))
+                            .min(total_size - 1);
+                    }
+                }
+                let len = end - start + 1;
+                let bytes = match source {
+                    WorkspaceMediaSource::LocalFile { path, .. } => {
+                        let mut file = tokio::fs::File::open(path)
+                            .await
+                            .map_err(|e| format!("Failed to open media file: {}", e))?;
+                        file.seek(std::io::SeekFrom::Start(start))
+                            .await
+                            .map_err(|e| format!("Failed to seek media file: {}", e))?;
+                        let mut buf = Vec::with_capacity(len.min(4 * 1024 * 1024) as usize);
+                        file.take(len)
+                            .read_to_end(&mut buf)
+                            .await
+                            .map_err(|e| format!("Failed to read media chunk: {}", e))?;
+                        buf
+                    }
+                    WorkspaceMediaSource::InMemory { bytes, .. } => {
+                        bytes[start as usize..=end as usize].to_vec()
+                    }
+                };
+                return Ok(MediaRangeResponse::Partial {
+                    bytes,
+                    start,
+                    end,
+                    total_size,
+                    mime_type,
+                });
+            }
+            Ok(None) => {}
+        }
+    }
+
+    let bytes = match source {
+        WorkspaceMediaSource::LocalFile { path, .. } => tokio::fs::read(path)
+            .await
+            .map_err(|e| format!("Failed to read media file: {}", e))?,
+        WorkspaceMediaSource::InMemory { bytes, .. } => bytes.clone(),
+    };
+
+    Ok(MediaRangeResponse::Full {
+        bytes,
+        total_size,
+        mime_type,
+    })
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
