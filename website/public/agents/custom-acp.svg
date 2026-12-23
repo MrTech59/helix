@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <title>Custom ACP</title>
+  <circle cx="12" cy="12" r="9.5" fill="#0b1526" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="3 2.5"/>
+  <circle cx="12" cy="12" r="3" fill="#00d9ff"/>
+  <path d="M12 5V8.5M12 15.5V19M5 12H8.5M15.5 12H19" stroke="#7dd3fc" stroke-width="1.8" stroke-linecap="round"/>
+</svg>

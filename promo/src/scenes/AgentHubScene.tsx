@@ -424,7 +424,7 @@ export const AgentHubScene: React.FC<AgentHubSceneProps> = ({ format }) => {
                     fontFamily: FONTS.display,
                     fontWeight: 800,
                     fontSize: isVertical ? 50 : 48,
-                    lineHeight: 1.06,
+                    lineHeight: 1.14,
                     letterSpacing: "-0.03em",
                     color: BRAND.textPrimary,
                     textAlign: isVertical ? "center" : "left",

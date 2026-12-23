@@ -1,0 +1,256 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  createPileBody,
+  stepAgentPilePhysics,
+  triggerTilePop,
+} from '../src/lib/agentPilePhysics.ts';
+import {
+  clamp,
+  computeCenteredScrollTop,
+  computeHeroStageMetrics,
+  computeOrbitNodePose,
+  computeRelayStages,
+  easeInOutCubic,
+  easeOutCubic,
+  lerp,
+  segmentProgress,
+} from '../src/lib/landingMotion.ts';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const websiteRoot = path.resolve(__dirname, '..');
+const distHtmlPath = path.join(websiteRoot, 'dist', 'index.html');
+
+test('math helpers clamp, lerp, ease, and segment progress safely', () => {
+  assert.equal(clamp(-2, 0, 1), 0);
+  assert.equal(clamp(4, 0, 1), 1);
+  assert.equal(clamp(Number.NaN, 0, 1), 0);
+  assert.equal(lerp(10, 20, 0.5), 15);
+  assert.equal(easeOutCubic(0), 0);
+  assert.equal(easeOutCubic(1), 1);
+  assert.equal(easeInOutCubic(0.5), 0.5);
+  assert.ok(Math.abs(segmentProgress(0.25, 0.2, 0.4) - 0.25) < 1e-9);
+  assert.equal(segmentProgress(0.1, 0.2, 0.4), 0);
+  assert.equal(segmentProgress(0.8, 0.2, 0.4), 1);
+});
+
+test('computeOrbitNodePose orbits on ellipses and collapses cleanly into Helix core', () => {
+  const orbiting = computeOrbitNodePose({
+    index: 0,
+    total: 5,
+    ring: 'inner',
+    timeSec: 0,
+    collapse: 0,
+    radiusX: 400,
+    radiusY: 160,
+  });
+
+  const hovered = computeOrbitNodePose({
+    index: 0,
+    total: 5,
+    ring: 'inner',
+    timeSec: 0,
+    collapse: 0,
+    radiusX: 400,
+    radiusY: 160,
+    isHovered: true,
+  });
+
+  const collapsed = computeOrbitNodePose({
+    index: 0,
+    total: 5,
+    ring: 'inner',
+    timeSec: 0,
+    collapse: 1,
+    radiusX: 400,
+    radiusY: 160,
+  });
+
+  const distOrbit = Math.hypot(orbiting.x, orbiting.y);
+  const distCollapsed = Math.hypot(collapsed.x, collapsed.y);
+
+  assert.ok(distOrbit > 100, `Expected orbiting node away from center, got ${distOrbit}`);
+  assert.ok(distCollapsed < 20, `Expected collapsed node near center, got ${distCollapsed}`);
+  assert.equal(orbiting.opacity, 1);
+  assert.equal(collapsed.opacity, 0);
+  assert.ok(hovered.scale > orbiting.scale, 'Hovered node should lift smoothly');
+});
+
+test('computeHeroStageMetrics transitions from orbit to shockwave to flat 3D workspace', () => {
+  const start = computeHeroStageMetrics(0);
+  const peak = computeHeroStageMetrics(0.52);
+  const end = computeHeroStageMetrics(1);
+
+  assert.equal(start.collapseProgress, 0);
+  assert.equal(start.workspaceReveal, 0);
+  assert.equal(start.orbitLayerOpacity, 1);
+  assert.equal(start.workspaceRotateX, 22);
+
+  assert.ok(peak.collapseProgress > 0.9, 'Orbit should nearly finish collapsing by mid-scroll');
+  assert.ok(peak.shockwaveProgress > 0.2, 'Shockwave should fire at collapse climax');
+
+  assert.equal(end.collapseProgress, 1);
+  assert.equal(end.workspaceReveal, 1);
+  assert.equal(end.workspaceRotateX, 0);
+  assert.equal(end.workspaceTranslateY, 0);
+  assert.equal(end.workspaceScale, 1);
+  assert.equal(end.orbitLayerOpacity, 0);
+});
+
+test('computeRelayStages activates all four Agent Teamwork stages sequentially', () => {
+  const early = computeRelayStages(0.12);
+  assert.equal(early.length, 4);
+  assert.ok(early[0].progress > 0, 'Planner should activate first');
+  assert.equal(early[2].progress, 0, 'Remote tester should not activate yet');
+
+  const mid = computeRelayStages(0.66);
+  assert.equal(mid[0].isComplete, true);
+  assert.equal(mid[1].isComplete, true);
+  assert.ok(mid[2].progress > 0.3, 'Tester stage should be illuminating mid-scroll');
+
+  const done = computeRelayStages(1);
+  for (const stage of done) {
+    assert.equal(stage.isComplete, true, `Stage ${stage.id} should complete at scroll end`);
+  }
+});
+
+test('all ACP agent SVG assets exist in website/public/agents and website/dist/agents', () => {
+  const expectedIcons = [
+    'antigravity.svg',
+    'claude.svg',
+    'deepseek.svg',
+    'devin.svg',
+    'gemini.svg',
+    'hermes.svg',
+    'openai.svg',
+    'opencode.svg',
+    'jcode.svg',
+    'omp.svg',
+    'custom-acp.svg',
+  ];
+
+  for (const icon of expectedIcons) {
+    const pubPath = path.join(websiteRoot, 'public', 'agents', icon);
+    const distPath = path.join(websiteRoot, 'dist', 'agents', icon);
+    assert.ok(fs.existsSync(pubPath), `Missing public icon: ${icon}`);
+    assert.ok(fs.existsSync(distPath), `Missing built dist icon: ${icon}`);
+  }
+});
+
+test('prerendered landing page HTML includes orbital ACP agents, interactive sections, and videos', () => {
+  assert.ok(fs.existsSync(distHtmlPath), 'website/dist/index.html must exist (run npm run build)');
+  const html = fs.readFileSync(distHtmlPath, 'utf-8');
+
+  // Hero & orbital collapse centerpiece
+  assert.ok(html.includes('Every Coding Agent.'), 'Hero headline line 1 missing');
+  assert.ok(html.includes('Collapsed into Helix.'), 'Hero headline line 2 missing');
+  assert.ok(html.includes('Collapse into Helix'), 'Interactive collapse button missing');
+  assert.ok(html.includes('HELIX CORE'), 'Helix Core center emblem label missing');
+
+  // All 12 flagship ACP agent profiles rendered in SSR
+  for (const agentName of [
+    'Claude Code',
+    'Codex',
+    'Antigravity',
+    'Gemini CLI',
+    'Devin Cloud',
+    'OpenCode',
+    'Hermes',
+    'DeepSeek',
+    'Devin CLI',
+    'Jcode',
+    'Oh My Pi',
+    'Custom ACP',
+  ]) {
+    assert.ok(html.includes(agentName), `Missing ACP agent in rendered HTML: ${agentName}`);
+  }
+
+  // Interactive sections & anchor IDs expected by Navbar & Footer
+  for (const anchorId of [
+    'id="hero"',
+    'id="agents"',
+    'id="teamwork-relay"',
+    'id="promo-cinema"',
+    'id="demos"',
+    'id="capabilities"',
+    'id="quickstart"',
+    'id="faq"',
+  ]) {
+    assert.ok(html.includes(anchorId), `Missing expected section anchor: ${anchorId}`);
+  }
+
+  // Key interactive features
+  assert.ok(html.includes('session/set_config_option'), 'Live /model hot-swap simulator missing');
+  assert.ok(html.includes('Mix agents across worktrees'), 'Teamwork relay heading missing');
+  assert.ok(html.includes('Close the laptop.'), 'Remote headless & Mobile PWA heading missing');
+  assert.ok(html.includes('Live Theme Preview'), 'Interactive Helix Theme preview missing');
+  assert.ok(html.includes('Your agents deserve'), 'Final kinetic CTA missing');
+
+  // All 4 showcase videos remain properly embedded with posters and VTT captions
+  for (const videoFile of [
+    'helix-promo.mp4',
+    'demo-unified-harness.mp4',
+    'demo-agent-teamwork.mp4',
+    'demo-remote-headless.mp4',
+  ]) {
+    assert.ok(html.includes(`/helix/media/${videoFile}`), `Missing video embed: ${videoFile}`);
+  }
+});
+
+test('gradient bg-clip-text display headings include descender padding so glyphs never clip', () => {
+  const html = fs.readFileSync(distHtmlPath, 'utf-8');
+  const clipMatches = html.match(/class="[^"]*bg-clip-text[^"]*"/g) || [];
+  assert.ok(clipMatches.length >= 5, `Expected at least 5 bg-clip-text headings, found ${clipMatches.length}`);
+  for (const cls of clipMatches) {
+    assert.ok(
+      cls.includes('pb-[') || cls.includes('pb-2'),
+      `bg-clip-text class missing descender bottom padding: ${cls}`
+    );
+  }
+});
+
+test('rendered landing page contains no em dashes', () => {
+  const html = fs.readFileSync(distHtmlPath, 'utf-8');
+  assert.equal(html.includes('—'), false, 'Landing page HTML should not contain em dashes');
+});
+
+test('computeCenteredScrollTop centers sections that fit below sticky header and falls back cleanly', () => {
+  // Section of height 700px inside 900px viewport with 56px header -> available 844px, extra 144px -> 72px margin
+  assert.equal(computeCenteredScrollTop(5000, 700, 900, 56, 12), 5000 - 56 - 72);
+  // Section taller than viewport -> align neatly below header with minTopPadding
+  assert.equal(computeCenteredScrollTop(5000, 1000, 800, 56, 12), 5000 - 56 - 12);
+  // Never scroll to a negative offset
+  assert.equal(computeCenteredScrollTop(20, 400, 900, 56, 12), 0);
+});
+
+test('agent pile physics reacts to cursor sweep, collides neighbors, and springs home cleanly', () => {
+  const a = createPileBody('claude', 120, 180, 80, -10);
+  const b = createPileBody('codex', 190, 180, 80, 8);
+  const bounds = { width: 480, height: 248 };
+
+  // Fast mouse sweep through tile A imparts momentum and glow
+  const activePointer = { active: true, x: 112, y: 184, vx: 650, vy: -220, draggingId: null };
+  for (let i = 0; i < 6; i++) {
+    stepAgentPilePhysics([a, b], activePointer, bounds, 1 / 60);
+  }
+  assert.ok(Math.hypot(a.vx, a.vy) > 40, 'Swept tile should gain noticeable velocity');
+  assert.ok(a.glow > 0.2, 'Swept tile should illuminate');
+
+  // Click pop bounces tile upward and spins it
+  triggerTilePop(b, -1);
+  assert.ok(b.vy < -200, 'Popped tile should launch upward');
+  assert.ok(b.angularVelocity < -3, 'Popped tile should spin');
+
+  // After pointer leaves, spring smoothly brings tiles back home and keeps them within bounds
+  const idlePointer = { active: false, x: 0, y: 0, vx: 0, vy: 0, draggingId: null };
+  for (let i = 0; i < 240; i++) {
+    stepAgentPilePhysics([a, b], idlePointer, bounds, 1 / 60);
+    assert.ok(a.x >= a.radius && a.x <= bounds.width - a.radius, 'Tile A stays inside X bounds');
+    assert.ok(b.y >= b.radius && b.y <= bounds.height - b.radius, 'Tile B stays inside Y bounds');
+  }
+  assert.ok(Math.hypot(a.x - a.homeX, a.y - a.homeY) < 4, 'Tile A should settle back home');
+  assert.ok(Math.hypot(b.x - b.homeX, b.y - b.homeY) < 4, 'Tile B should settle back home');
+});

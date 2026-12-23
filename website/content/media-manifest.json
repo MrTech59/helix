@@ -6,7 +6,7 @@
     "videos": 4,
     "posters": 4,
     "screenshots": 10,
-    "totalBytes": 19234157
+    "totalBytes": 24331235
   },
   "assets": [
     {
@@ -18,8 +18,8 @@
       "height": 1080,
       "durationSec": 68.01,
       "codec": "h264",
-      "sizeBytes": 12417730,
-      "sizeKB": 12127,
+      "sizeBytes": 16500785,
+      "sizeKB": 16114,
       "usedIn": [
         "landing.md"
       ],
@@ -32,8 +32,8 @@
       "type": "poster",
       "width": 1920,
       "height": 1080,
-      "sizeBytes": 610506,
-      "sizeKB": 596,
+      "sizeBytes": 1624529,
+      "sizeKB": 1586,
       "usedIn": [
         "landing.md"
       ],

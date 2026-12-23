@@ -8,6 +8,7 @@
     "build": "vite build && vite build --ssr src/entry-server.tsx --outDir dist-ssr && node scripts/prerender.mjs",
     "preview": "vite preview --port 4173",
     "typecheck": "tsc --noEmit",
+    "test": "node --test tests/landing.test.mjs",
     "verify": "node scripts/verify-build.mjs"
   },
   "dependencies": {

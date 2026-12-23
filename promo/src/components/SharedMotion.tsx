@@ -289,6 +289,7 @@ export const KineticHeadline: React.FC<KineticHeadlineProps> = ({
         });
         const y = interpolate(lineProgress, [0, 1], [34, 0]);
         const isAccent = accentLineIndex === index;
+        const descenderPad = Math.max(8, Math.round(resolvedSize * 0.16));
 
         return (
           <div
@@ -297,13 +298,17 @@ export const KineticHeadline: React.FC<KineticHeadlineProps> = ({
               fontFamily: FONTS.display,
               fontWeight: 800,
               fontSize: resolvedSize,
-              lineHeight: 1.06,
+              lineHeight: 1.15,
               letterSpacing: "-0.035em",
+              paddingBottom: descenderPad,
+              marginBottom: -descenderPad,
+              paddingInline: 2,
               opacity: lineProgress,
               transform: `translateY(${y}px)`,
               ...(isAccent
                 ? {
                     backgroundImage: accentGradient,
+                    backgroundClip: "text",
                     WebkitBackgroundClip: "text",
                     WebkitTextFillColor: "transparent",
                   }
