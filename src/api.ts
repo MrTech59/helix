@@ -1,6 +1,7 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import {
   backendInvoke as invoke,
+  backendListen,
   getActiveRemoteBackend,
   getDeviceId,
   isLocalBackend,
@@ -38,6 +39,7 @@ import type {
   CronPreviewResult,
   CrossProjectPullRequestFilter,
   CrossProjectPullRequestPage,
+  CrossProjectQueuedTask,
   DetectedAcpAgent,
   DetectedRepository,
   DetectedShell,
@@ -61,6 +63,7 @@ import type {
   GeneratedPrDraft,
   GenerateTeamPresetInput,
   GeneratedTeamPreset,
+  GlobalTaskQueueState,
   HandoffSessionWorkerInput,
   HindsightBank,
   ImportExternalSessionItem,
@@ -95,14 +98,17 @@ import type {
   PrFilterState,
   PrViewState,
   Project,
+  ProjectActivitySummary,
   ProjectDevinConfig,
   ProjectGitBranches,
+  ProjectLifecycleStatus,
   ProjectNodeMapping,
   ProjectSourceControl,
   ProjectTaskQueueConfig,
   QueuedTask,
   TaskDiffDetail,
   UpdateAutomationInput,
+  UpdateProjectMetadataInput,
   UpdateProjectTaskQueueConfigInput,
   UpdateQueuedTaskInput,
   AttachmentCleanupStats,
@@ -215,6 +221,7 @@ export const updateProject = (
   defaultAgentConnectionId: string | null = null,
   defaultConfigOptions?: string,
   permissionPolicy?: PermissionPolicy,
+  metadata?: UpdateProjectMetadataInput,
 ): Promise<Project> =>
   invoke("update_project", {
     id,
@@ -225,7 +232,45 @@ export const updateProject = (
     defaultAgentConnectionId,
     defaultConfigOptions: defaultConfigOptions ?? null,
     permissionPolicy: permissionPolicy ?? null,
+    ...(metadata?.lifecycleStatus !== undefined
+      ? { lifecycleStatus: metadata.lifecycleStatus }
+      : {}),
+    ...(metadata?.pinned !== undefined ? { pinned: metadata.pinned } : {}),
+    ...(metadata?.groupName !== undefined
+      ? { groupName: metadata.groupName }
+      : {}),
+    ...(metadata?.sortOrder !== undefined
+      ? { sortOrder: metadata.sortOrder }
+      : {}),
+    ...(metadata?.accentColor !== undefined
+      ? { accentColor: metadata.accentColor }
+      : {}),
   });
+
+export const updateProjectMetadata = (
+  id: string,
+  input: UpdateProjectMetadataInput,
+): Promise<Project> => invoke("update_project_metadata", { id, input });
+
+export const setProjectLifecycleStatus = (
+  id: string,
+  lifecycleStatus: ProjectLifecycleStatus,
+): Promise<Project> =>
+  invoke("set_project_lifecycle_status", { id, lifecycleStatus });
+
+export const setProjectPinned = (
+  id: string,
+  pinned: boolean,
+): Promise<Project> => invoke("set_project_pinned", { id, pinned });
+
+export const setProjectGroup = (
+  id: string,
+  groupName?: string | null,
+): Promise<Project> =>
+  invoke("set_project_group", { id, groupName: groupName ?? null });
+
+export const reorderProjects = (projectIds: string[]): Promise<Project[]> =>
+  invoke("reorder_projects", { projectIds });
 
 export const deleteProject = (id: string): Promise<void> =>
   invoke("delete_project", { id });
@@ -2514,3 +2559,63 @@ export const processTaskQueueNow = (
   projectId?: string | null,
 ): Promise<QueuedTask[]> =>
   invoke("process_task_queue_now", { projectId: projectId ?? null });
+
+// Mission Control: Project Activity Rollup & Cross-Project Task Queue (#37)
+export const PROJECT_ACTIVITY_UPDATED_EVENT = "project:activity_updated";
+export const TASK_QUEUE_GLOBAL_STATE_UPDATED_EVENT =
+  "task-queue-global-state-updated";
+
+export const getProjectActivityRollup = (): Promise<ProjectActivitySummary[]> =>
+  invoke("get_project_activity_rollup");
+
+export const getProjectActivitySummary = (
+  projectId: string,
+): Promise<ProjectActivitySummary> =>
+  invoke("get_project_activity_summary", { projectId });
+
+export const listAllQueuedTasks = (params?: {
+  statuses?: string[] | null;
+  projectId?: string | null;
+}): Promise<CrossProjectQueuedTask[]> =>
+  invoke("list_all_queued_tasks", {
+    ...(params?.statuses !== undefined ? { statuses: params.statuses } : {}),
+    ...(params?.projectId !== undefined ? { projectId: params.projectId } : {}),
+  });
+
+export const getGlobalTaskQueueState = (): Promise<GlobalTaskQueueState> =>
+  invoke("get_global_task_queue_state");
+
+export const pauseAllTaskQueues = (): Promise<GlobalTaskQueueState> =>
+  invoke("pause_all_task_queues");
+
+export const resumeAllTaskQueues = (): Promise<GlobalTaskQueueState> =>
+  invoke("resume_all_task_queues");
+
+export const setGlobalTaskQueuePaused = (
+  paused: boolean,
+): Promise<GlobalTaskQueueState> =>
+  invoke("set_global_task_queue_paused", { paused });
+
+export const onProjectActivityUpdated = (
+  handler: (summary: ProjectActivitySummary) => void,
+): Promise<() => void> =>
+  backendListen<ProjectActivitySummary>(
+    PROJECT_ACTIVITY_UPDATED_EVENT,
+    (event) => {
+      if (event.payload) {
+        handler(event.payload);
+      }
+    },
+  );
+
+export const onGlobalTaskQueueStateUpdated = (
+  handler: (state: GlobalTaskQueueState) => void,
+): Promise<() => void> =>
+  backendListen<GlobalTaskQueueState>(
+    TASK_QUEUE_GLOBAL_STATE_UPDATED_EVENT,
+    (event) => {
+      if (event.payload) {
+        handler(event.payload);
+      }
+    },
+  );

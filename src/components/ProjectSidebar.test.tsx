@@ -211,8 +211,9 @@ describe("ProjectSidebar", () => {
     expect(serverBtn.className).toContain("h-7");
     expect(serverBtn).toHaveTextContent("windows (127.0.0.1)");
 
-    // Top-level bottom bar has only the minimal 4 icon buttons (Pull Requests, Usage Report, More, Settings)
-    for (const name of ["Pull Requests", "Usage Report", "More", "Settings"]) {
+    // Top-level bottom bar has the minimal icon buttons (Usage Report, More, Settings),
+    // while Pull Requests lives in the top Workspace Nav.
+    for (const name of ["Usage Report", "More", "Settings"]) {
       const btn = screen.getByRole("button", { name });
       expect(btn.className).toContain("h-7");
       expect(btn.className).toContain("w-7");
@@ -1764,5 +1765,164 @@ describe("ProjectSidebar", () => {
       screen.queryByTestId("sidebar-worker-badge-s-local"),
     ).not.toBeInTheDocument();
     expect(screen.getByText("Local refactor (Linux)")).toBeInTheDocument();
+  });
+
+  it("renders Workspace Nav, project health counters, pinned/grouped/paused/archived organization, sort modes, and context menu actions", async () => {
+    const user = userEvent.setup();
+    const onOpenMissionControl = vi.fn();
+    const onOpenPullRequests = vi.fn();
+    const onTogglePinProject = vi.fn();
+    const onSetProjectLifecycle = vi.fn();
+    const onSetProjectGroup = vi.fn();
+
+    const projects: Project[] = [
+      {
+        id: "p-pinned",
+        name: "Pinned Core",
+        description: "",
+        instructions: "",
+        working_dir: "C:\\core",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        lifecycle_status: "active",
+        pinned: true,
+        group_name: null,
+        sort_order: 2,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-02T00:00:00Z",
+      },
+      {
+        id: "p-work",
+        name: "Backend API",
+        description: "",
+        instructions: "",
+        working_dir: "C:\\api",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        lifecycle_status: "paused",
+        pinned: false,
+        group_name: "Work",
+        sort_order: 1,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-03T00:00:00Z",
+      },
+      {
+        id: "p-archived",
+        name: "Legacy CLI",
+        description: "",
+        instructions: "",
+        working_dir: "C:\\legacy",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        lifecycle_status: "archived",
+        pinned: false,
+        group_name: null,
+        sort_order: 3,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    render(
+      <ProjectSidebar
+        projects={projects}
+        sessionsByProject={{}}
+        standaloneSessions={[]}
+        selectedProjectId={null}
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{}}
+        projectActivityById={{
+          "p-pinned": {
+            projectId: "p-pinned",
+            lifecycleStatus: "active",
+            pinned: true,
+            groupName: null,
+            sortOrder: 2,
+            accentColor: null,
+            runningSessionsCount: 1,
+            runningTasksCount: 1,
+            queuedTasksCount: 3,
+            needsReviewTasksCount: 1,
+            pendingPermissionsCount: 1,
+            needsAttentionCount: 2,
+            lastActivityAt: "2026-01-03T00:00:00Z",
+            autoStart: true,
+            maxConcurrency: 2,
+            healthState: "needs_you",
+            activeSessions: [],
+            runningTasks: [],
+            needsReviewTasks: [],
+            pendingPermissions: [],
+          },
+        }}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenBackends={vi.fn()}
+        onOpenMissionControl={onOpenMissionControl}
+        isMissionControlActive={true}
+        missionControlBadgeCount={2}
+        onOpenPullRequests={onOpenPullRequests}
+        pullRequestBadgeCount={4}
+        onTogglePinProject={onTogglePinProject}
+        onSetProjectLifecycle={onSetProjectLifecycle}
+        onSetProjectGroup={onSetProjectGroup}
+        activeBackendLabel="Local"
+        darkMode={false}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    // Workspace Nav below CTA
+    const nav = screen.getByTestId("sidebar-workspace-nav");
+    expect(nav).toBeInTheDocument();
+    expect(screen.getByTestId("mission-control-attention-badge")).toHaveTextContent("2");
+    expect(screen.getByTestId("pr-review-badge")).toHaveTextContent("4");
+    await user.click(screen.getByRole("button", { name: "Mission Control" }));
+    expect(onOpenMissionControl).toHaveBeenCalledTimes(1);
+
+    // Compact collapsed health counters on p-pinned
+    expect(screen.getByTestId("project-health-attention-p-pinned")).toHaveTextContent("2");
+    expect(screen.getByTestId("project-health-running-p-pinned")).toHaveTextContent("2");
+    expect(screen.getByTestId("project-health-queued-p-pinned")).toHaveTextContent("3");
+
+    // Pinned section & Group folder & Paused badge
+    expect(screen.getByTestId("sidebar-pinned-projects")).toHaveTextContent("Pinned Core");
+    expect(screen.getByTestId("sidebar-project-group-Work")).toHaveTextContent("Backend API");
+    expect(screen.getByTestId("project-paused-badge-p-work")).toHaveTextContent("Paused");
+
+    // Archived project is hidden until Archived toggle is expanded
+    expect(screen.queryByText("Legacy CLI")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Archived/i }));
+    expect(screen.getByText("Legacy CLI")).toBeInTheDocument();
+
+    // Sort menu switches sort mode
+    await user.click(screen.getByRole("button", { name: "Sort projects" }));
+    await user.click(screen.getByRole("menuitemradio", { name: "Name" }));
+    expect(localStorage.getItem("helix_sidebar_project_sort")).toBe("name");
+
+    // Project context menu actions (Pin/Unpin, Resume, Archive, Move to Group)
+    await user.click(screen.getByRole("button", { name: "Project actions for Backend API" }));
+    await user.click(screen.getByRole("menuitem", { name: "Resume project" }));
+    expect(onSetProjectLifecycle).toHaveBeenCalledWith(projects[1], "active");
+
+    await user.click(screen.getByRole("button", { name: "Project actions for Pinned Core" }));
+    await user.click(screen.getByRole("menuitem", { name: "Unpin project" }));
+    expect(onTogglePinProject).toHaveBeenCalledWith(projects[0]);
+
+    await user.click(screen.getByRole("button", { name: "Project actions for Pinned Core" }));
+    await user.click(screen.getByRole("menuitem", { name: "Move to Group…" }));
+    const groupInput = screen.getByLabelText("Group name");
+    await user.type(groupInput, "Infra");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(onSetProjectGroup).toHaveBeenCalledWith(projects[0], "Infra");
   });
 });

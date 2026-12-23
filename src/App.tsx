@@ -4,12 +4,9 @@ import {
   AlertTriangle,
   Bot,
   Download,
-  FolderKanban,
   GripVertical,
-  MessageSquarePlus,
   Plus,
   Server,
-  Users,
   X,
 } from "lucide-react";
 import {
@@ -26,6 +23,7 @@ import {
   disconnectSessionAcp,
   focusSessionWindow,
   getCustomThemes,
+  getProjectActivityRollup,
   getSession,
   getUiPreferences,
   getUiSettings,
@@ -40,12 +38,16 @@ import {
   listWorkerNodes,
   nativeBrowserClose,
   nativeBrowserHide,
+  onProjectActivityUpdated,
   openSessionWindow,
   removeTagFromSession,
   respondAppControl,
   saveCustomThemes,
   sendPrompt,
   setPinnedSessions,
+  setProjectGroup,
+  setProjectLifecycleStatus,
+  setProjectPinned,
   togglePinSession as apiTogglePinSession,
   updateProject,
   updateProjectMcpServers,
@@ -76,6 +78,8 @@ import type {
   NativeBrowserAgentOpenPayload,
   PermissionRequestEvent,
   Project,
+  ProjectActivitySummary,
+  ProjectLifecycleStatus,
   Session,
   SessionSearchHit,
   Tag,
@@ -129,6 +133,7 @@ import ProjectCreateModal, {
 import ProjectWorkerSyncModal from "./components/ProjectWorkerSyncModal";
 import PullRemoteProjectModal from "./components/PullRemoteProjectModal";
 import ProjectDetail from "./components/ProjectDetail";
+import MissionControlView from "./components/MissionControlView";
 import ProjectSidebar, {
   isTeamworkStatusWorking,
   type SessionActivity,
@@ -261,6 +266,10 @@ function App() {
   const [openPrTabs, setOpenPrTabs] = useState<PullRequestWorkspaceTab[]>([]);
   const [prReviewBadgeCount, setPrReviewBadgeCount] = useState<number>(0);
   const [focusedPrTabId, setFocusedPrTabId] = useState<string | null>(null);
+  const [showMissionControl, setShowMissionControl] = useState<boolean>(false);
+  const [projectActivityById, setProjectActivityById] = useState<
+    Record<string, ProjectActivitySummary>
+  >({});
   const detachedSessionIdsRef = useRef<Set<string>>(new Set());
   const pendingIdleCloseNativeBrowserIdsRef = useRef<Set<string>>(new Set());
   const visibleSessionIdsRef = useRef<Set<string>>(new Set());
@@ -1748,6 +1757,7 @@ function App() {
     );
     setFocusedProjectTabId(projectId);
     setFocusedPrTabId(null);
+    setShowMissionControl(false);
     void refreshProjectSessions(projectId);
     if (isMobile) setSidebarOpen(false);
   };
@@ -1897,6 +1907,39 @@ function App() {
     setProjects((prev) =>
       prev.map((p) => (p.id === updated.id ? updated : p)),
     );
+  };
+
+  const handleTogglePinProject = async (project: Project) => {
+    try {
+      const updated = await setProjectPinned(project.id, !project.pinned);
+      handleProjectUpdated(updated);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSetProjectLifecycle = async (
+    project: Project,
+    status: ProjectLifecycleStatus,
+  ) => {
+    try {
+      const updated = await setProjectLifecycleStatus(project.id, status);
+      handleProjectUpdated(updated);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSetProjectGroup = async (
+    project: Project,
+    groupName: string | null,
+  ) => {
+    try {
+      const updated = await setProjectGroup(project.id, groupName);
+      handleProjectUpdated(updated);
+    } catch {
+      // ignore
+    }
   };
 
   const handleProjectDeleted = (id: string) => {
@@ -2180,6 +2223,7 @@ function App() {
       });
       setFocusedPrTabId(null);
       setFocusedProjectTabId(null);
+      setShowMissionControl(false);
       setFocusedSessionId(session.id);
       if (mode === "focus") {
         requestComposerFocus(session.id);
@@ -2803,6 +2847,7 @@ function App() {
     );
     setFocusedPrTabId(inboxId);
     setFocusedProjectTabId(null);
+    setShowMissionControl(false);
     if (isMobile) setSidebarOpen(false);
   }, [isMobile]);
 
@@ -2829,10 +2874,65 @@ function App() {
       });
       setFocusedPrTabId(tabId);
       setFocusedProjectTabId(null);
+      setShowMissionControl(false);
       if (isMobile) setSidebarOpen(false);
     },
     [isMobile],
   );
+
+  const handleActivityRollupChange = useCallback(
+    (summaries: ProjectActivitySummary[]) => {
+      const next: Record<string, ProjectActivitySummary> = {};
+      for (const s of summaries) next[s.projectId] = s;
+      setProjectActivityById(next);
+    },
+    [],
+  );
+
+  const openMissionControl = useCallback(() => {
+    setFocusedPrTabId(null);
+    setFocusedProjectTabId(null);
+    setShowMissionControl(true);
+    if (isMobile) setSidebarOpen(false);
+  }, [isMobile]);
+
+  useEffect(() => {
+    if (needsWebPairing) return;
+    let active = true;
+    if (typeof getProjectActivityRollup === "function") {
+      void Promise.resolve(getProjectActivityRollup())
+        .then((summaries) => {
+          if (!active || !Array.isArray(summaries)) return;
+          const next: Record<string, ProjectActivitySummary> = {};
+          for (const s of summaries) {
+            next[s.projectId] = s;
+          }
+          setProjectActivityById(next);
+        })
+        .catch(() => {});
+    }
+    let unlisten: (() => void) | null = null;
+    if (typeof onProjectActivityUpdated === "function") {
+      void Promise.resolve(
+        onProjectActivityUpdated((summary) => {
+          if (!active || !summary?.projectId) return;
+          setProjectActivityById((prev) => ({
+            ...prev,
+            [summary.projectId]: summary,
+          }));
+        }),
+      )
+        .then((fn) => {
+          if (active) unlisten = fn;
+          else if (typeof fn === "function") fn();
+        })
+        .catch(() => {});
+    }
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, [needsWebPairing, activeBackendId, projects.length]);
 
   const closePrTab = useCallback((tabId: string) => {
     setOpenPrTabs((prev) => {
@@ -3243,6 +3343,16 @@ function App() {
     if (isMobile) setSidebarOpen(false);
   };
 
+  const missionControlAttentionCount = Object.values(projectActivityById).reduce(
+    (sum, s) => sum + (s?.needsAttentionCount ?? 0),
+    0,
+  );
+  const isMissionControlActive =
+    showMissionControl ||
+    (!focusedPrTab &&
+      !(showProjectDetail && focusedProjectTab) &&
+      visibleSessions.length === 0);
+
   const sidebarNode = (
     <ProjectSidebar
       width={isMobile ? 288 : sidebarWidth}
@@ -3251,12 +3361,15 @@ function App() {
       standaloneSessions={visibleStandaloneSessions}
       agentConnections={agentConnections}
       workerNodes={workerNodes}
+      projectActivityById={projectActivityById}
       selectedProjectId={
-        focusedProjectTabId ?? (focusedPrTabId ? null : selectedProjectId)
+        focusedProjectTabId ?? (focusedPrTabId || showMissionControl ? null : selectedProjectId)
       }
       openSessionIds={openSessions.map((s) => s.id)}
       focusedSessionId={
-        focusedPrTabId || focusedProjectTabId ? null : focusedSessionId
+        focusedPrTabId || focusedProjectTabId || showMissionControl
+          ? null
+          : focusedSessionId
       }
       pinnedSessionIds={pinnedSessionIds}
       onTogglePinSession={togglePinSession}
@@ -3264,6 +3377,12 @@ function App() {
       onSelectProject={(id) => {
         openProjectTab(id);
       }}
+      onTogglePinProject={handleTogglePinProject}
+      onSetProjectLifecycle={handleSetProjectLifecycle}
+      onSetProjectGroup={handleSetProjectGroup}
+      onOpenMissionControl={openMissionControl}
+      isMissionControlActive={isMissionControlActive}
+      missionControlBadgeCount={missionControlAttentionCount}
       onCreateProject={handleCreateProject}
       onOpenCreateProject={() => {
         closeSidebarOnMobile();
@@ -3558,6 +3677,7 @@ function App() {
                 setSelectedProjectId(s.project_id);
                 setFocusedPrTabId(null);
                 setFocusedProjectTabId(null);
+                setShowMissionControl(false);
                 setFocusedSessionId(s.id);
                 requestComposerFocus(s.id);
               });
@@ -3567,6 +3687,7 @@ function App() {
               setSelectedProjectId(project.id);
               setFocusedProjectTabId(project.id);
               setFocusedPrTabId(null);
+              setShowMissionControl(false);
               void refreshProjectSessions(project.id);
             }}
             onCloseProjectTab={closeProjectTab}
@@ -3574,6 +3695,7 @@ function App() {
             onSelectPrTab={(tab) => {
               setFocusedPrTabId(tab.id);
               setFocusedProjectTabId(null);
+              setShowMissionControl(false);
             }}
             onClosePrTab={closePrTab}
             onCloseManySessions={closeManySessions}
@@ -3587,7 +3709,28 @@ function App() {
         )}
 
         <main className="flex-1 min-h-0 overflow-hidden">
-          {focusedPrTab ? (
+          {showMissionControl ? (
+            <MissionControlView
+              projects={projects}
+              projectActivityById={projectActivityById}
+              onActivityRollupChange={handleActivityRollupChange}
+              agentConnections={agentConnections}
+              activeBackendLabel={activeBackendLabel}
+              isCreatingSession={isCreatingSession}
+              onOpenProject={(pid) => openProjectTab(pid)}
+              onOpenSession={(sid, pid) => void handleOpenSessionById(sid, pid)}
+              onCreateSession={handleQuickCreateSession}
+              onCreateStandaloneSession={handleCreateStandaloneSession}
+              onStartTeamworkSession={handleStartTeamworkSession}
+              onOpenCreateProject={() => setShowCreateProject(true)}
+              onOpenCommandPalette={() => setShowPalette(true)}
+              onOpenAgents={() => openSettings("agents")}
+              onOpenBackends={() => setShowBackends(true)}
+              onOpenPullRequests={openPullRequestInboxTab}
+              onTogglePinProject={handleTogglePinProject}
+              onSetProjectLifecycle={handleSetProjectLifecycle}
+            />
+          ) : focusedPrTab ? (
             focusedPrTab.kind === "inbox" ? (
               <AllPullRequestsView
                 projects={projects}
@@ -4029,10 +4172,6 @@ function App() {
               </div>
             );
           })() : (() => {
-            const defaultAgent =
-              agentConnections.find((a) => a.is_default) ??
-              agentConnections[0] ??
-              null;
             return agentConnections.length === 0 ? (
               <div className="h-full overflow-y-auto flex flex-col items-center p-4 sm:p-8 text-center">
                 <div className="w-full max-w-[560px] my-auto flex flex-col items-center">
@@ -4135,120 +4274,26 @@ function App() {
                 </div>
               </div>
             ) : (
-              <div className="h-full overflow-y-auto flex flex-col items-center p-4 sm:p-8">
-                <div className="w-full max-w-[680px] my-auto flex flex-col items-center text-center">
-                  <div className="h-12 w-12 rounded-2xl bg-primary/15 border border-primary/25 text-primary flex items-center justify-center text-xl font-bold mb-3">
-                    H
-                  </div>
-                  <h1 className="text-2xl sm:text-3xl font-bold tracking-tight mb-1.5">
-                    Helix
-                  </h1>
-                  <p className="text-sm text-muted-foreground mb-6 max-w-lg">
-                    Start a quick chat, orchestrate a multi-agent team, or open
-                    a workspace project.
-                  </p>
-
-                  <div className="w-full grid grid-cols-1 sm:grid-cols-3 gap-3 text-left mb-6">
-                    <button
-                      type="button"
-                      disabled={isCreatingSession}
-                      onClick={handleCreateStandaloneSession}
-                      className="group text-left items-stretch rounded-xl border border-border/80 bg-card/40 hover:bg-card/80 hover:border-primary/40 p-4 transition-all flex flex-col gap-3 cursor-pointer disabled:opacity-60 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      <div className="w-full flex items-center justify-between gap-2">
-                        <div className="h-8 w-8 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0">
-                          <MessageSquarePlus className="h-4 w-4" />
-                        </div>
-                        <kbd className="hidden sm:inline-block text-[10px] font-mono text-muted-foreground/80 px-1.5 py-0.5 rounded bg-muted/60 shrink-0">
-                          Ctrl+N
-                        </kbd>
-                      </div>
-                      <div className="w-full text-left">
-                        <div className="text-sm font-semibold text-foreground group-hover:text-primary transition-colors">
-                          New Quick Chat
-                        </div>
-                        <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
-                          Chat one-on-one with {defaultAgent?.name ?? "your default agent"} in a focused single pane.
-                        </p>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isCreatingSession}
-                      onClick={handleStartTeamworkSession}
-                      className="group text-left items-stretch rounded-xl border border-border/80 bg-card/40 hover:bg-card/80 hover:border-violet-500/40 p-4 transition-all flex flex-col gap-3 cursor-pointer disabled:opacity-60 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
-                    >
-                      <div className="w-full flex items-center justify-between gap-2">
-                        <div className="h-8 w-8 rounded-lg bg-violet-500/15 text-violet-400 flex items-center justify-center shrink-0">
-                          <Users className="h-4 w-4" />
-                        </div>
-                        <kbd className="hidden sm:inline-block text-[10px] font-mono text-muted-foreground/80 px-1.5 py-0.5 rounded bg-muted/60 shrink-0">
-                          Ctrl+Shift+N
-                        </kbd>
-                      </div>
-                      <div className="w-full text-left">
-                        <div className="text-sm font-semibold text-foreground group-hover:text-violet-400 transition-colors">
-                          Orchestrate a Team
-                        </div>
-                        <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
-                          Break work into tasks and run a multi-agent team in parallel.
-                        </p>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowPalette(true)}
-                      className="group text-left items-stretch rounded-xl border border-border/80 bg-card/40 hover:bg-card/80 hover:border-emerald-500/40 p-4 transition-all flex flex-col gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60"
-                    >
-                      <div className="w-full flex items-center justify-between gap-2">
-                        <div className="h-8 w-8 rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
-                          <FolderKanban className="h-4 w-4" />
-                        </div>
-                        <kbd className="hidden sm:inline-block text-[10px] font-mono text-muted-foreground/80 px-1.5 py-0.5 rounded bg-muted/60 shrink-0">
-                          Ctrl+K
-                        </kbd>
-                      </div>
-                      <div className="w-full text-left">
-                        <div className="text-sm font-semibold text-foreground group-hover:text-emerald-400 transition-colors">
-                          Workspace &amp; Projects
-                        </div>
-                        <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
-                          Jump to a project, switch chats, or run commands from anywhere.
-                        </p>
-                      </div>
-                    </button>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
-                    <button
-                      type="button"
-                      onClick={() => openSettings("agents")}
-                      className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-border/70 bg-card/40 hover:bg-accent/60 hover:text-foreground transition-colors"
-                    >
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                      <span>
-                        {defaultAgent?.name ?? "Agent"} ready ·{" "}
-                        {agentConnections.length}{" "}
-                        {agentConnections.length === 1 ? "agent" : "agents"}{" "}
-                        configured · {activeBackendLabel}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowBackends(true)}
-                      className="hover:text-foreground transition-colors"
-                    >
-                      Manage servers
-                    </button>
-                    <span className="hidden sm:inline text-muted-foreground/60">
-                      <kbd className="font-mono">Ctrl+K</kbd> Palette ·{" "}
-                      <kbd className="font-mono">Ctrl+,</kbd> Settings
-                    </span>
-                  </div>
-                </div>
-              </div>
+              <MissionControlView
+                projects={projects}
+                projectActivityById={projectActivityById}
+                onActivityRollupChange={handleActivityRollupChange}
+                agentConnections={agentConnections}
+                activeBackendLabel={activeBackendLabel}
+                isCreatingSession={isCreatingSession}
+                onOpenProject={(pid) => openProjectTab(pid)}
+                onOpenSession={(sid, pid) => void handleOpenSessionById(sid, pid)}
+                onCreateSession={handleQuickCreateSession}
+                onCreateStandaloneSession={handleCreateStandaloneSession}
+                onStartTeamworkSession={handleStartTeamworkSession}
+                onOpenCreateProject={() => setShowCreateProject(true)}
+                onOpenCommandPalette={() => setShowPalette(true)}
+                onOpenAgents={() => openSettings("agents")}
+                onOpenBackends={() => setShowBackends(true)}
+                onOpenPullRequests={openPullRequestInboxTab}
+                onTogglePinProject={handleTogglePinProject}
+                onSetProjectLifecycle={handleSetProjectLifecycle}
+              />
             );
           })()}
         </main>
@@ -4429,7 +4474,11 @@ function App() {
           onOpenAgents={() => openSettings("agents")}
           onOpenBackends={() => setShowBackends(true)}
           onOpenMemory={() => setShowMemory(true)}
+          onOpenMissionControl={openMissionControl}
           onOpenPullRequests={openPullRequestInboxTab}
+          onTogglePinProject={handleTogglePinProject}
+          onSetProjectLifecycle={handleSetProjectLifecycle}
+          onSetProjectGroup={handleSetProjectGroup}
           onOpenMcpServers={() => setShowMcpServers(true)}
           onOpenSettings={() => openSettings("chat")}
           appearance={appearance}

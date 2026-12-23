@@ -1340,4 +1340,78 @@ describe("api Tauri invoke wrappers", () => {
       sessionId: "s1",
     });
   });
+
+  it("uses camelCase keys for Phase 1 Mission Control & project metadata commands", async () => {
+    await api.updateProjectMetadata("p1", {
+      lifecycleStatus: "paused",
+      pinned: true,
+      groupName: "Work",
+      sortOrder: 2,
+      accentColor: "#3b82f6",
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("update_project_metadata", {
+      id: "p1",
+      input: {
+        lifecycleStatus: "paused",
+        pinned: true,
+        groupName: "Work",
+        sortOrder: 2,
+        accentColor: "#3b82f6",
+      },
+    });
+
+    await api.setProjectLifecycleStatus("p1", "archived");
+    expect(mockedInvoke).toHaveBeenCalledWith("set_project_lifecycle_status", {
+      id: "p1",
+      lifecycleStatus: "archived",
+    });
+
+    await api.setProjectPinned("p1", true);
+    expect(mockedInvoke).toHaveBeenCalledWith("set_project_pinned", {
+      id: "p1",
+      pinned: true,
+    });
+
+    await api.setProjectGroup("p1", "Infra");
+    expect(mockedInvoke).toHaveBeenCalledWith("set_project_group", {
+      id: "p1",
+      groupName: "Infra",
+    });
+
+    await api.reorderProjects(["p2", "p1"]);
+    expect(mockedInvoke).toHaveBeenCalledWith("reorder_projects", {
+      projectIds: ["p2", "p1"],
+    });
+
+    await api.getProjectActivityRollup();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_project_activity_rollup");
+
+    await api.getProjectActivitySummary("p1");
+    expect(mockedInvoke).toHaveBeenCalledWith("get_project_activity_summary", {
+      projectId: "p1",
+    });
+
+    await api.listAllQueuedTasks({
+      statuses: ["needs_review", "running"],
+      projectId: "p1",
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("list_all_queued_tasks", {
+      statuses: ["needs_review", "running"],
+      projectId: "p1",
+    });
+
+    await api.getGlobalTaskQueueState();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_global_task_queue_state");
+
+    await api.pauseAllTaskQueues();
+    expect(mockedInvoke).toHaveBeenCalledWith("pause_all_task_queues");
+
+    await api.resumeAllTaskQueues();
+    expect(mockedInvoke).toHaveBeenCalledWith("resume_all_task_queues");
+
+    await api.setGlobalTaskQueuePaused(true);
+    expect(mockedInvoke).toHaveBeenCalledWith("set_global_task_queue_paused", {
+      paused: true,
+    });
+  });
 });
