@@ -1094,6 +1094,7 @@ describe("api Tauri invoke wrappers", () => {
       autoOpenBrowserPanel: false,
       rememberOpenSessions: true,
       defaultUseWorktree: true,
+      worktreeCheckpointsEnabled: true,
       contextTransferDefault: "compacted" as const,
       soundAlertsEnabled: true,
       soundAlertOnFinish: true,

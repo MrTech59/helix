@@ -1,6 +1,7 @@
 import {
   ArrowUp,
   Clock,
+  FileDiff,
   Loader2,
   MessageSquare,
   Paperclip,
@@ -33,6 +34,10 @@ function getPreviewText(msg: PendingMessage): string {
   if (msg.browserComments.length > 0) {
     const first = msg.browserComments[0];
     return first.comment || first.selector || "Browser comment";
+  }
+  if (msg.diffComments && msg.diffComments.length > 0) {
+    const first = msg.diffComments[0];
+    return first.comment || first.filePath || "Diff review note";
   }
   return "(Empty message)";
 }
@@ -119,6 +124,15 @@ export default function PendingMessagesBar({
                   >
                     <MessageSquare className="h-2.5 w-2.5" />
                     {msg.browserComments.length}
+                  </span>
+                )}
+                {msg.diffComments && msg.diffComments.length > 0 && (
+                  <span
+                    className="inline-flex items-center gap-0.5 shrink-0 rounded bg-sky-500/15 text-sky-400 px-1.5 py-0.5 text-[10px]"
+                    title={`${msg.diffComments.length} diff review note${msg.diffComments.length === 1 ? "" : "s"}`}
+                  >
+                    <FileDiff className="h-2.5 w-2.5" />
+                    {msg.diffComments.length}
                   </span>
                 )}
               </div>

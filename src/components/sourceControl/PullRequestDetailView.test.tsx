@@ -9,7 +9,9 @@ vi.mock("../../api", async () => {
   return {
     ...actual,
     getPullRequest: vi.fn(),
+    getPullRequestCheckFeedback: vi.fn(),
     getPullRequestDiff: vi.fn(),
+    getPullRequestReviewThreads: vi.fn(),
     listSessionsForPullRequest: vi.fn(),
     resolvePullRequestThread: vi.fn(),
     setPullRequestDraft: vi.fn(),
@@ -462,5 +464,111 @@ describe("PullRequestDetailView", () => {
       expect(api.getPullRequest).toHaveBeenLastCalledWith("proj-1", 5, true);
       expect(api.getPullRequestDiff).toHaveBeenLastCalledWith("proj-1", 5, true);
     });
+  });
+
+  it("wires Fix Failing Checks and Address PR Review Comments into the linked session composer", async () => {
+    const onSessionCreated = vi.fn();
+    vi.mocked(api.getPullRequest).mockResolvedValue(makeDetail());
+    vi.mocked(api.listSessionsForPullRequest).mockResolvedValue([
+      {
+        id: "sess-linked",
+        project_id: "proj-1",
+        title: "PR #5 session",
+        created_at: "",
+        updated_at: "",
+        archived: false,
+      } as never,
+    ]);
+    vi.mocked(api.getPullRequestCheckFeedback).mockResolvedValue({
+      prNumber: 5,
+      prTitle: "Feat/voice live controller",
+      prUrl: "https://github.com/toolsmith-dev/helix/pull/5",
+      headBranch: "feat/voice",
+      totalChecks: 2,
+      failingCount: 1,
+      failingChecks: [
+        {
+          name: "Rust (ubuntu-24.04)",
+          status: "completed",
+          conclusion: "failure",
+          summary: "cargo test failed",
+          logExcerpt: "test_voice FAILED",
+        },
+      ],
+    });
+    vi.mocked(api.getPullRequestReviewThreads).mockResolvedValue({
+      prNumber: 5,
+      prTitle: "Feat/voice live controller",
+      prUrl: "https://github.com/toolsmith-dev/helix/pull/5",
+      headBranch: "feat/voice",
+      unresolvedCount: 1,
+      threads: [
+        {
+          threadId: "t-open",
+          filePath: "src/voice.ts",
+          line: 42,
+          author: { login: "reviewer1" },
+          body: "Please handle empty audio buffer",
+          isResolved: false,
+          isOutdated: false,
+          createdAt: "",
+          updatedAt: "",
+          replies: [],
+        },
+      ],
+    });
+
+    const prefillSpy = vi.fn();
+    const handler = (e: Event) => prefillSpy((e as CustomEvent).detail);
+    window.addEventListener("helix:session-prefill-prompt", handler);
+
+    try {
+      render(
+        <PullRequestDetailView
+          projectId="proj-1"
+          prNumber={5}
+          onSessionCreated={onSessionCreated}
+        />,
+      );
+
+      await screen.findByText("Feat/voice live controller");
+
+      fireEvent.click(
+        screen.getByRole("button", { name: /Fix Failing Checks/i }),
+      );
+      await waitFor(() => {
+        expect(api.getPullRequestCheckFeedback).toHaveBeenCalledWith({
+          projectId: "proj-1",
+          number: 5,
+          branch: "feat/voice",
+        });
+        expect(onSessionCreated).toHaveBeenCalledWith("sess-linked");
+      });
+      expect(prefillSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: "sess-linked",
+          prompt: expect.stringContaining("Rust (ubuntu-24.04)"),
+        }),
+      );
+
+      fireEvent.click(
+        screen.getByRole("button", { name: /Address PR Review Comments/i }),
+      );
+      await waitFor(() => {
+        expect(api.getPullRequestReviewThreads).toHaveBeenCalledWith({
+          projectId: "proj-1",
+          number: 5,
+          branch: "feat/voice",
+        });
+      });
+      expect(prefillSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          sessionId: "sess-linked",
+          prompt: expect.stringContaining("Please handle empty audio buffer"),
+        }),
+      );
+    } finally {
+      window.removeEventListener("helix:session-prefill-prompt", handler);
+    }
   });
 });

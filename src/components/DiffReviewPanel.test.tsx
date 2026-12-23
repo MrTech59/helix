@@ -451,4 +451,180 @@ describe("DiffReviewPanel", () => {
     await user.click(screen.getByRole("button", { name: /^Commit$/i }));
     expect(onCommit).toHaveBeenCalledWith("feat(diff): add AI commit message generator");
   });
+
+  it("supports inline line/range commenting, edit/delete, and sticky batch send to agent", async () => {
+    const user = userEvent.setup();
+    const onSendDiffComments = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <DiffReviewPanel
+        changes={[
+          {
+            path: "src/components/App.tsx",
+            status: "modified",
+            added: 2,
+            removed: 1,
+            diff: "@@ -10,2 +10,3 @@\n-const a = 1;\n+const a = 2;\n+const b = 3;\n return a;",
+          },
+        ]}
+        onSendDiffComments={onSendDiffComments}
+      />,
+    );
+
+    // Click + trigger on line 10 (new) and shift-click line 11 (new) for range L10-L11
+    const line10Btn = screen.getByRole("button", {
+      name: "Add note on src/components/App.tsx new line 10",
+    });
+    await user.click(line10Btn);
+    expect(screen.getByTestId("diff-note-editor")).toBeInTheDocument();
+
+    const line11Btn = screen.getByRole("button", {
+      name: "Add note on src/components/App.tsx new line 11",
+    });
+    await user.keyboard("{Shift>}");
+    await user.click(line11Btn);
+    await user.keyboard("{/Shift}");
+
+    expect(screen.getByText("src/components/App.tsx:L10-L11")).toBeInTheDocument();
+
+    await user.type(
+      screen.getByLabelText("Diff review note"),
+      "Validate both constants",
+    );
+    await user.click(screen.getByRole("button", { name: "Add Note" }));
+
+    // Anchored note & sticky batch feedback bar appear
+    expect(screen.getByTestId("diff-anchored-note")).toBeInTheDocument();
+    expect(screen.getByText("Validate both constants")).toBeInTheDocument();
+    expect(screen.getByTestId("diff-batch-feedback-bar")).toBeInTheDocument();
+    expect(screen.getByText("1 review note")).toBeInTheDocument();
+
+    // Edit anchored note
+    await user.click(
+      screen.getByRole("button", {
+        name: "Edit note on src/components/App.tsx L10-L11",
+      }),
+    );
+    const editor = screen.getByLabelText("Diff review note") as HTMLTextAreaElement;
+    await user.clear(editor);
+    await user.type(editor, "Use descriptive names for a and b");
+    await user.click(screen.getByRole("button", { name: "Update Note" }));
+    expect(screen.getByText("Use descriptive names for a and b")).toBeInTheDocument();
+
+    // Send Notes to Agent
+    await user.click(screen.getByRole("button", { name: /Send Notes to Agent/i }));
+    await waitFor(() => {
+      expect(onSendDiffComments).toHaveBeenCalledTimes(1);
+    });
+    expect(onSendDiffComments.mock.calls[0][0]).toEqual([
+      expect.objectContaining({
+        filePath: "src/components/App.tsx",
+        side: "new",
+        startLine: 10,
+        endLine: 11,
+        comment: "Use descriptive names for a and b",
+      }),
+    ]);
+  });
+
+  it("supports file/hunk revert controls and CI/PR quick action buttons", async () => {
+    const user = userEvent.setup();
+    const onRevertFile = vi.fn().mockResolvedValue(undefined);
+    const onRevertHunk = vi.fn().mockResolvedValue(undefined);
+    const onFixFailingChecks = vi.fn().mockResolvedValue("Loaded 1 failing check");
+    const onAddressPrReviewComments = vi
+      .fn()
+      .mockResolvedValue("Loaded 2 review threads");
+
+    render(
+      <DiffReviewPanel
+        changes={[
+          {
+            path: "src/utils/demo.ts",
+            status: "modified",
+            added: 1,
+            removed: 1,
+            diff: "@@ -1,2 +1,2 @@\n-const x = 1;\n+const x = 2;\n export { x };",
+          },
+        ]}
+        onRevertFile={onRevertFile}
+        onRevertHunk={onRevertHunk}
+        onFixFailingChecks={onFixFailingChecks}
+        onAddressPrReviewComments={onAddressPrReviewComments}
+      />,
+    );
+
+    // Hunk revert flow
+    await user.click(
+      screen.getByRole("button", { name: "Revert hunk 1 in src/utils/demo.ts" }),
+    );
+    await user.click(screen.getByRole("button", { name: /^Confirm$/i }));
+    await waitFor(() => {
+      expect(onRevertHunk).toHaveBeenCalledWith(
+        "src/utils/demo.ts",
+        expect.stringContaining("@@ -1,2 +1,2 @@"),
+      );
+    });
+
+    // File revert flow
+    await user.click(
+      screen.getByRole("button", { name: "Revert file src/utils/demo.ts" }),
+    );
+    await user.click(screen.getByRole("button", { name: /^Confirm$/i }));
+    await waitFor(() => {
+      expect(onRevertFile).toHaveBeenCalledWith("src/utils/demo.ts");
+    });
+
+    // CI / PR quick actions
+    await user.click(screen.getByRole("button", { name: /Fix Failing Checks/i }));
+    expect(onFixFailingChecks).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText("Loaded 1 failing check")).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: /Address PR Review Comments/i }),
+    );
+    expect(onAddressPrReviewComments).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText("Loaded 2 review threads")).toBeInTheDocument();
+  });
+
+  it("exposes worktree checkpoints toggle and Restore Checkpoint action", async () => {
+    const user = userEvent.setup();
+    const onRequestRestoreCheckpoint = vi.fn();
+    const cp = {
+      id: "cp-1",
+      sessionId: "sess-1",
+      turnId: "turn-1",
+      messageId: "msg-1",
+      worktreePath: "/repos/helix/.helix-worktrees/feat",
+      repoRoot: "/repos/helix",
+      gitRef: "refs/helix/checkpoints/sess-1/turn-1",
+      commitSha: "abcdef1234567890",
+      headSha: "1111111111111111",
+      treeSha: "2222222222222222",
+      promptPreview: "Before refactor",
+      changedFilesCount: 2,
+      createdAt: "2026-12-23T12:00:00Z",
+    };
+
+    render(
+      <DiffReviewPanel
+        changes={[
+          {
+            path: "src/app.ts",
+            status: "modified",
+            added: 2,
+            removed: 1,
+            diff: "@@ -1,2 +1,2 @@\n-old\n+new\n",
+          },
+        ]}
+        checkpoints={[cp]}
+        onRequestRestoreCheckpoint={onRequestRestoreCheckpoint}
+      />,
+    );
+
+    await user.click(screen.getByTestId("diff-checkpoints-toggle"));
+    expect(screen.getByText("Before refactor")).toBeInTheDocument();
+    await user.click(screen.getByTestId("diff-restore-checkpoint-btn"));
+    expect(onRequestRestoreCheckpoint).toHaveBeenCalledWith(cp);
+  });
 });

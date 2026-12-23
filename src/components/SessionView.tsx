@@ -56,6 +56,7 @@ import {
   Plug,
   Plus,
   Quote,
+  RotateCcw,
   ScrollText,
   Search,
   Send,
@@ -170,7 +171,16 @@ import type {
   Project,
   ProjectGitBranches,
   ProjectSourceControl,
+  WorktreeCheckpoint,
+  WorktreeConfigStatus,
+  WorktreeHookEvent,
+  CheckpointRestoreResult,
 } from "../types";
+import WorktreeTrustModal from "./WorktreeTrustModal";
+import WorktreeSetupBanner, {
+  type WorktreeSetupState,
+} from "./WorktreeSetupBanner";
+import CheckpointRestoreModal from "./CheckpointRestoreModal";
 import NewChatContextBar from "./NewChatContextBar";
 import PermissionRequestCard from "./PermissionRequestCard";
 import PendingMessagesBar from "./PendingMessagesBar";
@@ -237,6 +247,15 @@ import {
   parseBrowserCommentsFromMessage,
   type BrowserElementComment,
 } from "../utils/browserComments";
+import {
+  encodeDiffCommentsForMessage,
+  formatDiffCommentsForAgent,
+  formatDiffLineRange,
+  formatFailingChecksPrompt,
+  formatPrReviewThreadsPrompt,
+  parseDiffCommentsFromMessage,
+  type DiffLineComment,
+} from "../utils/diffComments";
 import {
   dequeueNextPendingMessage,
   dequeuePendingMessageById,
@@ -314,15 +333,24 @@ import {
   createMessage,
   generateCommitMessage,
   createSessionWorktree,
+  createWorktreeCheckpoint,
+  getWorktreeConfig,
+  listWorktreeCheckpoints,
+  runWorktreeSetupHooks,
+  setWorktreeRepoTrust,
   createTeamPreset,
   deleteTeamPreset,
   deleteTeamworkTask,
   forkSession,
   generateSessionHandoffSummary,
   getProject,
+  getPullRequestCheckFeedback,
+  getPullRequestReviewThreads,
   getSessionLiveState,
   getSessionStats,
   getTeamworkRunSnapshot,
+  revertDiffFile,
+  revertDiffHunk,
   listMessagesForSession,
   listAgentConnections,
   listAgentAcpSessions,
@@ -921,6 +949,21 @@ export default function SessionView({
   );
   const [showDelegateModal, setShowDelegateModal] = useState(false);
   const [isCreatingWorktree, setIsCreatingWorktree] = useState(false);
+  const [worktreeConfig, setWorktreeConfig] =
+    useState<WorktreeConfigStatus | null>(null);
+  const [worktreeSetupState, setWorktreeSetupState] =
+    useState<WorktreeSetupState>({
+      status: "idle",
+      copiedFiles: [],
+      blockedPaths: [],
+      logs: [],
+    });
+  const [worktreeSetupDismissed, setWorktreeSetupDismissed] = useState(false);
+  const [trustModalOpen, setTrustModalOpen] = useState(false);
+  const [isRunningWorktreeSetup, setIsRunningWorktreeSetup] = useState(false);
+  const [checkpoints, setCheckpoints] = useState<WorktreeCheckpoint[]>([]);
+  const [restoringCheckpoint, setRestoringCheckpoint] =
+    useState<WorktreeCheckpoint | null>(null);
   const [hasManuallyChangedAgent, setHasManuallyChangedAgent] = useState(false);
   const [projectGitBranches, setProjectGitBranches] =
     useState<ProjectGitBranches | null>(null);
@@ -942,6 +985,283 @@ export default function SessionView({
   const [configOptions, setConfigOptions] = useState<SessionConfigOption[]>([]);
   const [supportsImages, setSupportsImages] = useState(true);
   const [isConnectingAgent, setIsConnectingAgent] = useState(false);
+
+  const checkpointsByMessageId = useMemo(() => {
+    const map = new Map<string, WorktreeCheckpoint>();
+    for (const cp of checkpoints) {
+      if (cp.messageId && !map.has(cp.messageId)) {
+        map.set(cp.messageId, cp);
+      }
+    }
+    return map;
+  }, [checkpoints]);
+
+  const refreshWorktreeState = useCallback(async () => {
+    if (!session.worktree_path) {
+      setWorktreeConfig(null);
+      setCheckpoints([]);
+      return;
+    }
+    try {
+      const [cfg, cps] = await Promise.all([
+        typeof getWorktreeConfig === "function"
+          ? getWorktreeConfig({ sessionId: session.id }).catch(() => null)
+          : Promise.resolve(null),
+        typeof listWorktreeCheckpoints === "function"
+          ? listWorktreeCheckpoints(session.id).catch(() => [])
+          : Promise.resolve([]),
+      ]);
+      if (cfg) {
+        setWorktreeConfig(cfg);
+        if (
+          (cfg.trustStatus === "untrusted" || cfg.trustStatus === "changed") &&
+          cfg.setupCommands.length > 0
+        ) {
+          setWorktreeSetupState((prev) =>
+            prev.status === "idle"
+              ? {
+                  ...prev,
+                  status: "awaiting_trust",
+                  repoRoot: cfg.repoRoot,
+                  hooksHash: cfg.hooksHash,
+                  setupCommands: cfg.setupCommands,
+                  teardownCommands: cfg.teardownCommands,
+                }
+              : prev,
+          );
+        }
+      }
+      if (Array.isArray(cps)) {
+        setCheckpoints(cps);
+      }
+    } catch {
+      // ignore non-fatal worktree metadata errors
+    }
+  }, [session.id, session.worktree_path]);
+
+  useEffect(() => {
+    setWorktreeSetupState({
+      status: "idle",
+      copiedFiles: [],
+      blockedPaths: [],
+      logs: [],
+    });
+    setWorktreeSetupDismissed(false);
+    setTrustModalOpen(false);
+    setRestoringCheckpoint(null);
+    void refreshWorktreeState();
+  }, [session.id, session.worktree_path, refreshWorktreeState]);
+
+  useEffect(() => {
+    let active = true;
+    const unlisteners: UnlistenFn[] = [];
+
+    const hookPromise = listen<WorktreeHookEvent>(
+      "worktree-hook-event",
+      (event) => {
+        const p = event.payload;
+        if (!p || p.sessionId !== session.id) return;
+        setWorktreeSetupDismissed(false);
+        setWorktreeSetupState((prev) => {
+          const nextCopied =
+            p.copiedFiles && p.copiedFiles.length > 0
+              ? Array.from(new Set([...prev.copiedFiles, ...p.copiedFiles]))
+              : prev.copiedFiles;
+          const nextBlocked =
+            p.blockedPaths && p.blockedPaths.length > 0
+              ? [...prev.blockedPaths, ...p.blockedPaths]
+              : prev.blockedPaths;
+          const nextLogs = [...prev.logs];
+          if (p.status === "running" && p.command) {
+            nextLogs.push({
+              phase: p.phase,
+              commandIndex: p.commandIndex ?? 0,
+              command: p.command,
+              stream: "command",
+              line: p.command,
+              timestamp: p.timestamp,
+            });
+          } else if (p.status === "output" && p.line !== undefined) {
+            nextLogs.push({
+              phase: p.phase,
+              commandIndex: p.commandIndex ?? 0,
+              command: p.command ?? "",
+              stream: p.stream ?? "stdout",
+              line: p.line,
+              timestamp: p.timestamp,
+            });
+          }
+          const nextStatus: WorktreeSetupState["status"] =
+            p.status === "awaiting_trust"
+              ? "awaiting_trust"
+              : p.status === "failed"
+                ? "failed"
+                : p.status === "running" || p.status === "output"
+                  ? "running"
+                  : p.status === "completed"
+                    ? "completed"
+                    : prev.status;
+          return {
+            ...prev,
+            status: nextStatus,
+            phase: p.phase,
+            copiedFiles: nextCopied,
+            blockedPaths: nextBlocked,
+            logs: nextLogs,
+            exitCode: p.exitCode ?? prev.exitCode,
+            repoRoot: p.repoRoot || prev.repoRoot,
+            hooksHash: p.hooksHash || prev.hooksHash,
+            setupCommands: p.setupCommands ?? prev.setupCommands,
+            teardownCommands: p.teardownCommands ?? prev.teardownCommands,
+          };
+        });
+        if (p.status === "awaiting_trust") {
+          setTrustModalOpen(true);
+        }
+      },
+    );
+    hookPromise?.then((fn) => {
+      if (!active) fn();
+      else unlisteners.push(fn);
+    });
+
+    const cpCreatedPromise = listen<WorktreeCheckpoint>(
+      "worktree-checkpoint-created",
+      (event) => {
+        const cp = event.payload;
+        if (!cp || cp.sessionId !== session.id) return;
+        setCheckpoints((prev) => {
+          if (prev.some((existing) => existing.id === cp.id)) return prev;
+          return [cp, ...prev];
+        });
+      },
+    );
+    cpCreatedPromise?.then((fn) => {
+      if (!active) fn();
+      else unlisteners.push(fn);
+    });
+
+    const cpRestoredPromise = listen<CheckpointRestoreResult>(
+      "worktree-checkpoint-restored",
+      (event) => {
+        const res = event.payload;
+        if (!res?.checkpoint || res.checkpoint.sessionId !== session.id) return;
+        void refreshWorktreeState();
+      },
+    );
+    cpRestoredPromise?.then((fn) => {
+      if (!active) fn();
+      else unlisteners.push(fn);
+    });
+
+    return () => {
+      active = false;
+      for (const fn of unlisteners) {
+        try {
+          fn();
+        } catch {
+          // ignore cleanup errors
+        }
+      }
+    };
+  }, [session.id, refreshWorktreeState]);
+
+  const handleApproveWorktreeTrust = useCallback(async () => {
+    const repoRoot = worktreeSetupState.repoRoot ?? worktreeConfig?.repoRoot;
+    const configHash =
+      worktreeSetupState.hooksHash ?? worktreeConfig?.hooksHash;
+    await setWorktreeRepoTrust({
+      sessionId: session.id,
+      repoRoot: repoRoot ?? null,
+      trusted: true,
+      configHash: configHash ?? null,
+    });
+    setTrustModalOpen(false);
+    setIsRunningWorktreeSetup(true);
+    setWorktreeSetupState((prev) => ({
+      ...prev,
+      status: "running",
+      error: null,
+    }));
+    try {
+      const result = await runWorktreeSetupHooks(session.id);
+      setWorktreeSetupState((prev) => ({
+        ...prev,
+        status:
+          result.status === "failed"
+            ? "failed"
+            : result.status === "awaiting_trust"
+              ? "awaiting_trust"
+              : "completed",
+        exitCode: result.exitCode,
+        error: result.error,
+        logs: result.logs.length > 0 ? result.logs : prev.logs,
+      }));
+      await refreshWorktreeState();
+    } catch (err) {
+      setWorktreeSetupState((prev) => ({
+        ...prev,
+        status: "failed",
+        error: err instanceof Error ? err.message : String(err),
+      }));
+    } finally {
+      setIsRunningWorktreeSetup(false);
+    }
+  }, [
+    session.id,
+    worktreeSetupState.repoRoot,
+    worktreeSetupState.hooksHash,
+    worktreeConfig?.repoRoot,
+    worktreeConfig?.hooksHash,
+    refreshWorktreeState,
+  ]);
+
+  const handleRerunWorktreeSetup = useCallback(async () => {
+    setIsRunningWorktreeSetup(true);
+    setWorktreeSetupState((prev) => ({
+      ...prev,
+      status: "running",
+      error: null,
+      logs: [],
+    }));
+    try {
+      const result = await runWorktreeSetupHooks(session.id);
+      setWorktreeSetupState((prev) => ({
+        ...prev,
+        status:
+          result.status === "failed"
+            ? "failed"
+            : result.status === "awaiting_trust"
+              ? "awaiting_trust"
+              : "completed",
+        exitCode: result.exitCode,
+        error: result.error,
+        logs: result.logs.length > 0 ? result.logs : prev.logs,
+      }));
+      if (result.status === "awaiting_trust") {
+        setTrustModalOpen(true);
+      }
+      await refreshWorktreeState();
+    } catch (err) {
+      setWorktreeSetupState((prev) => ({
+        ...prev,
+        status: "failed",
+        error: err instanceof Error ? err.message : String(err),
+      }));
+    } finally {
+      setIsRunningWorktreeSetup(false);
+    }
+  }, [session.id, refreshWorktreeState]);
+
+  const handleCreateManualCheckpoint = useCallback(async () => {
+    const cp = await createWorktreeCheckpoint({
+      sessionId: session.id,
+      promptPreview: "Manual snapshot",
+    });
+    setCheckpoints((prev) =>
+      prev.some((existing) => existing.id === cp.id) ? prev : [cp, ...prev],
+    );
+  }, [session.id]);
 
   useEffect(() => {
     if (!isDevinCloudSession) {
@@ -1165,6 +1485,23 @@ export default function SessionView({
     comments: BrowserElementComment[];
     editable?: boolean;
   } | null>(null);
+  const [diffComments, setDiffComments] = useState<DiffLineComment[]>([]);
+  const [viewingDiffComments, setViewingDiffComments] = useState<{
+    comments: DiffLineComment[];
+    editable?: boolean;
+  } | null>(null);
+  useEffect(() => {
+    if (!viewingDiffComments) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        setViewingDiffComments(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [viewingDiffComments]);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [previewImage, setPreviewImage] = useState<{
     src: string;
@@ -1558,7 +1895,8 @@ export default function SessionView({
       attachedMacros.length > 0 ||
       attachedSkill !== null ||
       attachedSlashCommand !== null ||
-      browserComments.length > 0,
+      browserComments.length > 0 ||
+      diffComments.length > 0,
   );
   const isMobileCompactComposer =
     isMobileViewport &&
@@ -1572,11 +1910,74 @@ export default function SessionView({
   } | null>(null);
 
   useEffect(() => {
+    const onPrefillPrompt = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{ sessionId?: string; prompt?: string }>
+      ).detail;
+      if (!detail || detail.sessionId !== session.id || !detail.prompt) return;
+      setInput(detail.prompt);
+      composerInputRef.current?.focus();
+    };
+    window.addEventListener("helix:session-prefill-prompt", onPrefillPrompt);
+    return () => {
+      window.removeEventListener(
+        "helix:session-prefill-prompt",
+        onPrefillPrompt,
+      );
+    };
+  }, [session.id, setInput]);
+
+  const handleFixFailingChecks = useCallback(
+    async (prNumber?: number | null): Promise<string> => {
+      if (!session.project_id) {
+        throw new Error("This session is not linked to a project.");
+      }
+      const feedback = await getPullRequestCheckFeedback({
+        projectId: session.project_id,
+        number: prNumber ?? null,
+        branch: session.worktree_branch ?? null,
+        sessionId: session.id,
+      });
+      if (feedback.failingCount === 0 && feedback.failingChecks.length === 0) {
+        return `No failing CI checks found on PR #${feedback.prNumber}.`;
+      }
+      const prompt = formatFailingChecksPrompt(feedback);
+      setInput(prompt);
+      composerInputRef.current?.focus();
+      return `Loaded ${feedback.failingCount} failing ${feedback.failingCount === 1 ? "check" : "checks"} from PR #${feedback.prNumber} into composer.`;
+    },
+    [session.id, session.project_id, session.worktree_branch, setInput],
+  );
+
+  const handleAddressPrReviewComments = useCallback(
+    async (prNumber?: number | null): Promise<string> => {
+      if (!session.project_id) {
+        throw new Error("This session is not linked to a project.");
+      }
+      const response = await getPullRequestReviewThreads({
+        projectId: session.project_id,
+        number: prNumber ?? null,
+        branch: session.worktree_branch ?? null,
+        sessionId: session.id,
+      });
+      if (response.unresolvedCount === 0 && response.threads.length === 0) {
+        return `No unresolved PR review comments found on PR #${response.prNumber}.`;
+      }
+      const prompt = formatPrReviewThreadsPrompt(response);
+      setInput(prompt);
+      composerInputRef.current?.focus();
+      return `Loaded ${response.unresolvedCount} unresolved review ${response.unresolvedCount === 1 ? "thread" : "threads"} from PR #${response.prNumber} into composer.`;
+    },
+    [session.id, session.project_id, session.worktree_branch, setInput],
+  );
+
+  useEffect(() => {
     setPerfContext(`chat:${session.id} (${session.title})`);
     let active = true;
     let liveStatsUpdated = false;
     setInputState(getSessionDraft(session.id));
     setAttachmentsState(getSessionDraftAttachments(session.id));
+    setDiffComments([]);
     setResponseDurations({});
     setPlanEntries([]);
     setLiveSubagents([]);
@@ -2865,6 +3266,7 @@ export default function SessionView({
         attachments: PromptAttachment[];
         quotedSnippets: string[];
         browserComments: BrowserElementComment[];
+        diffComments?: DiffLineComment[];
         fromQueue?: boolean;
       };
 
@@ -2966,6 +3368,12 @@ export default function SessionView({
         : payloadOverride !== null
           ? [...payloadOverride.browserComments]
           : [...browserComments];
+    const pendingDiffComments =
+      stringOverride !== null
+        ? []
+        : payloadOverride !== null
+          ? [...(payloadOverride.diffComments ?? [])]
+          : [...diffComments];
 
     const localBtw = matchLocalBtw(text);
     if (localBtw) {
@@ -3256,7 +3664,8 @@ export default function SessionView({
       !text &&
       pendingAttachments.length === 0 &&
       pendingQuotes.length === 0 &&
-      pendingBrowserComments.length === 0
+      pendingBrowserComments.length === 0 &&
+      pendingDiffComments.length === 0
     ) {
       return;
     }
@@ -3277,6 +3686,7 @@ export default function SessionView({
           setAttachedSkill(null);
           setAttachedSlashCommand(null);
           setBrowserComments([]);
+          setDiffComments([]);
           setFileResults([]);
         }
         setError(null);
@@ -3318,6 +3728,7 @@ export default function SessionView({
         attachments: pendingAttachments,
         quotedSnippets: pendingQuotes,
         browserComments: pendingBrowserComments,
+        diffComments: pendingDiffComments,
       });
       if (!usingOverride) {
         setInput("");
@@ -3327,6 +3738,7 @@ export default function SessionView({
         setAttachedSkill(null);
         setAttachedSlashCommand(null);
         setBrowserComments([]);
+        setDiffComments([]);
         setFileResults([]);
         setSlashDismissed(false);
         setMentionDismissed(false);
@@ -3347,6 +3759,7 @@ export default function SessionView({
       setAttachedSkill(null);
       setAttachedSlashCommand(null);
       setBrowserComments([]);
+      setDiffComments([]);
       setFileResults([]);
       if (isMobileViewport) {
         setOpenMenu(null);
@@ -3432,7 +3845,13 @@ export default function SessionView({
         : quoteBlock
       : text;
 
-    const commentsForAgent = formatBrowserCommentsForAgent(pendingBrowserComments);
+    const browserCommentsForAgent = formatBrowserCommentsForAgent(
+      pendingBrowserComments,
+    );
+    const diffCommentsForAgent = formatDiffCommentsForAgent(pendingDiffComments);
+    const commentsForAgent = [browserCommentsForAgent, diffCommentsForAgent]
+      .filter(Boolean)
+      .join("\n\n");
     let promptTextForAgent = commentsForAgent
       ? combinedText
         ? `${commentsForAgent}\n\n${combinedText}`
@@ -3531,7 +3950,10 @@ export default function SessionView({
 
     const persistedUserContent = encodeBrowserCommentsForMessage(
       pendingBrowserComments,
-      encodeChatBadgesForMessage(sentChatBadges, displayText),
+      encodeDiffCommentsForMessage(
+        pendingDiffComments,
+        encodeChatBadgesForMessage(sentChatBadges, displayText),
+      ),
     );
 
     const turnSessionId = session.id;
@@ -3708,6 +4130,7 @@ export default function SessionView({
       attachments: next.attachments,
       quotedSnippets: next.quotedSnippets,
       browserComments: next.browserComments,
+      diffComments: next.diffComments ?? [],
       fromQueue: true,
     });
   };
@@ -5369,6 +5792,24 @@ export default function SessionView({
           <SessionSourceControlChips
             sessionId={session.id}
             onOpenPullRequest={onOpenPullRequest}
+            onFixFailingChecks={
+              session.project_id
+                ? (prNum) => {
+                    void handleFixFailingChecks(prNum).catch((err) =>
+                      setError(String(err)),
+                    );
+                  }
+                : undefined
+            }
+            onAddressPrReviewComments={
+              session.project_id
+                ? (prNum) => {
+                    void handleAddressPrReviewComments(prNum).catch((err) =>
+                      setError(String(err)),
+                    );
+                  }
+                : undefined
+            }
           />
           {agentConnections.find((a) => a.id === selectedAgentId)?.transport ===
             "devin-cloud" && (
@@ -5772,6 +6213,20 @@ export default function SessionView({
           </>
         )}
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
+          {!worktreeSetupDismissed && (
+            <WorktreeSetupBanner
+              state={worktreeSetupState}
+              canRunSetup={Boolean(
+                session.worktree_path &&
+                  (worktreeConfig?.setupCommands.length ||
+                    worktreeSetupState.setupCommands?.length),
+              )}
+              isRunningSetup={isRunningWorktreeSetup}
+              onReviewTrust={() => setTrustModalOpen(true)}
+              onRerunSetup={() => void handleRerunWorktreeSetup()}
+              onDismiss={() => setWorktreeSetupDismissed(true)}
+            />
+          )}
           {(teamworkEnabled || activeTeamworkRun) && (
             <div className="shrink-0 h-10 flex items-center justify-between px-3.5 border-b border-border bg-card/30">
               <div
@@ -6488,13 +6943,19 @@ export default function SessionView({
               </div>
             );
           }
+          const turnCheckpointForMsg =
+            msg.role === "user" ? checkpointsByMessageId.get(msg.id) : undefined;
           return (
             <div
               key={msg.id}
               data-message-id={msg.id}
               className={cn(
                 "flex min-w-0 transition-shadow duration-300",
-                msg.role === "user" ? "justify-end" : "justify-start",
+                msg.role === "user"
+                  ? turnCheckpointForMsg
+                    ? "flex-col items-end justify-end gap-1"
+                    : "justify-end"
+                  : "justify-start",
                 highlightedMessageId === msg.id &&
                   "ring-2 ring-primary/70 rounded-xl bg-primary/5 p-1 -m-1",
               )}
@@ -6502,8 +6963,10 @@ export default function SessionView({
               {msg.role === "user" ? (
                 (() => {
                   const msgAttachments = parseMessageAttachments(msg.attachments);
-                  const { comments: msgComments, cleanContent: afterComments } =
+                  const { comments: msgComments, cleanContent: afterBrowserComments } =
                     parseBrowserCommentsFromMessage(msg.content);
+                  const { comments: msgDiffComments, cleanContent: afterComments } =
+                    parseDiffCommentsFromMessage(afterBrowserComments);
                   const parsedBadges = parseChatBadgesFromMessage(afterComments);
                   const legacySkill = parsedBadges.badges
                     ? { skill: null, cleanContent: parsedBadges.cleanContent }
@@ -6520,11 +6983,12 @@ export default function SessionView({
                       (msgBadges?.macros?.length ?? 0) > 0,
                   );
                   const isCommentOnly =
-                    msgComments.length > 0 &&
+                    (msgComments.length > 0 || msgDiffComments.length > 0) &&
                     !cleanContent &&
                     !hasBadges &&
                     msgAttachments.length === 0;
                   return (
+                    <>
                     <div
                       className={
                         isCommentOnly
@@ -6532,29 +6996,55 @@ export default function SessionView({
                           : "max-w-[75%] min-w-0 px-4 py-2 rounded-2xl whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-br-none space-y-2 bg-secondary helix-glass-bubble text-secondary-foreground border-border/70"
                       }
                     >
-                      {msgComments.length > 0 && (
-                        <div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setViewingComments({
-                                comments: msgComments,
-                                editable: false,
-                              })
-                            }
-                            className={
-                              isCommentOnly
-                                ? "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-transparent hover:bg-black/5 dark:hover:bg-white/10 text-sky-600 dark:text-sky-400/90 dark:hover:text-sky-300 text-xs font-medium transition-colors"
-                                : "inline-flex items-center gap-1.5 px-2 py-0.5 -ml-1 rounded-md bg-transparent hover:bg-black/5 dark:hover:bg-white/10 text-sky-600 hover:text-sky-700 dark:text-sky-400/90 dark:hover:text-sky-300 text-xs font-medium transition-colors"
-                            }
-                          >
-                            <MessageSquare className="h-3 w-3 shrink-0" />
-                            <span>
-                              {msgComments.length === 1
-                                ? "1 Comment"
-                                : `${msgComments.length} Comments`}
-                            </span>
-                          </button>
+                      {(msgComments.length > 0 || msgDiffComments.length > 0) && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {msgComments.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setViewingComments({
+                                  comments: msgComments,
+                                  editable: false,
+                                })
+                              }
+                              className={
+                                isCommentOnly
+                                  ? "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-transparent hover:bg-black/5 dark:hover:bg-white/10 text-sky-600 dark:text-sky-400/90 dark:hover:text-sky-300 text-xs font-medium transition-colors"
+                                  : "inline-flex items-center gap-1.5 px-2 py-0.5 -ml-1 rounded-md bg-transparent hover:bg-black/5 dark:hover:bg-white/10 text-sky-600 hover:text-sky-700 dark:text-sky-400/90 dark:hover:text-sky-300 text-xs font-medium transition-colors"
+                              }
+                            >
+                              <MessageSquare className="h-3 w-3 shrink-0" />
+                              <span>
+                                {msgComments.length === 1
+                                  ? "1 Comment"
+                                  : `${msgComments.length} Comments`}
+                              </span>
+                            </button>
+                          )}
+                          {msgDiffComments.length > 0 && (
+                            <button
+                              type="button"
+                              data-testid="sent-diff-comments-pill"
+                              onClick={() =>
+                                setViewingDiffComments({
+                                  comments: msgDiffComments,
+                                  editable: false,
+                                })
+                              }
+                              className={
+                                isCommentOnly
+                                  ? "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-transparent hover:bg-black/5 dark:hover:bg-white/10 text-sky-600 dark:text-sky-400/90 dark:hover:text-sky-300 text-xs font-medium transition-colors"
+                                  : "inline-flex items-center gap-1.5 px-2 py-0.5 -ml-1 rounded-md bg-transparent hover:bg-black/5 dark:hover:bg-white/10 text-sky-600 hover:text-sky-700 dark:text-sky-400/90 dark:hover:text-sky-300 text-xs font-medium transition-colors"
+                              }
+                            >
+                              <FileDiff className="h-3 w-3 shrink-0" />
+                              <span>
+                                {msgDiffComments.length === 1
+                                  ? "1 Diff Note"
+                                  : `${msgDiffComments.length} Diff Notes`}
+                              </span>
+                            </button>
+                          )}
                         </div>
                       )}
                       {msgAttachments.length > 0 && (
@@ -6713,6 +7203,19 @@ export default function SessionView({
                         </div>
                       )}
                     </div>
+                    {turnCheckpointForMsg && (
+                      <button
+                        type="button"
+                        data-testid="timeline-restore-checkpoint-btn"
+                        title={`Restore worktree to before this turn (${turnCheckpointForMsg.commitSha.slice(0, 8)})`}
+                        onClick={() => setRestoringCheckpoint(turnCheckpointForMsg)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-border/70 bg-background/70 hover:bg-accent text-[11px] text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5 shrink-0" />
+                        <span>Restore Checkpoint</span>
+                      </button>
+                    )}
+                    </>
                   );
                 })()
               ) : (() => {
@@ -7971,33 +8474,66 @@ export default function SessionView({
                 switchingBranch={switchingBranch}
               />
             )}
-          {browserComments.length > 0 && (
+          {(browserComments.length > 0 || diffComments.length > 0) && (
             <div className="flex flex-wrap items-center gap-1.5 px-3 pt-2.5">
-              <button
-                type="button"
-                onClick={() =>
-                  setViewingComments({
-                    comments: browserComments,
-                    editable: true,
-                  })
-                }
-                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-transparent hover:bg-sky-500/15 text-sky-400/90 hover:text-sky-300 text-xs font-medium transition-colors"
-              >
-                <MessageSquare className="h-3 w-3 shrink-0" />
-                <span>
-                  {browserComments.length === 1
-                    ? "1 Comment"
-                    : `${browserComments.length} Comments`}
-                </span>
-              </button>
-              <button
-                type="button"
-                aria-label="Clear browser comments"
-                onClick={() => setBrowserComments([])}
-                className="p-0.5 rounded text-muted-foreground hover:text-foreground"
-              >
-                <X className="h-3 w-3" />
-              </button>
+              {browserComments.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setViewingComments({
+                        comments: browserComments,
+                        editable: true,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-transparent hover:bg-sky-500/15 text-sky-400/90 hover:text-sky-300 text-xs font-medium transition-colors"
+                  >
+                    <MessageSquare className="h-3 w-3 shrink-0" />
+                    <span>
+                      {browserComments.length === 1
+                        ? "1 Comment"
+                        : `${browserComments.length} Comments`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Clear browser comments"
+                    onClick={() => setBrowserComments([])}
+                    className="p-0.5 rounded text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </>
+              )}
+              {diffComments.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setViewingDiffComments({
+                        comments: diffComments,
+                        editable: true,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-transparent hover:bg-sky-500/15 text-sky-400/90 hover:text-sky-300 text-xs font-medium transition-colors"
+                  >
+                    <FileDiff className="h-3 w-3 shrink-0" />
+                    <span>
+                      {diffComments.length === 1
+                        ? "1 Diff Note"
+                        : `${diffComments.length} Diff Notes`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Clear diff notes"
+                    onClick={() => setDiffComments([])}
+                    className="p-0.5 rounded text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </>
+              )}
             </div>
           )}
           {(attachedSlashCommand !== null ||
@@ -8323,7 +8859,8 @@ export default function SessionView({
                   attachedMacros.length > 0 ||
                   attachedSkill !== null ||
                   attachedSlashCommand !== null ||
-                  browserComments.length > 0,
+                  browserComments.length > 0 ||
+                  diffComments.length > 0,
               ) && (
                 <Button
                   type="submit"
@@ -8642,7 +9179,8 @@ export default function SessionView({
                       attachedMacros.length > 0 ||
                       attachedSkill !== null ||
                       attachedSlashCommand !== null ||
-                      browserComments.length > 0,
+                      browserComments.length > 0 ||
+                      diffComments.length > 0,
                   ) && (
                     <Button
                       type="submit"
@@ -8703,7 +9241,8 @@ export default function SessionView({
                         attachedMacros.length === 0 &&
                         attachedSkill === null &&
                         attachedSlashCommand === null &&
-                        browserComments.length === 0)
+                        browserComments.length === 0 &&
+                        diffComments.length === 0)
                     }
                   >
                     <ArrowUp className="h-4 w-4" />
@@ -9421,6 +9960,68 @@ export default function SessionView({
                   changes={reviewChanges}
                   focusedPath={focusedDiffPath}
                   focusRequestId={focusedDiffRequestId}
+                  diffComments={diffComments}
+                  onDiffCommentsChange={setDiffComments}
+                  onSendDiffComments={async (notes) => {
+                    if (notes.length === 0) return;
+                    const extraText = input.trim();
+                    setDiffComments([]);
+                    if (extraText) setInput("");
+                    await send({
+                      text: extraText,
+                      attachments: [],
+                      quotedSnippets: [],
+                      browserComments: [],
+                      diffComments: notes,
+                    });
+                  }}
+                  onRevertFile={async (filePath) => {
+                    await revertDiffFile({
+                      sessionId: session.id,
+                      projectId: session.project_id,
+                      filePath,
+                    });
+                    setReviewChanges((prev) =>
+                      prev.filter((item) => item.path !== filePath),
+                    );
+                  }}
+                  onRevertHunk={async (filePath, hunkPatch) => {
+                    await revertDiffHunk({
+                      sessionId: session.id,
+                      projectId: session.project_id,
+                      filePath,
+                      hunkPatch,
+                    });
+                    setReviewChanges((prev) =>
+                      prev.map((item) =>
+                        item.path === filePath
+                          ? {
+                              ...item,
+                              diff: item.diff
+                                .replace(hunkPatch.trimEnd(), "")
+                                .trim(),
+                            }
+                          : item,
+                      ),
+                    );
+                  }}
+                  onFixFailingChecks={
+                    session.project_id
+                      ? () => handleFixFailingChecks()
+                      : undefined
+                  }
+                  onAddressPrReviewComments={
+                    session.project_id
+                      ? () => handleAddressPrReviewComments()
+                      : undefined
+                  }
+                  checkpoints={checkpoints}
+                  onRequestRestoreCheckpoint={(cp) => setRestoringCheckpoint(cp)}
+                  onCreateCheckpoint={
+                    session.worktree_path
+                      ? handleCreateManualCheckpoint
+                      : undefined
+                  }
                   onCommit={(msg) => commitSessionChanges(session.id, msg)}
                   onGenerateCommitMessage={async () => {
                     const res = await generateCommitMessage({
@@ -9461,6 +10062,7 @@ export default function SessionView({
                   runs={subagentRuns}
                   selectedId={selectedSubagentId}
                   onSelect={(id) => setSelectedSubagentId(id)}
+                  sessionId={session.id}
                 />
               </div>
             ) : sidePanelTab === "browser" ? (
@@ -9761,6 +10363,82 @@ export default function SessionView({
           </div>
         </div>
       )}
+      {viewingDiffComments && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Diff Review Notes"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+          onClick={() => setViewingDiffComments(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl border border-border bg-card text-foreground shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+              <div className="flex items-center gap-2">
+                <FileDiff className="h-4 w-4 text-sky-400" />
+                <h3 className="text-sm font-semibold">Diff Review Notes</h3>
+              </div>
+              <button
+                type="button"
+                aria-label="Close diff review notes"
+                onClick={() => setViewingDiffComments(null)}
+                className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-accent"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 max-h-[70vh] overflow-y-auto">
+              {viewingDiffComments.comments.map((c) => (
+                <div
+                  key={c.id}
+                  className="rounded-xl border border-border bg-muted/40 p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <FileDiff className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                      <span className="text-xs font-mono font-semibold text-foreground/90 truncate">
+                        {c.filePath}:{formatDiffLineRange(c)}
+                      </span>
+                    </div>
+                    {viewingDiffComments.editable && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = viewingDiffComments.comments.filter(
+                            (item) => item.id !== c.id,
+                          );
+                          setDiffComments(next);
+                          if (next.length === 0) setViewingDiffComments(null);
+                          else
+                            setViewingDiffComments({
+                              comments: next,
+                              editable: true,
+                            });
+                        }}
+                        className="text-[11px] text-muted-foreground hover:text-red-400 shrink-0"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                  {c.codeSnippet && (
+                    <pre className="rounded-lg border border-border/70 bg-[hsl(var(--code-bg))] px-2.5 py-1.5 font-mono text-[11px] leading-4 overflow-x-auto text-foreground/85">
+                      {c.codeSnippet}
+                    </pre>
+                  )}
+                  {c.comment && (
+                    <div className="text-sm font-medium text-foreground pt-0.5 whitespace-pre-wrap break-words">
+                      {c.comment}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
       {showDelegateModal && onDelegateToAgent && (
         <DelegateModal
           agents={agentConnections}
@@ -10025,6 +10703,38 @@ export default function SessionView({
           onClose={() => setContextTransferRequest(null)}
         />
       )}
+
+      <WorktreeTrustModal
+        open={trustModalOpen}
+        repoRoot={
+          worktreeSetupState.repoRoot ?? worktreeConfig?.repoRoot ?? ""
+        }
+        yamlSource={worktreeConfig?.yamlSource}
+        setupCommands={
+          worktreeSetupState.setupCommands ??
+          worktreeConfig?.setupCommands ??
+          []
+        }
+        teardownCommands={
+          worktreeSetupState.teardownCommands ??
+          worktreeConfig?.teardownCommands ??
+          []
+        }
+        hooksHash={
+          worktreeSetupState.hooksHash ?? worktreeConfig?.hooksHash
+        }
+        trustStatus={worktreeConfig?.trustStatus ?? "untrusted"}
+        onApprove={handleApproveWorktreeTrust}
+        onClose={() => setTrustModalOpen(false)}
+      />
+
+      <CheckpointRestoreModal
+        checkpoint={restoringCheckpoint}
+        onRestored={() => {
+          void refreshWorktreeState();
+        }}
+        onClose={() => setRestoringCheckpoint(null)}
+      />
     </div>
   );
 }

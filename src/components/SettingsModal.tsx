@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  FolderGit2,
   GitBranch,
   Globe,
   HardDrive,
@@ -110,6 +111,7 @@ import SourceControlSettingsPanel from "./sourceControl/SourceControlSettingsPan
 import StorageSettingsPanel from "./StorageSettingsPanel";
 import WorkerNodesPanel from "./WorkerNodesPanel";
 import AutomationsPanel from "./AutomationsPanel";
+import WorktreeSettingsPanel from "./WorktreeSettingsPanel";
 
 const DEFAULT_HINDSIGHT_TIMEOUTS: HindsightTimeouts = {
   requestSecs: 15,
@@ -148,6 +150,7 @@ export type SettingsTab =
   | "worker_nodes"
   | "secrets"
   | "source_control"
+  | "worktrees"
   | "memory"
   | "browser"
   | "storage"
@@ -641,6 +644,7 @@ export default function SettingsModal({
     { id: "worker_nodes", label: "Worker Nodes", icon: Server },
     { id: "secrets", label: "Secrets", icon: KeyRound },
     { id: "source_control", label: "Source Control", icon: GitBranch },
+    { id: "worktrees", label: "Worktrees", icon: FolderGit2 },
     { id: "memory", label: "Memory", icon: Brain },
     { id: "browser", label: "Browser", icon: Globe },
     { id: "storage", label: "Storage", icon: HardDrive },
@@ -714,6 +718,12 @@ export default function SettingsModal({
             {activeTab === "worker_nodes" && <WorkerNodesPanel />}
             {activeTab === "secrets" && <SecretsPanel />}
             {activeTab === "source_control" && <SourceControlSettingsPanel />}
+            {activeTab === "worktrees" && (
+              <WorktreeSettingsPanel
+                settings={settings}
+                onUpdateSettings={onUpdateSettings}
+              />
+            )}
             {activeTab === "storage" && <StorageSettingsPanel />}
             {activeTab === "macros" && <ChatMacrosSettingsPanel />}
             {activeTab === "automations" && (
@@ -797,6 +807,15 @@ export default function SettingsModal({
                   checked={settings.defaultUseWorktree}
                   onChange={(v) =>
                     onUpdateSettings({ defaultUseWorktree: v })
+                  }
+                />
+                <ToggleRow
+                  id="setting-chat-worktree-checkpoints"
+                  label="Automatic per-turn worktree checkpoints"
+                  description="Capture lightweight Git snapshots before each prompt in worktree sessions so you can restore working tree state."
+                  checked={settings.worktreeCheckpointsEnabled}
+                  onChange={(v) =>
+                    onUpdateSettings({ worktreeCheckpointsEnabled: v })
                   }
                 />
                 </div>

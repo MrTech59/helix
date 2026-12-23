@@ -14282,7 +14282,7 @@ pub struct RevertDiffResult {
     pub action: String,
 }
 
-fn resolve_git_repo_root(dir: &str) -> Result<std::path::PathBuf, String> {
+fn resolve_git_repo_root_path(dir: &str) -> Result<std::path::PathBuf, String> {
     let trimmed = dir.trim();
     if trimmed.is_empty() {
         return Err("Working directory is empty".to_string());
@@ -14391,7 +14391,7 @@ pub fn validate_repo_relative_path(
 
 /// Safely revert a single file in a git repository back to `HEAD` (or remove it if untracked).
 pub fn revert_git_file(dir: &str, file_path: &str) -> Result<RevertDiffResult, String> {
-    let repo_root = resolve_git_repo_root(dir)?;
+    let repo_root = resolve_git_repo_root_path(dir)?;
     let rel_path = validate_repo_relative_path(&repo_root, file_path)?;
     let repo_root_str = repo_root.to_string_lossy().to_string();
 
@@ -14451,7 +14451,7 @@ pub fn revert_git_hunk(
     use std::io::Write;
     use std::process::Stdio;
 
-    let repo_root = resolve_git_repo_root(dir)?;
+    let repo_root = resolve_git_repo_root_path(dir)?;
     let rel_path = validate_repo_relative_path(&repo_root, file_path)?;
     let repo_root_str = repo_root.to_string_lossy().to_string();
 

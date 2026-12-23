@@ -1362,6 +1362,63 @@ export interface PullRequestDetail {
   capabilities: PullRequestCapabilities;
 }
 
+export interface PullRequestCheckFailureDetail {
+  name: string;
+  status: string;
+  conclusion?: string | null;
+  summary?: string | null;
+  logExcerpt?: string | null;
+  url?: string | null;
+}
+
+export interface PullRequestCheckFeedback {
+  prNumber: number;
+  prTitle: string;
+  prUrl: string;
+  headBranch: string;
+  headSha?: string | null;
+  totalChecks: number;
+  failingCount: number;
+  failingChecks: PullRequestCheckFailureDetail[];
+}
+
+export interface PullRequestReviewThreadReply {
+  id: string;
+  author?: PullRequestActor | null;
+  body: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PullRequestReviewThread {
+  threadId: string;
+  threadNodeId?: string | null;
+  filePath?: string | null;
+  line?: number | null;
+  author?: PullRequestActor | null;
+  body: string;
+  isResolved: boolean;
+  isOutdated: boolean;
+  createdAt: string;
+  updatedAt: string;
+  replies: PullRequestReviewThreadReply[];
+}
+
+export interface PullRequestReviewThreadsResponse {
+  prNumber: number;
+  prTitle: string;
+  prUrl: string;
+  headBranch: string;
+  unresolvedCount: number;
+  threads: PullRequestReviewThread[];
+}
+
+export interface RevertDiffResult {
+  path: string;
+  reverted: boolean;
+  action: "restored_from_head" | "deleted_untracked" | "reverted_hunk" | string;
+}
+
 export interface PullRequestListFilter {
   state?: "open" | "merged" | "closed" | "all";
   involvement?: "all" | "authored" | "review_requested";
@@ -2429,4 +2486,118 @@ export interface TaskDiffDetail {
   worktreePath?: string | null;
   summary: TaskDiffSummary;
   files: TaskDiffFile[];
+}
+
+// ── Worktree Config, Hooks & Checkpoints (Issue #23) ──
+
+export type WorktreeTrustStatus =
+  | "not_applicable"
+  | "trusted"
+  | "untrusted"
+  | "changed";
+
+export interface WorktreeBlockedPath {
+  path: string;
+  reason: string;
+}
+
+export interface WorktreeRepoTrustRecord {
+  repoRoot: string;
+  trusted: boolean;
+  configHash: string;
+  approvedAt: string | null;
+  updatedAt: string;
+}
+
+export interface WorktreeConfigStatus {
+  repoRoot: string;
+  worktreePath: string | null;
+  hasWorktreeinclude: boolean;
+  yamlSource: string | null;
+  includePatterns: string[];
+  setupCommands: string[];
+  teardownCommands: string[];
+  hooksHash: string;
+  trustStatus: WorktreeTrustStatus | string;
+  trusted: boolean;
+}
+
+export interface WorktreeHookLogLine {
+  phase: string;
+  commandIndex: number;
+  command: string;
+  stream: string;
+  line: string;
+  timestamp: string;
+}
+
+export interface WorktreeHookEvent {
+  sessionId: string;
+  repoRoot: string;
+  worktreePath: string;
+  phase: "include" | "setup" | "teardown" | string;
+  status:
+    | "running"
+    | "output"
+    | "completed"
+    | "failed"
+    | "awaiting_trust"
+    | string;
+  commandIndex?: number;
+  command?: string;
+  stream?: string;
+  line?: string;
+  exitCode?: number;
+  copiedFiles?: string[];
+  blockedPaths?: WorktreeBlockedPath[];
+  hooksHash?: string;
+  setupCommands?: string[];
+  teardownCommands?: string[];
+  timestamp: string;
+}
+
+export interface WorktreeHookRunResult {
+  phase: string;
+  status: "completed" | "failed" | "awaiting_trust" | "skipped" | string;
+  exitCode: number | null;
+  logs: WorktreeHookLogLine[];
+  error: string | null;
+}
+
+export interface WorktreeCheckpoint {
+  id: string;
+  sessionId: string;
+  turnId: string;
+  messageId: string | null;
+  worktreePath: string;
+  repoRoot: string;
+  gitRef: string;
+  commitSha: string;
+  headSha: string;
+  treeSha: string;
+  promptPreview: string;
+  changedFilesCount: number;
+  createdAt: string;
+}
+
+export interface CheckpointAffectedFile {
+  path: string;
+  action: "revert" | "delete" | "restore" | string;
+  statusCode: string;
+  insertions: number;
+  deletions: number;
+}
+
+export interface CheckpointRestorePreview {
+  checkpoint: WorktreeCheckpoint;
+  affectedFiles: CheckpointAffectedFile[];
+  headWillReset: boolean;
+  currentHeadSha: string;
+  targetHeadSha: string;
+}
+
+export interface CheckpointRestoreResult {
+  checkpoint: WorktreeCheckpoint;
+  restoredFilesCount: number;
+  headReset: boolean;
 }

@@ -82,6 +82,15 @@ vi.mock("../api", () => ({
   createMessage: vi.fn(),
   createPullRequest: vi.fn(),
   createSessionWorktree: vi.fn(),
+  createWorktreeCheckpoint: vi.fn(),
+  getWorktreeConfig: vi.fn().mockResolvedValue(null),
+  listWorktreeCheckpoints: vi.fn().mockResolvedValue([]),
+  previewWorktreeCheckpointRestore: vi.fn(),
+  pruneWorktreeCheckpoints: vi.fn().mockResolvedValue(0),
+  removeSessionWorktree: vi.fn(),
+  restoreWorktreeCheckpoint: vi.fn(),
+  runWorktreeSetupHooks: vi.fn(),
+  setWorktreeRepoTrust: vi.fn(),
   getProject: vi.fn(),
   getProjectGitBranches: vi.fn().mockResolvedValue({
     currentBranch: null,
@@ -92,9 +101,13 @@ vi.mock("../api", () => ({
   generateSessionHandoffSummary: vi.fn(),
   getIssue: vi.fn(),
   getPullRequest: vi.fn(),
+  getPullRequestCheckFeedback: vi.fn(),
+  getPullRequestReviewThreads: vi.fn(),
   getSessionLiveState: vi.fn().mockResolvedValue(null),
   getSessionStats: vi.fn(),
   importAcpSession: vi.fn(),
+  revertDiffFile: vi.fn(),
+  revertDiffHunk: vi.fn(),
   linkSessionSourceControlItem: vi.fn(),
   listAgentAcpSessions: vi.fn(),
   listAgentConnections: vi.fn(),
@@ -7531,6 +7544,199 @@ describe("SessionView", () => {
         copiedMessageCount: 2,
         usedNativeFork: false,
       });
+    });
+
+    it("renders sent diff review comments as a structured pill and opens detail modal", async () => {
+      const user = userEvent.setup();
+      const diffPayload = JSON.stringify([
+        {
+          id: "dn-1",
+          filePath: "src/components/App.tsx",
+          side: "new",
+          startLine: 42,
+          endLine: 44,
+          codeSnippet: "+const x = compute();",
+          comment: "Guard against null here.",
+        },
+      ]);
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "m-diff-1",
+          session_id: baseSession.id,
+          role: "user",
+          content: `<!--HELIX_DIFF_COMMENTS:${diffPayload}-->\nPlease address this note`,
+          attachments: "[]",
+          created_at: "2026-12-23T00:00:00Z",
+        },
+      ]);
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const pill = await screen.findByTestId("sent-diff-comments-pill");
+      expect(pill).toHaveTextContent("1 Diff Note");
+      expect(screen.getByText("Please address this note")).toBeInTheDocument();
+      expect(
+        screen.queryByText(/HELIX_DIFF_COMMENTS/i),
+      ).not.toBeInTheDocument();
+
+      await user.click(pill);
+      const dialog = screen.getByRole("dialog", { name: "Diff Review Notes" });
+      expect(within(dialog).getByText("src/components/App.tsx:L42-L44")).toBeInTheDocument();
+      expect(within(dialog).getByText("Guard against null here.")).toBeInTheDocument();
+      expect(within(dialog).getByText("+const x = compute();")).toBeInTheDocument();
+    });
+
+    it("surfaces worktree awaiting_trust modal, setup logs, and timeline Restore Checkpoint modal", async () => {
+      const user = userEvent.setup();
+      const listeners = new Map<string, (ev: { payload: unknown }) => void>();
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        listeners.set(eventName, cb as (ev: { payload: unknown }) => void);
+        return () => {
+          listeners.delete(eventName);
+        };
+      });
+
+      const worktreeSession: Session = {
+        ...baseSession,
+        worktree_path: "/repos/helix/.helix-worktrees/feat",
+        worktree_branch: "helix/feat",
+      };
+
+      const cp = {
+        id: "cp-turn-1",
+        sessionId: worktreeSession.id,
+        turnId: "turn-1",
+        messageId: "m-wt-1",
+        worktreePath: "/repos/helix/.helix-worktrees/feat",
+        repoRoot: "/repos/helix",
+        gitRef: "refs/helix/checkpoints/s1/turn-1",
+        commitSha: "abcdef1234567890",
+        headSha: "1111111111111111",
+        treeSha: "2222222222222222",
+        promptPreview: "Refactor auth module",
+        changedFilesCount: 1,
+        createdAt: "2026-12-23T12:00:00Z",
+      };
+
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "m-wt-1",
+          session_id: worktreeSession.id,
+          role: "user",
+          content: "Refactor auth module",
+          attachments: "[]",
+          created_at: "2026-12-23T12:00:00Z",
+        },
+      ]);
+      vi.mocked(api.listWorktreeCheckpoints).mockResolvedValue([cp]);
+      vi.mocked(api.getWorktreeConfig).mockResolvedValue({
+        repoRoot: "/repos/helix",
+        worktreePath: "/repos/helix/.helix-worktrees/feat",
+        hasWorktreeinclude: true,
+        yamlSource: ".helix.yaml",
+        includePatterns: [".env.local"],
+        setupCommands: ["npm ci"],
+        teardownCommands: [],
+        hooksHash: "hash-abc",
+        trustStatus: "untrusted",
+        trusted: false,
+      });
+      vi.mocked(api.setWorktreeRepoTrust).mockResolvedValue({
+        repoRoot: "/repos/helix",
+        trusted: true,
+        configHash: "hash-abc",
+        approvedAt: "2026-12-23T12:01:00Z",
+        updatedAt: "2026-12-23T12:01:00Z",
+      });
+      vi.mocked(api.runWorktreeSetupHooks).mockResolvedValue({
+        phase: "setup",
+        status: "completed",
+        exitCode: 0,
+        logs: [
+          {
+            phase: "setup",
+            commandIndex: 0,
+            command: "npm ci",
+            stream: "stdout",
+            line: "setup done",
+            timestamp: "2026-12-23T12:01:05Z",
+          },
+        ],
+        error: null,
+      });
+      vi.mocked(api.previewWorktreeCheckpointRestore).mockResolvedValue({
+        checkpoint: cp,
+        affectedFiles: [
+          {
+            path: "src/auth.ts",
+            action: "revert",
+            statusCode: "M",
+            insertions: 5,
+            deletions: 2,
+          },
+        ],
+        headWillReset: false,
+        currentHeadSha: "1111111111111111",
+        targetHeadSha: "1111111111111111",
+      });
+
+      render(<SessionView session={worktreeSession} onBack={vi.fn()} />);
+
+      const restoreBtn = await screen.findByTestId(
+        "timeline-restore-checkpoint-btn",
+      );
+      expect(restoreBtn).toHaveTextContent("Restore Checkpoint");
+
+      // Emit worktree-hook-event with copiedFiles + awaiting_trust
+      await act(async () => {
+        listeners.get("worktree-hook-event")?.({
+          payload: {
+            sessionId: worktreeSession.id,
+            repoRoot: "/repos/helix",
+            worktreePath: "/repos/helix/.helix-worktrees/feat",
+            phase: "include",
+            status: "completed",
+            copiedFiles: [".env.local"],
+            timestamp: "2026-12-23T12:00:01Z",
+          },
+        });
+        listeners.get("worktree-hook-event")?.({
+          payload: {
+            sessionId: worktreeSession.id,
+            repoRoot: "/repos/helix",
+            worktreePath: "/repos/helix/.helix-worktrees/feat",
+            phase: "setup",
+            status: "awaiting_trust",
+            hooksHash: "hash-abc",
+            setupCommands: ["npm ci"],
+            teardownCommands: [],
+            timestamp: "2026-12-23T12:00:02Z",
+          },
+        });
+      });
+
+      expect(screen.getByTestId("worktree-trust-modal")).toBeInTheDocument();
+      expect(screen.getByTestId("worktree-copied-files-badge")).toHaveTextContent(
+        "1 file copied",
+      );
+
+      await user.click(screen.getByTestId("approve-worktree-trust-btn"));
+      await waitFor(() => {
+        expect(api.setWorktreeRepoTrust).toHaveBeenCalledWith({
+          sessionId: worktreeSession.id,
+          repoRoot: "/repos/helix",
+          trusted: true,
+          configHash: "hash-abc",
+        });
+        expect(api.runWorktreeSetupHooks).toHaveBeenCalledWith(
+          worktreeSession.id,
+        );
+      });
+
+      // Open Restore Checkpoint modal from timeline
+      await user.click(restoreBtn);
+      const cpModal = await screen.findByTestId("checkpoint-restore-modal");
+      expect(within(cpModal).getByText("src/auth.ts")).toBeInTheDocument();
     });
   });
 });

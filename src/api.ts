@@ -109,12 +109,15 @@ import type {
   PromptAttachment,
   ProviderQuotaReport,
   ProviderQuotaSnapshot,
+  PullRequestCheckFeedback,
   PullRequestComment,
   PullRequestDetail,
   PullRequestListFilter,
   PullRequestPage,
+  PullRequestReviewThreadsResponse,
   PullRequestSummary,
   RateLimitBudgetSnapshot,
+  RevertDiffResult,
   SaveAgentSkillInput,
   SecretMetadata,
   SecretStoreInfo,
@@ -165,6 +168,12 @@ import type {
   VoiceModelStatus,
   VoiceTranscriptionResult,
   WorkspaceFileContent,
+  WorktreeCheckpoint,
+  WorktreeConfigStatus,
+  WorktreeHookRunResult,
+  WorktreeRepoTrustRecord,
+  CheckpointRestorePreview,
+  CheckpointRestoreResult,
 } from "./types";
 import type { SessionStats } from "./utils/sessionStats";
 import type { AppearanceSettings, CustomTheme } from "./themes";
@@ -788,6 +797,73 @@ export const createSessionWorktree = (
     sessionId,
     branchName: branchName?.trim() || null,
   });
+
+export const removeSessionWorktree = (
+  sessionId: string,
+  force?: boolean,
+): Promise<Session> =>
+  invoke("remove_session_worktree", {
+    sessionId,
+    force: force ?? null,
+  });
+
+export const getWorktreeConfig = (params: {
+  sessionId?: string | null;
+  repoDir?: string | null;
+}): Promise<WorktreeConfigStatus> =>
+  invoke("get_worktree_config", {
+    sessionId: params.sessionId ?? null,
+    repoDir: params.repoDir ?? null,
+  });
+
+export const setWorktreeRepoTrust = (params: {
+  repoRoot?: string | null;
+  sessionId?: string | null;
+  trusted: boolean;
+  configHash?: string | null;
+}): Promise<WorktreeRepoTrustRecord> =>
+  invoke("set_worktree_repo_trust", {
+    repoRoot: params.repoRoot ?? null,
+    sessionId: params.sessionId ?? null,
+    trusted: params.trusted,
+    configHash: params.configHash ?? null,
+  });
+
+export const runWorktreeSetupHooks = (
+  sessionId: string,
+): Promise<WorktreeHookRunResult> =>
+  invoke("run_worktree_setup_hooks", { sessionId });
+
+export const listWorktreeCheckpoints = (
+  sessionId: string,
+): Promise<WorktreeCheckpoint[]> =>
+  invoke("list_worktree_checkpoints", { sessionId });
+
+export const createWorktreeCheckpoint = (params: {
+  sessionId: string;
+  messageId?: string | null;
+  promptPreview?: string | null;
+}): Promise<WorktreeCheckpoint> =>
+  invoke("create_worktree_checkpoint", {
+    sessionId: params.sessionId,
+    messageId: params.messageId ?? null,
+    promptPreview: params.promptPreview ?? null,
+  });
+
+export const previewWorktreeCheckpointRestore = (
+  checkpointId: string,
+): Promise<CheckpointRestorePreview> =>
+  invoke("preview_worktree_checkpoint_restore", { checkpointId });
+
+export const restoreWorktreeCheckpoint = (
+  checkpointId: string,
+): Promise<CheckpointRestoreResult> =>
+  invoke("restore_worktree_checkpoint", { checkpointId });
+
+export const pruneWorktreeCheckpoints = (
+  sessionId: string,
+): Promise<number> =>
+  invoke("prune_worktree_checkpoints", { sessionId });
 
 export const commitSessionChanges = (
   sessionId: string,
@@ -1654,6 +1730,58 @@ export const getPullRequestDiff = (
     projectId,
     number,
     forceRefresh: forceRefresh ?? null,
+  });
+
+export const getPullRequestCheckFeedback = (params: {
+  projectId: string;
+  number?: number | null;
+  branch?: string | null;
+  sessionId?: string | null;
+}): Promise<PullRequestCheckFeedback> =>
+  invoke("get_pull_request_check_feedback", {
+    projectId: params.projectId,
+    number: params.number ?? null,
+    branch: params.branch ?? null,
+    sessionId: params.sessionId ?? null,
+  });
+
+export const getPullRequestReviewThreads = (params: {
+  projectId: string;
+  number?: number | null;
+  branch?: string | null;
+  sessionId?: string | null;
+  forceRefresh?: boolean | null;
+}): Promise<PullRequestReviewThreadsResponse> =>
+  invoke("get_pull_request_review_threads", {
+    projectId: params.projectId,
+    number: params.number ?? null,
+    branch: params.branch ?? null,
+    sessionId: params.sessionId ?? null,
+    forceRefresh: params.forceRefresh ?? null,
+  });
+
+export const revertDiffFile = (params: {
+  sessionId?: string | null;
+  projectId?: string | null;
+  filePath: string;
+}): Promise<RevertDiffResult> =>
+  invoke("revert_diff_file", {
+    sessionId: params.sessionId ?? null,
+    projectId: params.projectId ?? null,
+    filePath: params.filePath,
+  });
+
+export const revertDiffHunk = (params: {
+  sessionId?: string | null;
+  projectId?: string | null;
+  filePath: string;
+  hunkPatch: string;
+}): Promise<RevertDiffResult> =>
+  invoke("revert_diff_hunk", {
+    sessionId: params.sessionId ?? null,
+    projectId: params.projectId ?? null,
+    filePath: params.filePath,
+    hunkPatch: params.hunkPatch,
   });
 
 export const createPullRequest = (

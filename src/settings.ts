@@ -53,6 +53,7 @@ export interface AppSettings {
   autoOpenBrowserPanel: boolean;
   rememberOpenSessions: boolean;
   defaultUseWorktree: boolean;
+  worktreeCheckpointsEnabled: boolean;
   contextTransferDefault: ContextTransferDefault;
   soundAlertsEnabled: boolean;
   soundAlertOnFinish: boolean;
@@ -77,6 +78,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoOpenBrowserPanel: true,
   rememberOpenSessions: true,
   defaultUseWorktree: false,
+  worktreeCheckpointsEnabled: true,
   contextTransferDefault: "ask",
   soundAlertsEnabled: true,
   soundAlertOnFinish: true,
@@ -131,6 +133,10 @@ export function sanitizeSettings(raw: unknown): AppSettings {
       typeof parsed.defaultUseWorktree === "boolean"
         ? parsed.defaultUseWorktree
         : DEFAULT_SETTINGS.defaultUseWorktree,
+    worktreeCheckpointsEnabled:
+      typeof parsed.worktreeCheckpointsEnabled === "boolean"
+        ? parsed.worktreeCheckpointsEnabled
+        : DEFAULT_SETTINGS.worktreeCheckpointsEnabled,
     contextTransferDefault: parseContextTransferDefault(
       parsed.contextTransferDefault,
     ),

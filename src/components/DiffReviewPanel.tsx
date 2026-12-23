@@ -11,20 +11,36 @@ import {
   FoldVertical,
   GitCommitHorizontal,
   GitPullRequest,
+  History,
   ListTree,
   Loader2,
   Lock,
   MessageSquare,
+  MessageSquareText,
+  Pencil,
+  Plus,
+  RotateCcw,
   Scissors,
   Search,
+  Send,
   Sparkles,
+  Trash2,
   UnfoldVertical,
+  Wrench,
   X,
 } from "lucide-react";
-import type { FileChangeEntry } from "../types";
+import type { FileChangeEntry, WorktreeCheckpoint } from "../types";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { cn } from "../lib/utils";
+import {
+  createDiffCommentId,
+  formatDiffLineRange,
+  parseUnifiedDiff,
+  type DiffLineComment,
+  type DiffLineSide,
+  type ParsedDiffLine,
+} from "../utils/diffComments";
 
 export type DiffOmissionReason =
   | "pruned"
@@ -283,6 +299,26 @@ interface DiffReviewPanelProps {
   emptyMessage?: string;
   reviewScopeKey?: string;
   commentsByFile?: Record<string, FileCommentSummary>;
+  diffComments?: DiffLineComment[];
+  onDiffCommentsChange?: (comments: DiffLineComment[]) => void;
+  onSendDiffComments?: (comments: DiffLineComment[]) => Promise<void> | void;
+  enableInlineComments?: boolean;
+  onRevertFile?: (filePath: string) => Promise<void>;
+  onRevertHunk?: (filePath: string, hunkPatch: string) => Promise<void>;
+  onFixFailingChecks?: () => Promise<string | void>;
+  onAddressPrReviewComments?: () => Promise<string | void>;
+  checkpoints?: WorktreeCheckpoint[];
+  onRequestRestoreCheckpoint?: (checkpoint: WorktreeCheckpoint) => void;
+  onCreateCheckpoint?: () => Promise<void>;
+}
+
+interface ActiveLineSelection {
+  filePath: string;
+  side: DiffLineSide;
+  anchorLine: number;
+  startLine: number;
+  endLine: number;
+  editingCommentId?: string;
 }
 
 function splitPath(fullPath: string): { name: string; dir: string } {
@@ -320,10 +356,23 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   emptyMessage = "No file changes captured yet. Click Review on a Files Changed card in chat.",
   reviewScopeKey,
   commentsByFile,
+  diffComments: controlledDiffComments,
+  onDiffCommentsChange,
+  onSendDiffComments,
+  enableInlineComments,
+  onRevertFile,
+  onRevertHunk,
+  onFixFailingChecks,
+  onAddressPrReviewComments,
+  checkpoints,
+  onRequestRestoreCheckpoint,
+  onCreateCheckpoint,
 }) => {
   const [viewedFiles, setViewedFiles] = useState<Record<string, boolean>>(() =>
     loadViewedFiles(reviewScopeKey),
   );
+  const [showCheckpointsList, setShowCheckpointsList] = useState(false);
+  const [isCreatingCheckpoint, setIsCreatingCheckpoint] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [showFileJumpList, setShowFileJumpList] = useState(false);
   const [fileQuery, setFileQuery] = useState("");
@@ -333,6 +382,38 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   const [isCreatingPr, setIsCreatingPr] = useState(false);
   const [commitStatus, setCommitStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const fileRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  // Inline diff review notes state (supports controlled or uncontrolled usage)
+  const [internalComments, setInternalComments] = useState<DiffLineComment[]>([]);
+  const draftComments = controlledDiffComments ?? internalComments;
+  const updateDraftComments = (
+    updater: (prev: DiffLineComment[]) => DiffLineComment[],
+  ) => {
+    const next = updater(draftComments);
+    if (controlledDiffComments === undefined) {
+      setInternalComments(next);
+    }
+    onDiffCommentsChange?.(next);
+  };
+
+  const inlineCommentingEnabled =
+    enableInlineComments ?? Boolean(onSendDiffComments || onDiffCommentsChange);
+
+  const [activeSelection, setActiveSelection] =
+    useState<ActiveLineSelection | null>(null);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [isSendingNotes, setIsSendingNotes] = useState(false);
+  const [showBatchEditor, setShowBatchEditor] = useState(false);
+
+  // Revert confirmation & loading states
+  const [confirmRevertFile, setConfirmRevertFile] = useState<string | null>(null);
+  const [revertingFile, setRevertingFile] = useState<string | null>(null);
+  const [confirmRevertHunkKey, setConfirmRevertHunkKey] = useState<string | null>(null);
+  const [revertingHunkKey, setRevertingHunkKey] = useState<string | null>(null);
+
+  // CI / PR feedback action states
+  const [busyPrAction, setBusyPrAction] = useState<"ci" | "pr_comments" | null>(null);
+  const [actionStatus, setActionStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Reload persisted viewed files when reviewScopeKey changes
   useEffect(() => {
@@ -403,9 +484,70 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
 
   if (changes.length === 0) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
-        <FileDiff className="h-6 w-6 opacity-50" />
-        <p>{emptyMessage}</p>
+      <div className="flex h-full flex-col gap-3 p-4 text-xs">
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-muted-foreground">
+          <FileDiff className="h-6 w-6 opacity-50" />
+          <p>{emptyMessage}</p>
+        </div>
+        {checkpoints && checkpoints.length > 0 && onRequestRestoreCheckpoint && (
+          <div
+            data-testid="diff-checkpoints-section"
+            className="rounded-md border border-border/70 bg-card/50 overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-border/60 bg-muted/40">
+              <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                <History className="h-3.5 w-3.5 text-primary" />
+                Worktree Checkpoints ({checkpoints.length})
+              </span>
+              {onCreateCheckpoint && (
+                <button
+                  type="button"
+                  disabled={isCreatingCheckpoint}
+                  onClick={async () => {
+                    setIsCreatingCheckpoint(true);
+                    try {
+                      await onCreateCheckpoint();
+                    } finally {
+                      setIsCreatingCheckpoint(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:bg-background/60 transition-colors"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>Save Snapshot</span>
+                </button>
+              )}
+            </div>
+            <div className="max-h-48 overflow-y-auto divide-y divide-border/50">
+              {checkpoints.map((cp) => (
+                <div
+                  key={cp.id}
+                  className="flex items-center justify-between gap-2 px-2.5 py-1.5"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate font-medium text-foreground">
+                      {cp.promptPreview || "Worktree checkpoint"}
+                    </div>
+                    <div className="font-mono text-[10px] text-muted-foreground">
+                      {cp.commitSha.slice(0, 8)} · {cp.changedFilesCount} files
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    data-testid="diff-restore-checkpoint-btn"
+                    onClick={() => onRequestRestoreCheckpoint(cp)}
+                    className="shrink-0 h-6 px-2 text-[11px] gap-1"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Restore Checkpoint
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -481,6 +623,23 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 </span>
               </span>
             )}
+            {checkpoints && checkpoints.length > 0 && onRequestRestoreCheckpoint && (
+              <button
+                type="button"
+                data-testid="diff-checkpoints-toggle"
+                onClick={() => setShowCheckpointsList((v) => !v)}
+                aria-expanded={showCheckpointsList}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] transition-colors",
+                  showCheckpointsList
+                    ? "bg-primary/15 text-primary font-medium"
+                    : "text-muted-foreground hover:text-foreground hover:bg-background/60",
+                )}
+              >
+                <History className="h-3 w-3" />
+                <span>Checkpoints ({checkpoints.length})</span>
+              </button>
+            )}
             {changes.length > 5 && (
               <button
                 type="button"
@@ -533,6 +692,68 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           </div>
         )}
       </div>
+
+      {/* Collapsible Worktree Checkpoints List */}
+      {showCheckpointsList &&
+        checkpoints &&
+        checkpoints.length > 0 &&
+        onRequestRestoreCheckpoint && (
+          <div
+            data-testid="diff-checkpoints-section"
+            aria-label="Worktree checkpoints"
+            className="rounded-md border border-border bg-card/60 max-h-52 overflow-y-auto divide-y divide-border/50"
+          >
+            <div className="flex items-center justify-between px-2.5 py-1.5 bg-muted/40 sticky top-0">
+              <span className="text-[11px] font-medium text-foreground">
+                Per-turn Worktree Checkpoints
+              </span>
+              {onCreateCheckpoint && (
+                <button
+                  type="button"
+                  disabled={isCreatingCheckpoint}
+                  onClick={async () => {
+                    setIsCreatingCheckpoint(true);
+                    try {
+                      await onCreateCheckpoint();
+                    } finally {
+                      setIsCreatingCheckpoint(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:bg-background/60 transition-colors"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>{isCreatingCheckpoint ? "Saving…" : "Snapshot"}</span>
+                </button>
+              )}
+            </div>
+            {checkpoints.map((cp) => (
+              <div
+                key={cp.id}
+                className="flex items-center justify-between gap-2 px-2.5 py-1.5"
+              >
+                <div className="min-w-0">
+                  <div className="truncate font-medium text-foreground text-[11px]">
+                    {cp.promptPreview || "Worktree checkpoint"}
+                  </div>
+                  <div className="font-mono text-[10px] text-muted-foreground">
+                    {cp.commitSha.slice(0, 8)} · {cp.changedFilesCount} files
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid="diff-restore-checkpoint-btn"
+                  onClick={() => onRequestRestoreCheckpoint(cp)}
+                  className="shrink-0 h-6 px-2 text-[11px] gap-1"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Restore Checkpoint
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
 
       {/* Collapsible File Jump Index for multi-file PRs */}
       {showFileJumpList && changes.length > 5 && (
@@ -720,6 +941,91 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
         </form>
       )}
 
+      {(onFixFailingChecks || onAddressPrReviewComments) && (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {onFixFailingChecks && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={busyPrAction !== null}
+              onClick={async () => {
+                setBusyPrAction("ci");
+                setActionStatus(null);
+                try {
+                  const msg = await onFixFailingChecks();
+                  if (msg) setActionStatus({ ok: true, text: msg });
+                } catch (err) {
+                  setActionStatus({ ok: false, text: String(err) });
+                } finally {
+                  setBusyPrAction(null);
+                }
+              }}
+              className="h-7 px-2 text-[11px] gap-1.5"
+              title="Fetch failing CI checks & logs and ask the agent to fix them"
+            >
+              {busyPrAction === "ci" ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Wrench className="h-3 w-3 text-rose-500" />
+              )}
+              <span>Fix Failing Checks</span>
+            </Button>
+          )}
+          {onAddressPrReviewComments && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={busyPrAction !== null}
+              onClick={async () => {
+                setBusyPrAction("pr_comments");
+                setActionStatus(null);
+                try {
+                  const msg = await onAddressPrReviewComments();
+                  if (msg) setActionStatus({ ok: true, text: msg });
+                } catch (err) {
+                  setActionStatus({ ok: false, text: String(err) });
+                } finally {
+                  setBusyPrAction(null);
+                }
+              }}
+              className="h-7 px-2 text-[11px] gap-1.5"
+              title="Fetch unresolved PR review threads and send them to the agent"
+            >
+              {busyPrAction === "pr_comments" ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <MessageSquareText className="h-3 w-3 text-amber-500" />
+              )}
+              <span>Address PR Review Comments</span>
+            </Button>
+          )}
+        </div>
+      )}
+
+      {actionStatus && (
+        <div
+          role="status"
+          className={cn(
+            "flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px]",
+            actionStatus.ok
+              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+              : "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-400",
+          )}
+        >
+          <span>{actionStatus.text}</span>
+          <button
+            type="button"
+            aria-label="Dismiss status"
+            onClick={() => setActionStatus(null)}
+            className="opacity-70 hover:opacity-100 shrink-0"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+
       {visibleChanges.length === 0 ? (
         <div className="rounded-md border border-dashed border-border/70 p-4 text-center text-xs text-muted-foreground">
           No changed files match &ldquo;{fileQuery}&rdquo;.
@@ -735,6 +1041,100 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           const isTruncated = omissionReason === "truncated" || hadMarker;
           const fileComments =
             normalizedCommentsMap?.[normalizeDiffFilePath(entry.path)];
+          const fileDraftNotes = draftComments.filter(
+            (n) => normalizeDiffFilePath(n.filePath) === normalizeDiffFilePath(entry.path),
+          );
+          const { hunks, parsedLines } = parseUnifiedDiff(lines);
+
+          const extractSnippet = (
+            side: DiffLineSide,
+            startLine: number,
+            endLine: number,
+          ): string => {
+            const minL = Math.min(startLine, endLine);
+            const maxL = Math.max(startLine, endLine);
+            const matching = parsedLines.filter((pl) => {
+              const num = side === "old" ? pl.oldLine : pl.newLine;
+              if (num === null) return false;
+              if (side === "old" && pl.type === "add") return false;
+              if (side === "new" && pl.type === "del") return false;
+              return num >= minL && num <= maxL;
+            });
+            return matching.map((pl) => pl.raw).join("\n");
+          };
+
+          const handleSelectLine = (
+            pl: ParsedDiffLine,
+            shiftKey: boolean,
+          ) => {
+            if (!inlineCommentingEnabled) return;
+            const side: DiffLineSide = pl.type === "del" ? "old" : "new";
+            const lineNum = side === "old" ? pl.oldLine : pl.newLine;
+            if (lineNum === null) return;
+
+            if (
+              shiftKey &&
+              activeSelection &&
+              activeSelection.filePath === entry.path &&
+              activeSelection.side === side
+            ) {
+              const startLine = Math.min(activeSelection.anchorLine, lineNum);
+              const endLine = Math.max(activeSelection.anchorLine, lineNum);
+              setActiveSelection({
+                ...activeSelection,
+                startLine,
+                endLine,
+              });
+              return;
+            }
+
+            setActiveSelection({
+              filePath: entry.path,
+              side,
+              anchorLine: lineNum,
+              startLine: lineNum,
+              endLine: lineNum,
+            });
+            setNoteDraft("");
+          };
+
+          const handleSaveNote = () => {
+            if (!activeSelection || !noteDraft.trim()) return;
+            const snippet = extractSnippet(
+              activeSelection.side,
+              activeSelection.startLine,
+              activeSelection.endLine,
+            );
+            if (activeSelection.editingCommentId) {
+              const targetId = activeSelection.editingCommentId;
+              updateDraftComments((prev) =>
+                prev.map((item) =>
+                  item.id === targetId
+                    ? {
+                        ...item,
+                        startLine: activeSelection.startLine,
+                        endLine: activeSelection.endLine,
+                        codeSnippet: snippet || item.codeSnippet,
+                        comment: noteDraft.trim(),
+                      }
+                    : item,
+                ),
+              );
+            } else {
+              const created: DiffLineComment = {
+                id: createDiffCommentId(),
+                filePath: activeSelection.filePath,
+                side: activeSelection.side,
+                startLine: activeSelection.startLine,
+                endLine: activeSelection.endLine,
+                codeSnippet: snippet,
+                comment: noteDraft.trim(),
+              };
+              updateDraftComments((prev) => [...prev, created]);
+            }
+            setActiveSelection(null);
+            setNoteDraft("");
+          };
 
           return (
             <div
@@ -785,6 +1185,15 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                     </span>
                   </span>
                   <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px]">
+                    {fileDraftNotes.length > 0 && (
+                      <span
+                        title={`${fileDraftNotes.length} draft review ${fileDraftNotes.length === 1 ? "note" : "notes"}`}
+                        className="inline-flex items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/12 px-1.5 py-0 font-sans text-[10px] font-medium leading-4 text-sky-600 dark:text-sky-400"
+                      >
+                        <MessageSquare className="h-2.5 w-2.5" />
+                        {fileDraftNotes.length}
+                      </span>
+                    )}
                     {fileComments && fileComments.total > 0 && (
                       <span
                         title={
@@ -824,6 +1233,68 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                     </span>
                   </span>
                 </button>
+
+                {onRevertFile && (
+                  <div className="mr-1.5 flex items-center gap-1 shrink-0">
+                    {confirmRevertFile === entry.path ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={revertingFile === entry.path}
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            setRevertingFile(entry.path);
+                            setActionStatus(null);
+                            try {
+                              await onRevertFile(entry.path);
+                              setConfirmRevertFile(null);
+                              setActionStatus({
+                                ok: true,
+                                text: `Reverted ${entry.path}`,
+                              });
+                            } catch (err) {
+                              setActionStatus({ ok: false, text: String(err) });
+                            } finally {
+                              setRevertingFile(null);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-500/25 transition-colors"
+                        >
+                          {revertingFile === entry.path ? (
+                            <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                          ) : (
+                            <RotateCcw className="h-2.5 w-2.5" />
+                          )}
+                          <span>Confirm</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmRevertFile(null);
+                          }}
+                          className="inline-flex items-center rounded border border-border bg-background/80 px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground"
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`Revert file ${entry.path}`}
+                        title={`Discard all changes in ${entry.path}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmRevertFile(entry.path);
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-border/80 bg-background/70 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-500/40 transition-colors"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5" />
+                        <span className="hidden sm:inline">Revert</span>
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {reviewScopeKey && (
                   <button
@@ -891,19 +1362,286 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                     )
                   ) : (
                     <>
-                      {lines.map((line, idx) => {
+                      {parsedLines.map((pl) => {
+                        const isHunk = pl.type === "hunk";
+                        const isCommentable =
+                          inlineCommentingEnabled &&
+                          (pl.type === "add" || pl.type === "del" || pl.type === "context");
+                        const lineSide: DiffLineSide = pl.type === "del" ? "old" : "new";
+                        const lineNumber =
+                          lineSide === "old" ? pl.oldLine : pl.newLine;
+
+                        const isSelected =
+                          Boolean(
+                            activeSelection &&
+                              activeSelection.filePath === entry.path &&
+                              activeSelection.side === lineSide &&
+                              lineNumber !== null &&
+                              lineNumber >= activeSelection.startLine &&
+                              lineNumber <= activeSelection.endLine,
+                          );
+
+                        const showEditorHere =
+                          Boolean(
+                            activeSelection &&
+                              activeSelection.filePath === entry.path &&
+                              activeSelection.side === lineSide &&
+                              lineNumber === activeSelection.endLine,
+                          );
+
+                        const anchoredNotes =
+                          lineNumber !== null
+                            ? fileDraftNotes.filter(
+                                (n) =>
+                                  n.side === lineSide &&
+                                  n.endLine === lineNumber &&
+                                  n.id !== activeSelection?.editingCommentId,
+                              )
+                            : [];
+
                         let lineClass = "text-foreground/85";
-                        if (line.startsWith("@@")) {
+                        if (isHunk) {
                           lineClass = "bg-sky-500/10 text-sky-700 dark:text-sky-400";
-                        } else if (line.startsWith("+")) {
+                        } else if (pl.type === "add") {
                           lineClass = "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300";
-                        } else if (line.startsWith("-")) {
+                        } else if (pl.type === "del") {
                           lineClass = "bg-rose-500/15 text-rose-800 dark:text-rose-300";
+                        } else if (pl.type === "meta") {
+                          lineClass = "text-muted-foreground/80";
                         }
+
+                        const hunk = isHunk ? hunks[pl.hunkIndex] : null;
+                        const hunkKey = hunk ? `${entry.path}#hunk-${hunk.index}` : null;
+
                         return (
-                          <div key={idx} className={`whitespace-pre px-2.5 ${lineClass}`}>
-                            {line || " "}
-                          </div>
+                          <React.Fragment key={pl.rawIndex}>
+                            <div
+                              className={cn(
+                                "group/line flex items-stretch",
+                                isHunk ? "sticky left-0 w-full min-w-0" : "min-w-max",
+                                lineClass,
+                                isSelected &&
+                                  "bg-sky-500/20 ring-1 ring-inset ring-sky-500/40",
+                              )}
+                            >
+                              {isCommentable && (
+                                <button
+                                  type="button"
+                                  aria-label={`Add note on ${entry.path} ${lineSide} line ${lineNumber}`}
+                                  title="Click to add a review note (Shift+click to select a line range)"
+                                  onClick={(e) => handleSelectLine(pl, e.shiftKey)}
+                                  className={cn(
+                                    "w-6 shrink-0 flex items-center justify-center border-r border-border/40 text-sky-600 dark:text-sky-400 hover:bg-sky-500/20 transition-opacity select-none",
+                                    isSelected
+                                      ? "opacity-100 bg-sky-500/20"
+                                      : "opacity-0 group-hover/line:opacity-100 focus-visible:opacity-100",
+                                  )}
+                                >
+                                  <Plus className="h-3 w-3" />
+                                </button>
+                              )}
+                              {!isHunk && pl.type !== "meta" && inlineCommentingEnabled && (
+                                <span
+                                  aria-hidden="true"
+                                  className="w-9 shrink-0 select-none px-1.5 text-right text-[10px] text-muted-foreground/65 border-r border-border/30 tabular-nums"
+                                >
+                                  {lineNumber ?? ""}
+                                </span>
+                              )}
+                              <div
+                                className={cn(
+                                  "flex-1 px-2.5 flex items-center justify-between gap-2",
+                                  isHunk ? "min-w-0" : "whitespace-pre",
+                                )}
+                              >
+                                <span
+                                  className={isHunk ? "truncate min-w-0" : undefined}
+                                  title={isHunk ? pl.raw : undefined}
+                                >
+                                  {pl.raw || " "}
+                                </span>
+                                {isHunk && hunk && hunkKey && onRevertHunk && (
+                                  <span className="inline-flex items-center gap-1 font-sans shrink-0 ml-2">
+                                    {confirmRevertHunkKey === hunkKey ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={revertingHunkKey === hunkKey}
+                                          onClick={async () => {
+                                            setRevertingHunkKey(hunkKey);
+                                            setActionStatus(null);
+                                            try {
+                                              await onRevertHunk(entry.path, hunk.patch);
+                                              setConfirmRevertHunkKey(null);
+                                              setActionStatus({
+                                                ok: true,
+                                                text: `Reverted hunk in ${entry.path}`,
+                                              });
+                                            } catch (err) {
+                                              setActionStatus({
+                                                ok: false,
+                                                text: String(err),
+                                              });
+                                            } finally {
+                                              setRevertingHunkKey(null);
+                                            }
+                                          }}
+                                          className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0 text-[10px] font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-500/25"
+                                        >
+                                          {revertingHunkKey === hunkKey ? (
+                                            <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                          ) : (
+                                            <RotateCcw className="h-2.5 w-2.5" />
+                                          )}
+                                          <span>Confirm</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmRevertHunkKey(null)}
+                                          className="rounded border border-border bg-background/80 px-1.5 py-0 text-[10px] text-muted-foreground hover:text-foreground"
+                                        >
+                                          Cancel
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        aria-label={`Revert hunk ${hunk.index + 1} in ${entry.path}`}
+                                        title="Discard this hunk"
+                                        onClick={() => setConfirmRevertHunkKey(hunkKey)}
+                                        className="inline-flex items-center gap-1 rounded border border-sky-500/30 bg-background/70 px-1.5 py-0 text-[10px] font-medium text-muted-foreground hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-500/40 transition-colors"
+                                      >
+                                        <RotateCcw className="h-2.5 w-2.5" />
+                                        <span>Revert hunk</span>
+                                      </button>
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Anchored saved review notes on this line */}
+                            {anchoredNotes.map((note) => (
+                              <div
+                                key={note.id}
+                                data-testid="diff-anchored-note"
+                                className="mx-2 my-1.5 rounded-lg border border-sky-500/30 bg-card/95 px-2.5 py-2 font-sans text-xs shadow-xs"
+                              >
+                                <div className="flex items-center justify-between gap-2 mb-1">
+                                  <span className="inline-flex items-center gap-1.5 text-[10px] font-medium text-sky-600 dark:text-sky-400">
+                                    <MessageSquare className="h-3 w-3 shrink-0" />
+                                    <span className="font-mono">
+                                      {formatDiffLineRange(note)}
+                                    </span>
+                                  </span>
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      aria-label={`Edit note on ${note.filePath} ${formatDiffLineRange(note)}`}
+                                      onClick={() => {
+                                        setActiveSelection({
+                                          filePath: note.filePath,
+                                          side: note.side,
+                                          anchorLine: note.startLine,
+                                          startLine: note.startLine,
+                                          endLine: note.endLine,
+                                          editingCommentId: note.id,
+                                        });
+                                        setNoteDraft(note.comment);
+                                      }}
+                                      className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                                    >
+                                      <Pencil className="h-2.5 w-2.5" />
+                                      <span>Edit</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={`Delete note on ${note.filePath} ${formatDiffLineRange(note)}`}
+                                      onClick={() =>
+                                        updateDraftComments((prev) =>
+                                          prev.filter((item) => item.id !== note.id),
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
+                                    >
+                                      <Trash2 className="h-2.5 w-2.5" />
+                                      <span>Delete</span>
+                                    </button>
+                                  </div>
+                                </div>
+                                <p className="text-xs text-foreground whitespace-pre-wrap break-words">
+                                  {note.comment}
+                                </p>
+                              </div>
+                            ))}
+
+                            {/* Inline note editor */}
+                            {showEditorHere && activeSelection && (
+                              <div
+                                data-testid="diff-note-editor"
+                                className="mx-2 my-1.5 rounded-lg border border-sky-500/45 bg-card p-2.5 font-sans text-xs shadow-sm space-y-2"
+                              >
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-sky-600 dark:text-sky-400">
+                                    <MessageSquare className="h-3 w-3 shrink-0" />
+                                    <span className="font-mono">
+                                      {entry.path}:{formatDiffLineRange(activeSelection)}
+                                    </span>
+                                  </span>
+                                  <span className="text-[10px] text-muted-foreground">
+                                    Shift+click another line to expand range
+                                  </span>
+                                </div>
+                                <textarea
+                                  autoFocus
+                                  rows={2}
+                                  aria-label="Diff review note"
+                                  placeholder="Add feedback for the agent on this line..."
+                                  value={noteDraft}
+                                  onChange={(e) => setNoteDraft(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Escape") {
+                                      e.preventDefault();
+                                      setActiveSelection(null);
+                                      setNoteDraft("");
+                                    } else if (
+                                      e.key === "Enter" &&
+                                      (e.metaKey || e.ctrlKey)
+                                    ) {
+                                      e.preventDefault();
+                                      handleSaveNote();
+                                    }
+                                  }}
+                                  className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-sky-500/60 resize-y"
+                                />
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="ghost"
+                                    onClick={() => {
+                                      setActiveSelection(null);
+                                      setNoteDraft("");
+                                    }}
+                                    className="h-6 px-2 text-[11px]"
+                                  >
+                                    Cancel
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    disabled={!noteDraft.trim()}
+                                    onClick={handleSaveNote}
+                                    className="h-6 px-2.5 text-[11px]"
+                                  >
+                                    {activeSelection.editingCommentId
+                                      ? "Update Note"
+                                      : "Add Note"}
+                                  </Button>
+                                </div>
+                              </div>
+                            )}
+                          </React.Fragment>
                         );
                       })}
                       {isTruncated && (
@@ -921,6 +1659,135 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
             </div>
           );
         })
+      )}
+
+      {/* Sticky batch feedback bar */}
+      {draftComments.length > 0 && (
+        <div
+          data-testid="diff-batch-feedback-bar"
+          className="sticky bottom-2 z-20 rounded-xl border border-sky-500/35 bg-card/95 backdrop-blur-md shadow-lg px-3 py-2 space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-600 dark:text-sky-400">
+              <MessageSquare className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {draftComments.length === 1
+                  ? "1 review note"
+                  : `${draftComments.length} review notes`}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => setShowBatchEditor((v) => !v)}
+                className="h-7 px-2 text-[11px]"
+              >
+                <Pencil className="h-3 w-3" />
+                <span>{showBatchEditor ? "Hide" : "Edit"}</span>
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => {
+                  updateDraftComments(() => []);
+                  setActiveSelection(null);
+                  setShowBatchEditor(false);
+                }}
+                className="h-7 px-2 text-[11px] text-muted-foreground hover:text-rose-500"
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>Clear All</span>
+              </Button>
+              {onSendDiffComments && (
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={isSendingNotes}
+                  onClick={async () => {
+                    setIsSendingNotes(true);
+                    setActionStatus(null);
+                    try {
+                      await onSendDiffComments(draftComments);
+                      if (controlledDiffComments === undefined) {
+                        setInternalComments([]);
+                      }
+                      setActiveSelection(null);
+                      setShowBatchEditor(false);
+                    } catch (err) {
+                      setActionStatus({ ok: false, text: String(err) });
+                    } finally {
+                      setIsSendingNotes(false);
+                    }
+                  }}
+                  className="h-7 px-2.5 text-[11px] gap-1.5"
+                >
+                  {isSendingNotes ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Send className="h-3 w-3" />
+                  )}
+                  <span>Send Notes to Agent</span>
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {showBatchEditor && (
+            <div className="max-h-44 overflow-y-auto divide-y divide-border/60 rounded-lg border border-border/70 bg-muted/25">
+              {draftComments.map((note) => (
+                <div
+                  key={note.id}
+                  className="flex items-start justify-between gap-2 px-2.5 py-1.5 text-[11px]"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="font-mono text-[10px] text-sky-600 dark:text-sky-400 truncate">
+                      {note.filePath}:{formatDiffLineRange(note)}
+                    </div>
+                    <div className="text-foreground break-words">
+                      {note.comment}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        jumpToFile(note.filePath);
+                        setActiveSelection({
+                          filePath: note.filePath,
+                          side: note.side,
+                          anchorLine: note.startLine,
+                          startLine: note.startLine,
+                          endLine: note.endLine,
+                          editingCommentId: note.id,
+                        });
+                        setNoteDraft(note.comment);
+                        setShowBatchEditor(false);
+                      }}
+                      className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground hover:bg-muted"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateDraftComments((prev) =>
+                          prev.filter((item) => item.id !== note.id),
+                        )
+                      }
+                      className="rounded px-1 py-0.5 text-[10px] text-muted-foreground hover:text-rose-500"
+                      aria-label={`Remove note on ${note.filePath}`}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       )}
     </div>
   );

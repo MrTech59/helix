@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { PromptAttachment } from "../types";
 import type { BrowserElementComment } from "./browserComments";
+import type { DiffLineComment } from "./diffComments";
 
 export interface PendingMessage {
   id: string;
@@ -8,6 +9,7 @@ export interface PendingMessage {
   attachments: PromptAttachment[];
   quotedSnippets: string[];
   browserComments: BrowserElementComment[];
+  diffComments?: DiffLineComment[];
   createdAt: number;
 }
 
@@ -16,6 +18,7 @@ export interface PendingMessageInput {
   attachments?: PromptAttachment[];
   quotedSnippets?: string[];
   browserComments?: BrowserElementComment[];
+  diffComments?: DiffLineComment[];
 }
 
 export interface PendingQueueState {
@@ -100,6 +103,7 @@ export function enqueuePendingMessage(
     attachments: input.attachments ? [...input.attachments] : [],
     quotedSnippets: input.quotedSnippets ? [...input.quotedSnippets] : [],
     browserComments: input.browserComments ? [...input.browserComments] : [],
+    diffComments: input.diffComments ? [...input.diffComments] : [],
     createdAt: Date.now(),
   };
   setQueueState(sessionId, {

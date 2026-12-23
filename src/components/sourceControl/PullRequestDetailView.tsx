@@ -18,12 +18,14 @@ import {
   Link2,
   Loader2,
   MessageSquare,
+  MessageSquareText,
   RefreshCw,
   Reply,
   RotateCcw,
   Send,
   ShieldAlert,
   Sparkles,
+  Wrench,
   XCircle,
 } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -39,7 +41,9 @@ import {
   checkoutPullRequestSession,
   commentPullRequest,
   getPullRequest,
+  getPullRequestCheckFeedback,
   getPullRequestDiff,
+  getPullRequestReviewThreads,
   listSessionsForPullRequest,
   mergePullRequest,
   resolvePullRequestThread,
@@ -54,6 +58,13 @@ import {
   normalizeDiffFilePath,
   type FileCommentSummary,
 } from "../DiffReviewPanel";
+import {
+  formatDiffCommentsForAgent,
+  formatFailingChecksPrompt,
+  formatPrReviewThreadsPrompt,
+  type DiffLineComment,
+} from "../../utils/diffComments";
+import { setSessionDraft } from "../../utils/sessionDrafts";
 import MarkdownMessage from "../MarkdownMessage";
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
@@ -441,6 +452,85 @@ export default function PullRequestDetailView({
     } finally {
       setActionBusy(null);
     }
+  };
+
+  const sendPromptToPrSession = async (prompt: string) => {
+    let targetSession = linkedSessions[0] ?? null;
+    if (!targetSession) {
+      targetSession = await checkoutPullRequestSession(projectId, prNumber);
+      await loadLinkedSessions();
+    }
+    setSessionDraft(targetSession.id, prompt);
+    window.dispatchEvent(
+      new CustomEvent("helix:session-prefill-prompt", {
+        detail: { sessionId: targetSession.id, prompt },
+      }),
+    );
+    onSessionCreated?.(targetSession.id);
+  };
+
+  const handleFixFailingChecks = async (): Promise<string | void> => {
+    setActionBusy("fix_checks");
+    setActionMessage(null);
+    try {
+      const feedback = await getPullRequestCheckFeedback({
+        projectId,
+        number: prNumber,
+        branch: detail?.summary.headBranch ?? null,
+      });
+      if (feedback.failingCount === 0 && feedback.failingChecks.length === 0) {
+        const msg = `No failing CI checks found on PR #${feedback.prNumber}.`;
+        setActionMessage({ tone: "info", text: msg });
+        return msg;
+      }
+      const prompt = formatFailingChecksPrompt(feedback);
+      await sendPromptToPrSession(prompt);
+      const msg = `Loaded ${feedback.failingCount} failing ${feedback.failingCount === 1 ? "check" : "checks"} into session composer.`;
+      setActionMessage({ tone: "success", text: msg });
+      return msg;
+    } catch (err) {
+      setActionMessage({ tone: "error", text: String(err) });
+      throw err;
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleAddressPrReviewComments = async (): Promise<string | void> => {
+    setActionBusy("address_comments");
+    setActionMessage(null);
+    try {
+      const response = await getPullRequestReviewThreads({
+        projectId,
+        number: prNumber,
+        branch: detail?.summary.headBranch ?? null,
+      });
+      if (response.unresolvedCount === 0 && response.threads.length === 0) {
+        const msg = `No unresolved PR review comments found on PR #${response.prNumber}.`;
+        setActionMessage({ tone: "info", text: msg });
+        return msg;
+      }
+      const prompt = formatPrReviewThreadsPrompt(response);
+      await sendPromptToPrSession(prompt);
+      const msg = `Loaded ${response.unresolvedCount} unresolved review ${response.unresolvedCount === 1 ? "thread" : "threads"} into session composer.`;
+      setActionMessage({ tone: "success", text: msg });
+      return msg;
+    } catch (err) {
+      setActionMessage({ tone: "error", text: String(err) });
+      throw err;
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleSendDiffCommentsToSession = async (notes: DiffLineComment[]) => {
+    if (notes.length === 0) return;
+    const prompt = formatDiffCommentsForAgent(notes);
+    await sendPromptToPrSession(prompt);
+    setActionMessage({
+      tone: "success",
+      text: `Loaded ${notes.length} diff review ${notes.length === 1 ? "note" : "notes"} into session composer.`,
+    });
   };
 
   const handleOpenExternal = (url: string) => {
@@ -900,6 +990,15 @@ export default function PullRequestDetailView({
                   emptyMessage="No file changes found in this pull request."
                   reviewScopeKey={`${projectId}:${prNumber}:${detail.headSha || detail.summary.updatedAt}`}
                   commentsByFile={commentsByFile}
+                  onSendDiffComments={handleSendDiffCommentsToSession}
+                  onFixFailingChecks={
+                    readiness?.checksFailing ? handleFixFailingChecks : undefined
+                  }
+                  onAddressPrReviewComments={
+                    readiness && !readiness.threadsDone
+                      ? handleAddressPrReviewComments
+                      : undefined
+                  }
                 />
               )}
             </div>
@@ -1120,25 +1219,44 @@ export default function PullRequestDetailView({
                                 .join(" · ")}
                         </span>
                       </div>
-                      {checkStats.passing.length > 3 && (
-                        <button
-                          type="button"
-                          onClick={() => setShowPassingChecks((v) => !v)}
-                          className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground shrink-0"
-                        >
-                          {showPassingChecks ? (
-                            <>
-                              <ChevronDown className="h-3 w-3" />
-                              Hide passing
-                            </>
-                          ) : (
-                            <>
-                              <ChevronRight className="h-3 w-3" />
-                              Show {checkStats.passing.length} passing
-                            </>
-                          )}
-                        </button>
-                      )}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {readiness.checksFailing && readiness.isOpen && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={actionBusy !== null}
+                            onClick={() => void handleFixFailingChecks().catch(() => {})}
+                            className="h-7 text-xs gap-1.5"
+                          >
+                            {actionBusy === "fix_checks" ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Wrench className="h-3 w-3 text-rose-500" />
+                            )}
+                            <span>Fix Failing Checks</span>
+                          </Button>
+                        )}
+                        {checkStats.passing.length > 3 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowPassingChecks((v) => !v)}
+                            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground shrink-0"
+                          >
+                            {showPassingChecks ? (
+                              <>
+                                <ChevronDown className="h-3 w-3" />
+                                Hide passing
+                              </>
+                            ) : (
+                              <>
+                                <ChevronRight className="h-3 w-3" />
+                                Show {checkStats.passing.length} passing
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
                     </div>
                     {checkStats.total > 0 && (
                       <div className="space-y-1 pl-6">
@@ -1218,15 +1336,34 @@ export default function PullRequestDetailView({
                         </span>
                       </div>
                       {!readiness.threadsDone && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={jumpToUnresolvedThreads}
-                          className="h-7 text-xs shrink-0"
-                        >
-                          View unresolved
-                        </Button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={actionBusy !== null}
+                            onClick={() =>
+                              void handleAddressPrReviewComments().catch(() => {})
+                            }
+                            className="h-7 text-xs gap-1.5"
+                          >
+                            {actionBusy === "address_comments" ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <MessageSquareText className="h-3 w-3 text-amber-500" />
+                            )}
+                            <span>Address PR Review Comments</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={jumpToUnresolvedThreads}
+                            className="h-7 text-xs shrink-0"
+                          >
+                            View unresolved
+                          </Button>
+                        </div>
                       )}
                     </div>
                   )}
