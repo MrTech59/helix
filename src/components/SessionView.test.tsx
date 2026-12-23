@@ -7882,4 +7882,186 @@ describe("SessionView", () => {
       expect(within(cpModal).getByText("src/auth.ts")).toBeInTheDocument();
     });
   });
+
+  describe("Teamwork overall run wall-clock duration in main chat area", () => {
+    it("surfaces live overall run duration in the main chat header/status bar, freezes on completion, and restores across tab switches, reload, and reconnect", async () => {
+      const listeners = new Map<string, (event: { payload: unknown }) => void>();
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        listeners.set(eventName, cb as (event: { payload: unknown }) => void);
+        return () => {
+          listeners.delete(eventName);
+        };
+      });
+
+      const baseNowMs = Date.now();
+      const startedAtIso = new Date(baseNowMs - 65_000).toISOString();
+      const activeRun = {
+        id: "tw-dur-1",
+        session_id: "s1",
+        preset_id: null,
+        goal_prompt: "Surface teamwork durations",
+        status: "running" as const,
+        config_json: "{}",
+        error: null,
+        started_at: startedAtIso,
+        completed_at: null,
+        created_at: startedAtIso,
+        updated_at: startedAtIso,
+      };
+      const sampleTask = {
+        id: "task-1",
+        run_id: "tw-dur-1",
+        task_key: "T1",
+        title: "Implement timers",
+        description: "",
+        acceptance_criteria: "",
+        assigned_role: "frontend",
+        agent_connection_id: null,
+        depends_on_json: "[]",
+        status: "in_progress" as const,
+        use_worktree: false,
+        worker_session_id: null,
+        worktree_branch: null,
+        worktree_merged: false,
+        retry_count: 0,
+        max_retries: 2,
+        result_summary: null,
+        rework_feedback: null,
+        position: 0,
+        started_at: startedAtIso,
+        completed_at: null,
+        created_at: startedAtIso,
+        updated_at: startedAtIso,
+      };
+
+      vi.mocked(api.listTeamworkRunsForSession).mockResolvedValue([activeRun]);
+      vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValue({
+        run: activeRun,
+        tasks: [sampleTask],
+        notes: [],
+      });
+
+      const { unmount } = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+
+      const headerBadge = await screen.findByTestId(
+        "session-teamwork-run-duration",
+      );
+      expect(headerBadge).toHaveAttribute("data-live", "true");
+      expect(headerBadge.textContent).toMatch(/1m 0[5-9]s/);
+
+      const missionDuration = screen.getByTestId("mission-run-duration");
+      expect(missionDuration).toHaveAttribute("data-live", "true");
+
+      // Switch to Execution Graph tab and back to Chat tab: header duration stays accurate
+      fireEvent.click(screen.getByRole("tab", { name: /execution graph/i }));
+      expect(
+        screen.getByTestId("session-teamwork-run-duration"),
+      ).toHaveAttribute("data-live", "true");
+      fireEvent.click(screen.getByRole("tab", { name: /^chat$/i }));
+      expect(
+        screen.getByTestId("session-teamwork-run-duration"),
+      ).toHaveAttribute("data-live", "true");
+
+      // Simulate teamwork:run_updated transitioning to completed with persisted completed_at
+      const completedAtIso = new Date(
+        Date.parse(startedAtIso) + 135_000,
+      ).toISOString();
+      const completedRun = {
+        ...activeRun,
+        status: "completed" as const,
+        completed_at: completedAtIso,
+        updated_at: completedAtIso,
+      };
+
+      await act(async () => {
+        listeners.get("teamwork:run_updated")?.({ payload: completedRun });
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("session-teamwork-run-duration"),
+        ).toHaveAttribute("data-live", "false");
+      });
+      expect(
+        screen.getByTestId("session-teamwork-run-duration"),
+      ).toHaveTextContent("2m 15s");
+      expect(screen.getByTestId("mission-run-duration")).toHaveAttribute(
+        "data-live",
+        "false",
+      );
+      expect(screen.getByTestId("mission-run-duration")).toHaveTextContent(
+        "2m 15s",
+      );
+
+      // Simulate reload (unmount + remount) with persisted timestamps from backend
+      vi.mocked(api.listTeamworkRunsForSession).mockResolvedValue([completedRun]);
+      vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValue({
+        run: completedRun,
+        tasks: [{ ...sampleTask, status: "completed", completed_at: completedAtIso }],
+        notes: [],
+      });
+
+      unmount();
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const restoredBadge = await screen.findByTestId(
+        "session-teamwork-run-duration",
+      );
+      expect(restoredBadge).toHaveAttribute("data-live", "false");
+      expect(restoredBadge).toHaveTextContent("2m 15s");
+
+      // Simulate remote worker reconnect updating run snapshot with latest timestamps
+      const updatedCompletedAtIso = new Date(
+        Date.parse(startedAtIso) + 185_000,
+      ).toISOString();
+      const reconnectedRun = {
+        ...completedRun,
+        completed_at: updatedCompletedAtIso,
+        updated_at: updatedCompletedAtIso,
+      };
+      vi.mocked(api.listTeamworkRunsForSession).mockResolvedValue([
+        reconnectedRun,
+      ]);
+      vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValue({
+        run: reconnectedRun,
+        tasks: [
+          {
+            ...sampleTask,
+            status: "completed",
+            completed_at: updatedCompletedAtIso,
+          },
+        ],
+        notes: [],
+      });
+
+      await act(async () => {
+        listeners.get("ws-reconnected")?.({ payload: null });
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("session-teamwork-run-duration"),
+        ).toHaveTextContent("3m 05s");
+      });
+      expect(screen.getByTestId("mission-run-duration")).toHaveTextContent(
+        "3m 05s",
+      );
+    });
+
+    it("does not render the teamwork duration badge for normal non-teamwork sessions", async () => {
+      vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([]);
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(api.listTeamworkRunsForSession).toHaveBeenCalledWith("s1");
+      });
+
+      expect(
+        screen.queryByTestId("session-teamwork-run-duration"),
+      ).not.toBeInTheDocument();
+    });
+  });
 });

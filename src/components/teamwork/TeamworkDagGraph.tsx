@@ -42,6 +42,13 @@ import {
   formatStatDuration,
 } from "../../utils/sessionStats";
 import {
+  computeTeamworkRunDuration,
+  computeTeamworkStageDuration,
+  computeTeamworkTaskDuration,
+  isTeamworkRunActive,
+  useTeamworkDurationClock,
+} from "../../utils/teamworkDuration";
+import {
   formatRetryDisplay,
   parseTeamworkRunConfig,
   resolveTaskExecutionMeta,
@@ -345,6 +352,9 @@ export default function TeamworkDagGraph({
 
   const stages = useMemo(() => computeDagStages(tasks), [tasks]);
   const dagEdges = useMemo(() => computeDagEdges(tasks), [tasks]);
+  const nowMs = useTeamworkDurationClock(run, tasks);
+  const runActive = isTeamworkRunActive(run);
+  const runDuration = computeTeamworkRunDuration(run, nowMs);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [measuredEdges, setMeasuredEdges] = useState<MeasuredEdge[]>([]);
   const inspectedTask = tasks.find((t) => t.id === inspectedTaskId) ?? null;
@@ -482,6 +492,23 @@ export default function TeamworkDagGraph({
         </div>
 
         <div className="flex items-center gap-3">
+          {runDuration && (
+            <span
+              data-testid="dag-run-duration"
+              title={
+                runDuration.isLive
+                  ? "Elapsed wall-clock run duration (live)"
+                  : "Total wall-clock run duration"
+              }
+              className={cn(
+                "inline-flex items-center gap-1 font-mono text-[11px] tabular-nums font-medium",
+                runDuration.isLive ? "text-violet-400" : "text-foreground",
+              )}
+            >
+              <Clock className="h-3 w-3 shrink-0" />
+              <span>{runDuration.formatted}</span>
+            </span>
+          )}
           {stats &&
             (stats.totalTokens > 0 ||
               stats.totalLlmMs + stats.totalToolMs > 0) && (
@@ -499,10 +526,17 @@ export default function TeamworkDagGraph({
                     )
                   </span>
                 )}
-                <span className="inline-flex items-center gap-1">
-                  <Clock className="h-3 w-3 opacity-70" />
-                  {formatStatDuration(stats.totalLlmMs + stats.totalToolMs)}
-                </span>
+                {stats.totalLlmMs + stats.totalToolMs > 0 && (
+                  <span
+                    data-testid="dag-run-compute-duration"
+                    title="Summed LLM + tool compute time across planner and workers"
+                    className="inline-flex items-center gap-1"
+                  >
+                    <Clock className="h-3 w-3 opacity-70" />
+                    {formatStatDuration(stats.totalLlmMs + stats.totalToolMs)}
+                    {runDuration ? " compute" : ""}
+                  </span>
+                )}
               </div>
             )}
           {run.status === "awaiting_approval" && (
@@ -856,7 +890,13 @@ export default function TeamworkDagGraph({
         )}
 
         <div className="relative z-10 space-y-12">
-          {stages.map((stageTasks, stageIdx) => (
+          {stages.map((stageTasks, stageIdx) => {
+            const stageDuration = computeTeamworkStageDuration(
+              stageTasks,
+              nowMs,
+              { runActive },
+            );
+            return (
             <div key={stageIdx} className="space-y-4">
               <div
                 data-testid="stage-divider"
@@ -879,6 +919,25 @@ export default function TeamworkDagGraph({
                       {stageTasks.length} parallel tasks
                     </span>
                   )}
+                  {stageDuration && (
+                    <span
+                      data-testid={`stage-duration-${stageIdx + 1}`}
+                      title={
+                        stageDuration.isLive
+                          ? "Elapsed stage wall-clock duration (live)"
+                          : "Stage wall-clock duration"
+                      }
+                      className={cn(
+                        "inline-flex items-center gap-1 font-mono text-[10px] tabular-nums",
+                        stageDuration.isLive
+                          ? "text-violet-400 font-medium"
+                          : "text-muted-foreground",
+                      )}
+                    >
+                      <Clock className="h-2.5 w-2.5 shrink-0 opacity-80" />
+                      <span>{stageDuration.formatted}</span>
+                    </span>
+                  )}
                 </div>
                 <div className="h-px flex-1 bg-gradient-to-l from-transparent via-border/55 to-border/55" />
               </div>
@@ -897,6 +956,9 @@ export default function TeamworkDagGraph({
                   );
                   const tStats = stats?.byTask?.[task.id];
                   const tMs = (tStats?.llmMs ?? 0) + (tStats?.toolMs ?? 0);
+                  const taskDuration = computeTeamworkTaskDuration(task, nowMs, {
+                    runActive,
+                  });
                   const execMeta = resolveTaskExecutionMeta(
                     task,
                     run.config_json,
@@ -1178,16 +1240,56 @@ export default function TeamworkDagGraph({
 
                         {/* Telemetry & actions footer */}
                         {((tStats && (tStats.totalTokens > 0 || tMs > 0)) ||
+                          taskDuration ||
                           task.worker_session_id ||
                           canConfigureOrRestart) && (
                           <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-border/40 text-[10px]">
-                            {tStats && (tStats.totalTokens > 0 || tMs > 0) ? (
-                              <span className="text-muted-foreground/85 font-mono tabular-nums">
-                                {tStats.totalTokens > 0
-                                  ? `${formatCompactTokens(tStats.totalTokens)} tok`
-                                  : ""}
-                                {tStats.totalTokens > 0 && tMs > 0 ? " · " : ""}
-                                {tMs > 0 ? formatStatDuration(tMs) : ""}
+                            {(tStats && (tStats.totalTokens > 0 || tMs > 0)) ||
+                            taskDuration ? (
+                              <span className="inline-flex flex-wrap items-center gap-1 text-muted-foreground/85 font-mono tabular-nums">
+                                {tStats && tStats.totalTokens > 0 && (
+                                  <span>
+                                    {formatCompactTokens(tStats.totalTokens)} tok
+                                  </span>
+                                )}
+                                {tStats &&
+                                  tStats.totalTokens > 0 &&
+                                  (taskDuration || tMs > 0) && (
+                                    <span aria-hidden="true">·</span>
+                                  )}
+                                {taskDuration && (
+                                  <span
+                                    data-testid="task-wall-duration"
+                                    title={
+                                      taskDuration.isLive
+                                        ? `Elapsed wall-clock time${tMs > 0 ? ` · Compute: ${formatStatDuration(tMs)}` : ""}`
+                                        : `Wall-clock duration${tMs > 0 ? ` · Compute: ${formatStatDuration(tMs)}` : ""}`
+                                    }
+                                    className={cn(
+                                      "inline-flex items-center gap-1",
+                                      taskDuration.isLive &&
+                                        "text-violet-400 font-medium",
+                                    )}
+                                  >
+                                    <Clock className="h-2.5 w-2.5 shrink-0 opacity-80" />
+                                    <span>{taskDuration.formatted}</span>
+                                  </span>
+                                )}
+                                {tMs > 0 && (
+                                  <span
+                                    data-testid="task-compute-duration"
+                                    title="LLM + tool compute time"
+                                    className={
+                                      taskDuration
+                                        ? "text-muted-foreground/70"
+                                        : undefined
+                                    }
+                                  >
+                                    {taskDuration
+                                      ? `(${formatStatDuration(tMs)} compute)`
+                                      : formatStatDuration(tMs)}
+                                  </span>
+                                )}
                               </span>
                             ) : (
                               <span aria-hidden="true" />
@@ -1507,7 +1609,8 @@ export default function TeamworkDagGraph({
                 })}
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       </div>
       {inspectedTask && (

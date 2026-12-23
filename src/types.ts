@@ -1214,6 +1214,8 @@ export interface TeamworkRun {
   remote_run_id?: string | null;
   remote_session_id?: string | null;
   execution_mode?: "local" | "remote_native" | "remote_fallback" | string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1253,6 +1255,8 @@ export interface TeamworkTask {
   target_node_id?: string | null;
   remote_task_id?: string | null;
   resolved_os?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
   created_at: string;
   updated_at: string;
 }

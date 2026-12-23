@@ -853,17 +853,33 @@ async fn handle_tool_call(
             };
 
             let now = Utc::now();
-            query(
-                "UPDATE teamwork_tasks SET status = ?, result_summary = ?, rework_feedback = ?, updated_at = ? WHERE id = ?",
-            )
-            .bind(status)
-            .bind(&summary)
-            .bind(&encoded_feedback)
-            .bind(&now)
-            .bind(task_id)
-            .execute(db)
-            .await
-            .map_err(|e| e.to_string())?;
+            if matches!(status, "completed" | "failed") {
+                query(
+                    "UPDATE teamwork_tasks SET status = ?, result_summary = ?, rework_feedback = ?, started_at = COALESCE(started_at, ?), completed_at = ?, updated_at = ? WHERE id = ?",
+                )
+                .bind(status)
+                .bind(&summary)
+                .bind(&encoded_feedback)
+                .bind(&now)
+                .bind(&now)
+                .bind(&now)
+                .bind(task_id)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+            } else {
+                query(
+                    "UPDATE teamwork_tasks SET status = ?, result_summary = ?, rework_feedback = ?, completed_at = NULL, updated_at = ? WHERE id = ?",
+                )
+                .bind(status)
+                .bind(&summary)
+                .bind(&encoded_feedback)
+                .bind(&now)
+                .bind(task_id)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+            }
 
             Ok(json!({ "ok": true, "status": status }).to_string())
         }

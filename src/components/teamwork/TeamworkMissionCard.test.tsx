@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import TeamworkMissionCard, {
   computeTeamworkCardInsertIndex,
   DEFAULT_VISIBLE_ARTIFACTS,
@@ -45,6 +45,9 @@ const baseTasks: TeamworkTask[] = [
 ];
 
 describe("TeamworkMissionCard", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   it("renders Plan Approval actions and Merge Branch for worktree tasks", () => {
     const onApprove = vi.fn();
     const onOpenBoard = vi.fn();
@@ -584,6 +587,125 @@ describe("TeamworkMissionCard", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /merge branch/i }));
     expect(onMerge).toHaveBeenCalledWith("t3");
+  });
+
+  it("ticks wall-clock duration live from started_at while active and freezes at completed_at when finished", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-23T10:01:05Z"));
+
+    const activeRun: TeamworkRun = {
+      ...baseRun,
+      status: "running",
+      created_at: "2026-12-23T09:59:00Z",
+      started_at: "2026-12-23T10:00:00Z",
+      completed_at: null,
+      updated_at: "2026-12-23T10:00:30Z",
+    };
+
+    const { rerender } = render(
+      <TeamworkMissionCard
+        run={activeRun}
+        tasks={baseTasks}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    const liveEl = screen.getByTestId("mission-run-duration");
+    expect(liveEl).toHaveAttribute("data-live", "true");
+    expect(liveEl).toHaveTextContent("1m 05s");
+
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(screen.getByTestId("mission-run-duration")).toHaveTextContent(
+      "1m 08s",
+    );
+
+    // Transition to completed with persisted completed_at -> freezes
+    rerender(
+      <TeamworkMissionCard
+        run={{
+          ...activeRun,
+          status: "completed",
+          completed_at: "2026-12-23T10:02:15Z",
+          updated_at: "2026-12-23T10:02:15Z",
+        }}
+        tasks={baseTasks}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    const frozenEl = screen.getByTestId("mission-run-duration");
+    expect(frozenEl).toHaveAttribute("data-live", "false");
+    expect(frozenEl).toHaveTextContent("2m 15s");
+
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(screen.getByTestId("mission-run-duration")).toHaveTextContent(
+      "2m 15s",
+    );
+  });
+
+  it("displays final frozen wall-clock duration for failed and cancelled runs and handles legacy rows without started_at", () => {
+    const { rerender } = render(
+      <TeamworkMissionCard
+        run={{
+          ...baseRun,
+          status: "failed",
+          started_at: "2026-12-23T10:00:00Z",
+          completed_at: "2026-12-23T10:00:42Z",
+          created_at: "2026-12-23T10:00:00Z",
+          updated_at: "2026-12-23T10:00:42Z",
+        }}
+        tasks={baseTasks}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("mission-run-duration")).toHaveAttribute(
+      "data-live",
+      "false",
+    );
+    expect(screen.getByTestId("mission-run-duration")).toHaveTextContent(
+      "42s",
+    );
+
+    // Legacy cancelled row without started_at / completed_at falls back to created_at -> updated_at
+    rerender(
+      <TeamworkMissionCard
+        run={{
+          ...baseRun,
+          status: "cancelled",
+          started_at: null,
+          completed_at: null,
+          created_at: "2026-12-23T10:00:00Z",
+          updated_at: "2026-12-23T10:01:30Z",
+        }}
+        tasks={baseTasks}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("mission-run-duration")).toHaveAttribute(
+      "data-live",
+      "false",
+    );
+    expect(screen.getByTestId("mission-run-duration")).toHaveTextContent(
+      "1m 30s",
+    );
   });
 });
 

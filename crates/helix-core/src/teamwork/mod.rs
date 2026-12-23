@@ -129,6 +129,10 @@ pub struct TeamworkRun {
     pub remote_run_id: Option<String>,
     #[serde(default)]
     pub remote_session_id: Option<String>,
+    #[serde(default)]
+    pub started_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub completed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -164,6 +168,10 @@ pub struct TeamworkTask {
     pub remote_task_id: Option<String>,
     #[serde(default)]
     pub resolved_os: Option<String>,
+    #[serde(default)]
+    pub started_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub completed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

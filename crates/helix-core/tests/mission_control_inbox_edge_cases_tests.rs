@@ -852,6 +852,8 @@ async fn teamwork_blocked_filters_running_needs_rework_surfaces_failed_runs_and_
         worker_node_id: None,
         remote_run_id: None,
         remote_session_id: None,
+        started_at: None,
+        completed_at: None,
         created_at: now,
         updated_at: now,
     };
@@ -887,6 +889,8 @@ async fn teamwork_blocked_filters_running_needs_rework_surfaces_failed_runs_and_
         target_node_id: None,
         remote_task_id: None,
         resolved_os: None,
+        started_at: None,
+        completed_at: None,
         created_at: now,
         updated_at: now,
     };

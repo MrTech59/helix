@@ -200,7 +200,7 @@ pub async fn handle_worker_rework_or_failure(
 
                 if !already_active {
                     query(
-                        "UPDATE teamwork_tasks SET status = 'rework', retry_count = ?, rework_feedback = ?, updated_at = ? WHERE id = ?",
+                        "UPDATE teamwork_tasks SET status = 'rework', retry_count = ?, rework_feedback = ?, completed_at = NULL, updated_at = ? WHERE id = ?",
                     )
                     .bind(next_retry)
                     .bind(&feedback)
@@ -223,7 +223,7 @@ pub async fn handle_worker_rework_or_failure(
                         && (downstream.contains(&dt.task_key) || dt.id == reporting.id)
                     {
                         query(
-                            "UPDATE teamwork_tasks SET status = 'pending', result_summary = NULL, rework_feedback = NULL, updated_at = ? WHERE id = ?",
+                            "UPDATE teamwork_tasks SET status = 'pending', result_summary = NULL, rework_feedback = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
                         )
                         .bind(&now)
                         .bind(&dt.id)
@@ -255,7 +255,7 @@ pub async fn handle_worker_rework_or_failure(
                 .await;
                 return Ok(true);
             } else {
-                query("UPDATE teamwork_tasks SET status = 'blocked', updated_at = ? WHERE id = ?")
+                query("UPDATE teamwork_tasks SET status = 'blocked', completed_at = NULL, updated_at = ? WHERE id = ?")
                     .bind(&now)
                     .bind(&reporting.id)
                     .execute(db)
@@ -296,7 +296,7 @@ pub async fn handle_worker_rework_or_failure(
                 .or_else(|| reporting.result_summary.clone())
                 .unwrap_or_else(|| "Previous attempt failed".to_string());
             query(
-                "UPDATE teamwork_tasks SET status = 'rework', retry_count = ?, rework_feedback = ?, updated_at = ? WHERE id = ?",
+                "UPDATE teamwork_tasks SET status = 'rework', retry_count = ?, rework_feedback = ?, completed_at = NULL, updated_at = ? WHERE id = ?",
             )
             .bind(next_retry)
             .bind(&feedback)
@@ -326,7 +326,7 @@ pub async fn handle_worker_rework_or_failure(
             .await;
             return Ok(true);
         } else {
-            query("UPDATE teamwork_tasks SET status = 'blocked', updated_at = ? WHERE id = ?")
+            query("UPDATE teamwork_tasks SET status = 'blocked', completed_at = NULL, updated_at = ? WHERE id = ?")
                 .bind(&now)
                 .bind(&reporting.id)
                 .execute(db)
@@ -394,7 +394,7 @@ pub async fn reconcile_interrupted_teamwork_runs(
         for task in &tasks {
             if task.status == "in_progress" {
                 query(
-                    "UPDATE teamwork_tasks SET status = 'pending', remote_task_id = NULL, updated_at = ? WHERE id = ?",
+                    "UPDATE teamwork_tasks SET status = 'pending', remote_task_id = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
                 )
                 .bind(&now)
                 .bind(&task.id)
@@ -576,6 +576,10 @@ fn tasks_to_upsert_inputs(tasks: &[TeamworkTask]) -> Vec<UpsertTeamworkTaskInput
         .collect()
 }
 
+fn is_terminal_run_status(status: &str) -> bool {
+    matches!(status, "completed" | "failed" | "cancelled")
+}
+
 async fn set_run_status(
     db: &Db,
     sink: Option<&Arc<dyn EventSink>>,
@@ -584,14 +588,32 @@ async fn set_run_status(
     error: Option<String>,
 ) -> Result<TeamworkRun, String> {
     let now = Utc::now();
-    query("UPDATE teamwork_runs SET status = ?, error = ?, updated_at = ? WHERE id = ?")
+    if is_terminal_run_status(status) {
+        query(
+            "UPDATE teamwork_runs SET status = ?, error = ?, started_at = COALESCE(started_at, ?), completed_at = ?, updated_at = ? WHERE id = ?",
+        )
         .bind(status)
         .bind(&error)
+        .bind(&now)
+        .bind(&now)
         .bind(&now)
         .bind(run_id)
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
+    } else {
+        query(
+            "UPDATE teamwork_runs SET status = ?, error = ?, started_at = COALESCE(started_at, ?), completed_at = NULL, updated_at = ? WHERE id = ?",
+        )
+        .bind(status)
+        .bind(&error)
+        .bind(&now)
+        .bind(&now)
+        .bind(run_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
     let run = get_teamwork_run(db, run_id).await?;
     emit_run_updated(sink, &run);
     Ok(run)
@@ -910,13 +932,14 @@ pub async fn start_teamwork_run(
     let run_id = Uuid::new_v4().to_string();
     let now = Utc::now();
     query(
-        "INSERT INTO teamwork_runs (id, session_id, preset_id, goal_prompt, status, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, 'planning', ?, ?, ?)",
+        "INSERT INTO teamwork_runs (id, session_id, preset_id, goal_prompt, status, config_json, started_at, completed_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'planning', ?, ?, NULL, ?, ?)",
     )
     .bind(&run_id)
     .bind(&input.session_id)
     .bind(&input.preset_id)
     .bind(&goal)
     .bind(&cfg_json)
+    .bind(&now)
     .bind(&now)
     .bind(&now)
     .execute(&db)
@@ -1223,7 +1246,7 @@ pub async fn resume_teamwork_run(
             "in_progress" => {
                 all_done = false;
                 if let Err(e) = query(
-                    "UPDATE teamwork_tasks SET status = 'pending', remote_task_id = NULL, updated_at = ? WHERE id = ?",
+                    "UPDATE teamwork_tasks SET status = 'pending', remote_task_id = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
                 )
                 .bind(&now)
                 .bind(&task.id)
@@ -1246,7 +1269,7 @@ pub async fn resume_teamwork_run(
                     });
                 let res = if clear_merge_block {
                     query(
-                        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, remote_task_id = NULL, rework_feedback = NULL, updated_at = ? WHERE id = ?",
+                        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, remote_task_id = NULL, rework_feedback = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
                     )
                     .bind(&now)
                     .bind(&task.id)
@@ -1254,7 +1277,7 @@ pub async fn resume_teamwork_run(
                     .await
                 } else {
                     query(
-                        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, remote_task_id = NULL, updated_at = ? WHERE id = ?",
+                        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, remote_task_id = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
                     )
                     .bind(&now)
                     .bind(&task.id)
@@ -1365,7 +1388,7 @@ pub async fn approve_teamwork_run(
     for task in &tasks {
         if task.status == "in_progress" {
             let _ = query(
-                "UPDATE teamwork_tasks SET status = 'pending', remote_task_id = NULL, updated_at = ? WHERE id = ?",
+                "UPDATE teamwork_tasks SET status = 'pending', remote_task_id = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
             )
             .bind(&now)
             .bind(&task.id)
@@ -1579,12 +1602,15 @@ pub(super) async fn mark_task_failed(
     task_id: &str,
     err: String,
 ) -> Result<(), String> {
+    let now = Utc::now();
     query(
-        "UPDATE teamwork_tasks SET status = 'failed', result_summary = ?, rework_feedback = ?, updated_at = ? WHERE id = ?",
+        "UPDATE teamwork_tasks SET status = 'failed', result_summary = ?, rework_feedback = ?, started_at = COALESCE(started_at, ?), completed_at = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&err)
     .bind(&err)
-    .bind(&Utc::now())
+    .bind(&now)
+    .bind(&now)
+    .bind(&now)
     .bind(task_id)
     .execute(db)
     .await
@@ -1779,7 +1805,7 @@ async fn execute_teamwork_dag_inner(
                         );
                         let now = Utc::now();
                         let _ = query(
-                            "UPDATE teamwork_tasks SET status = 'blocked', rework_feedback = ?, updated_at = ? WHERE id = ?",
+                            "UPDATE teamwork_tasks SET status = 'blocked', rework_feedback = ?, completed_at = NULL, updated_at = ? WHERE id = ?",
                         )
                         .bind(&block_msg)
                         .bind(&now)
@@ -1795,7 +1821,7 @@ async fn execute_teamwork_dag_inner(
                         let block_msg = format!("Blocked due to worktree auto-merge error: {}", e);
                         let now = Utc::now();
                         let _ = query(
-                            "UPDATE teamwork_tasks SET status = 'blocked', rework_feedback = ?, updated_at = ? WHERE id = ?",
+                            "UPDATE teamwork_tasks SET status = 'blocked', rework_feedback = ?, completed_at = NULL, updated_at = ? WHERE id = ?",
                         )
                         .bind(&block_msg)
                         .bind(&now)
@@ -1811,11 +1837,14 @@ async fn execute_teamwork_dag_inner(
                 }
             }
             let now = Utc::now();
-            let _ = query("UPDATE teamwork_tasks SET status = 'in_progress', updated_at = ? WHERE id = ?")
-                .bind(&now)
-                .bind(&task.id)
-                .execute(&db)
-                .await;
+            let _ = query(
+                "UPDATE teamwork_tasks SET status = 'in_progress', started_at = COALESCE(started_at, ?), completed_at = NULL, updated_at = ? WHERE id = ?",
+            )
+            .bind(&now)
+            .bind(&now)
+            .bind(&task.id)
+            .execute(&db)
+            .await;
             if let Ok(updated) = get_teamwork_task(&db, &task.id).await {
                 emit_task_updated(sink.as_ref(), &updated);
             }
@@ -2098,11 +2127,16 @@ pub async fn cancel_teamwork_run(
     for t in &tasks {
         if t.status == "in_progress" {
             let _ = cancel_worker_task(&db, &acp_manager, &t.id).await;
-            let _ = query("UPDATE teamwork_tasks SET status = 'failed', updated_at = ? WHERE id = ?")
-                .bind(&Utc::now())
-                .bind(&t.id)
-                .execute(&db)
-                .await;
+            let now = Utc::now();
+            let _ = query(
+                "UPDATE teamwork_tasks SET status = 'failed', started_at = COALESCE(started_at, ?), completed_at = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(&now)
+            .bind(&now)
+            .bind(&now)
+            .bind(&t.id)
+            .execute(&db)
+            .await;
             if let Ok(updated) = get_teamwork_task(&db, &t.id).await {
                 emit_task_updated(sink.as_ref(), &updated);
             }
@@ -2175,7 +2209,7 @@ pub async fn retry_teamwork_task(
     // Update DB to `pending` BEFORE aborting the running worker so `execute_teamwork_dag`
     // immediately sees the task as runnable when the abort wakes its `join_set.join_next()`.
     query(
-        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, worktree_merged = 0, worktree_merge_error = NULL, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, updated_at = ? WHERE id = ?",
+        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, worktree_merged = 0, worktree_merge_error = NULL, completed_at = NULL, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&role)
     .bind(&agent)
@@ -2377,7 +2411,7 @@ pub async fn orchestrator_retry_teamwork_task(
                         .remove(wsid);
                 }
                 query(
-                    "UPDATE teamwork_tasks SET status = 'pending', result_summary = NULL, rework_feedback = NULL, updated_at = ? WHERE id = ?",
+                    "UPDATE teamwork_tasks SET status = 'pending', result_summary = NULL, rework_feedback = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
                 )
                 .bind(&now)
                 .bind(&dt.id)
@@ -2405,7 +2439,7 @@ pub async fn orchestrator_retry_teamwork_task(
                 }
             } else if dt.status != "pending" {
                 query(
-                    "UPDATE teamwork_tasks SET status = 'pending', result_summary = NULL, rework_feedback = NULL, updated_at = ? WHERE id = ?",
+                    "UPDATE teamwork_tasks SET status = 'pending', result_summary = NULL, rework_feedback = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
                 )
                 .bind(&now)
                 .bind(&dt.id)
@@ -2457,8 +2491,10 @@ pub async fn skip_teamwork_task(
         }
     }
 
-    query("UPDATE teamwork_tasks SET status = 'skipped', updated_at = ? WHERE id = ?")
-        .bind(&Utc::now())
+    let now = Utc::now();
+    query("UPDATE teamwork_tasks SET status = 'skipped', completed_at = ?, updated_at = ? WHERE id = ?")
+        .bind(&now)
+        .bind(&now)
         .bind(&task_id)
         .execute(&db)
         .await

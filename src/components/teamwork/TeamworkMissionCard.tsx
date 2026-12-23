@@ -27,12 +27,15 @@ import type {
   TeamworkTask,
 } from "../../types";
 import { cn } from "../../lib/utils";
-import { formatElapsedDuration } from "../../lib/duration";
 import { resolveRoleLabel } from "../../utils/roleLabels";
 import {
   formatCompactTokens,
   formatStatDuration,
 } from "../../utils/sessionStats";
+import {
+  computeTeamworkRunDuration,
+  useTeamworkDurationClock,
+} from "../../utils/teamworkDuration";
 import { Button } from "../ui/button";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
 import { isTaskRunning } from "./TeamworkTaskModal";
@@ -163,20 +166,8 @@ export default function TeamworkMissionCard({
             Boolean(t.worktree_merge_error),
         )),
   );
-  const [elapsedMs, setElapsedMs] = useState(0);
-
-  useEffect(() => {
-    if (!isActive || !run.created_at) {
-      setElapsedMs(0);
-      return;
-    }
-    const startMs = Date.parse(run.created_at);
-    if (Number.isNaN(startMs)) return;
-    const update = () => setElapsedMs(Math.max(0, Date.now() - startMs));
-    update();
-    const timer = setInterval(update, 1000);
-    return () => clearInterval(timer);
-  }, [isActive, run.created_at]);
+  const nowMs = useTeamworkDurationClock(run);
+  const runDuration = computeTeamworkRunDuration(run, nowMs);
   const total = tasks.length;
   const doneCount = tasks.filter(
     (t) => t.status === "completed" || t.status === "skipped",
@@ -253,17 +244,39 @@ export default function TeamworkMissionCard({
               {totalReworks} {totalReworks === 1 ? "rework" : "reworks"}
             </span>
           )}
-          {isActive && elapsedMs > 0 ? (
-            <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground font-mono tabular-nums">
-              <Clock className="h-3 w-3 opacity-70" />
-              {formatElapsedDuration(elapsedMs)}
+          {runDuration ? (
+            <span
+              data-testid="mission-run-duration"
+              data-live={runDuration.isLive ? "true" : "false"}
+              title={
+                runDuration.isLive
+                  ? totalMs > 0
+                    ? `Elapsed wall-clock time (${formatStatDuration(totalMs)} compute)`
+                    : "Elapsed wall-clock time"
+                  : totalMs > 0
+                    ? `Total run wall-clock duration (${formatStatDuration(totalMs)} compute)`
+                    : "Total run wall-clock duration"
+              }
+              className={cn(
+                "inline-flex items-center gap-1 text-[11px] font-mono tabular-nums",
+                runDuration.isLive
+                  ? "text-violet-400 font-medium"
+                  : "text-foreground/90 font-medium",
+              )}
+            >
+              <Clock className="h-3 w-3 opacity-75 shrink-0" />
+              {runDuration.formatted}
             </span>
           ) : (
             hasStats &&
             stats &&
             totalMs > 0 && (
-              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground font-mono tabular-nums">
-                <Clock className="h-3 w-3 opacity-70" />
+              <span
+                data-testid="mission-run-compute-duration"
+                title="Summed LLM + tool compute time"
+                className="inline-flex items-center gap-1 text-[11px] text-muted-foreground font-mono tabular-nums"
+              >
+                <Clock className="h-3 w-3 opacity-70 shrink-0" />
                 {formatStatDuration(totalMs)}
               </span>
             )

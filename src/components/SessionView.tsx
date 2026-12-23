@@ -122,6 +122,7 @@ import TeamworkDrawer from "./teamwork/TeamworkDrawer";
 import TeamworkMissionCard, {
   computeTeamworkCardInsertIndex,
 } from "./teamwork/TeamworkMissionCard";
+import TeamworkRunDurationBadge from "./teamwork/TeamworkRunDurationBadge";
 import TeamworkSetupPanel, {
   getRoleVisualMeta,
 } from "./teamwork/TeamworkSetupPanel";
@@ -6667,7 +6668,7 @@ export default function SessionView({
             />
           )}
           {(teamworkEnabled || activeTeamworkRun) && (
-            <div className="shrink-0 h-10 flex items-center justify-between px-3.5 border-b border-border bg-card/30">
+            <div className="shrink-0 h-10 flex items-center justify-between gap-2 px-3.5 border-b border-border bg-card/30">
               <div
                 role="tablist"
                 aria-label="Session views"
@@ -6715,6 +6716,12 @@ export default function SessionView({
                   )}
                 </button>
               </div>
+              {activeTeamworkRun && (
+                <TeamworkRunDurationBadge
+                  run={activeTeamworkRun}
+                  compact={compact || isNarrowPane}
+                />
+              )}
             </div>
           )}
 

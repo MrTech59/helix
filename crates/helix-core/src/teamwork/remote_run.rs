@@ -435,8 +435,8 @@ async fn mirror_remote_run(
     remote_run.remote_session_id = Some(remote_session_id.to_string());
 
     query(
-        "INSERT INTO teamwork_runs (id, session_id, preset_id, goal_prompt, status, config_json, error, worker_node_id, remote_run_id, remote_session_id, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+        "INSERT INTO teamwork_runs (id, session_id, preset_id, goal_prompt, status, config_json, error, worker_node_id, remote_run_id, remote_session_id, started_at, completed_at, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(id) DO UPDATE SET \
            status = excluded.status, \
            config_json = excluded.config_json, \
@@ -444,6 +444,8 @@ async fn mirror_remote_run(
            worker_node_id = excluded.worker_node_id, \
            remote_run_id = excluded.remote_run_id, \
            remote_session_id = excluded.remote_session_id, \
+           started_at = excluded.started_at, \
+           completed_at = excluded.completed_at, \
            updated_at = excluded.updated_at",
     )
     .bind(&remote_run.id)
@@ -456,6 +458,8 @@ async fn mirror_remote_run(
     .bind(&remote_run.worker_node_id)
     .bind(&remote_run.remote_run_id)
     .bind(&remote_run.remote_session_id)
+    .bind(&remote_run.started_at)
+    .bind(&remote_run.completed_at)
     .bind(&remote_run.created_at)
     .bind(&remote_run.updated_at)
     .execute(db)
@@ -485,8 +489,8 @@ async fn mirror_remote_task(
             agent_connection_id, config_options_json, depends_on_json, status, use_worktree, \
             worker_session_id, worktree_branch, worktree_merged, worktree_merge_error, \
             retry_count, max_retries, result_summary, rework_feedback, position, \
-            target_node_id, remote_task_id, resolved_os, created_at, updated_at\
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+            target_node_id, remote_task_id, resolved_os, started_at, completed_at, created_at, updated_at\
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(id) DO UPDATE SET \
             task_key = excluded.task_key, \
             title = excluded.title, \
@@ -509,6 +513,8 @@ async fn mirror_remote_task(
             target_node_id = excluded.target_node_id, \
             remote_task_id = excluded.remote_task_id, \
             resolved_os = excluded.resolved_os, \
+            started_at = excluded.started_at, \
+            completed_at = excluded.completed_at, \
             updated_at = excluded.updated_at",
     )
     .bind(&remote_task.id)
@@ -534,6 +540,8 @@ async fn mirror_remote_task(
     .bind(&remote_task.target_node_id)
     .bind(&remote_task.remote_task_id)
     .bind(&remote_task.resolved_os)
+    .bind(&remote_task.started_at)
+    .bind(&remote_task.completed_at)
     .bind(&remote_task.created_at)
     .bind(&remote_task.updated_at)
     .execute(db)
