@@ -1,27 +1,38 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  Archive,
+  ArchiveRestore,
+  ArrowUpDown,
   BarChart3,
   Brain,
   Check,
   ChevronDown,
   ChevronRight,
+  CircleDot,
   Clock,
   Columns2,
   Download,
   FoldVertical,
+  Folder,
   FolderInput,
   FolderOpen,
   FolderPlus,
   GitBranch,
   GitPullRequest,
+  Inbox,
   Layers,
+  LayoutDashboard,
+  ListTodo,
   Loader2,
   MessageSquare,
   Moon,
   MoreHorizontal,
+  PauseCircle,
   Pencil,
   Pin,
+  PinOff,
+  PlayCircle,
   Plug,
   Plus,
   Server,
@@ -37,6 +48,8 @@ import {
 import type {
   AgentConnection,
   Project,
+  ProjectActivitySummary,
+  ProjectLifecycleStatus,
   Session,
   Tag,
   UiPreferencesUpdatedEvent,
@@ -108,11 +121,20 @@ export function isTeamworkStatusWorking(status?: string | null): boolean {
 
 type StatusFilter = "all" | "working" | "approval";
 type SidebarViewMode = "grouped" | "recent";
+export type ProjectSortMode = "activity" | "updated" | "manual" | "name";
 const DEFAULT_SECTION_CAP = 5;
 const EXPANDED_PROJECTS_STORAGE_KEY = "helix_sidebar_expanded_projects";
 const QUICK_CHATS_EXPANDED_STORAGE_KEY = "helix_sidebar_quick_chats_expanded";
+const PROJECT_SORT_STORAGE_KEY = "helix_sidebar_project_sort";
 const SESSION_DRAG_MIME = "application/x-helix-session-id";
 const DRAG_HOVER_EXPAND_MS = 450;
+
+const PROJECT_SORT_OPTIONS: Array<{ id: ProjectSortMode; label: string }> = [
+  { id: "activity", label: "Activity" },
+  { id: "updated", label: "Recently Updated" },
+  { id: "manual", label: "Manual Order" },
+  { id: "name", label: "Name" },
+];
 
 const MONOGRAM_PALETTE = [
   "bg-rose-500/20 text-rose-400 border-rose-500/30",
@@ -200,9 +222,27 @@ interface ProjectSidebarProps {
   onOpenMcpServers?: () => void;
   onOpenMemory?: () => void;
   onOpenUsageReport?: () => void;
+  onOpenMissionControl?: () => void;
+  isMissionControlActive?: boolean;
+  missionControlBadgeCount?: number;
+  onOpenInbox?: () => void;
+  isInboxActive?: boolean;
+  inboxBadgeCount?: number;
   onOpenPullRequests?: () => void;
   isPullRequestsActive?: boolean;
   pullRequestBadgeCount?: number;
+  onOpenIssues?: () => void;
+  isIssuesActive?: boolean;
+  projectActivityById?: Record<string, ProjectActivitySummary>;
+  onTogglePinProject?: (project: Project) => Promise<void> | void;
+  onSetProjectLifecycle?: (
+    project: Project,
+    status: ProjectLifecycleStatus,
+  ) => Promise<void> | void;
+  onSetProjectGroup?: (
+    project: Project,
+    groupName: string | null,
+  ) => Promise<void> | void;
   onOpenSettings?: () => void;
   onOpenImportSessions?: () => void;
   activeBackendLabel: string;
@@ -246,9 +286,21 @@ export default function ProjectSidebar({
   onOpenMcpServers,
   onOpenMemory,
   onOpenUsageReport,
+  onOpenMissionControl,
+  isMissionControlActive = false,
+  missionControlBadgeCount = 0,
+  onOpenInbox,
+  isInboxActive = false,
+  inboxBadgeCount = 0,
   onOpenPullRequests,
   isPullRequestsActive = false,
   pullRequestBadgeCount = 0,
+  onOpenIssues,
+  isIssuesActive = false,
+  projectActivityById = {},
+  onTogglePinProject,
+  onSetProjectLifecycle,
+  onSetProjectGroup,
   onOpenSettings,
   onOpenImportSessions,
   activeBackendLabel,
@@ -410,6 +462,37 @@ export default function ProjectSidebar({
     y: number;
   } | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const [projectContextMenu, setProjectContextMenu] = useState<{
+    project: Project;
+    x: number;
+    y: number;
+  } | null>(null);
+  const projectContextMenuRef = useRef<HTMLDivElement | null>(null);
+  const [groupModalProject, setGroupModalProject] = useState<Project | null>(
+    null,
+  );
+  const [groupModalInput, setGroupModalInput] = useState("");
+  const [projectSortMode, setProjectSortMode] = useState<ProjectSortMode>(
+    () => {
+      if (typeof window === "undefined") return "activity";
+      const saved = localStorage.getItem(PROJECT_SORT_STORAGE_KEY);
+      if (
+        saved === "activity" ||
+        saved === "updated" ||
+        saved === "manual" ||
+        saved === "name"
+      ) {
+        return saved;
+      }
+      return "activity";
+    },
+  );
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  const sortMenuRef = useRef<HTMLDivElement | null>(null);
+  const [collapsedGroups, setCollapsedGroups] = useState<
+    Record<string, boolean>
+  >({});
+  const [archivedExpanded, setArchivedExpanded] = useState(false);
   const [pulseTick, setPulseTick] = useState(0);
 
   useEffect(() => {
@@ -511,6 +594,56 @@ export default function ProjectSidebar({
       String(quickChatsExpanded),
     );
   }, [quickChatsExpanded]);
+
+  useEffect(() => {
+    localStorage.setItem(PROJECT_SORT_STORAGE_KEY, projectSortMode);
+  }, [projectSortMode]);
+
+  useEffect(() => {
+    if (!sortMenuOpen) return;
+    const handleMouseDown = (event: MouseEvent) => {
+      if (
+        sortMenuRef.current &&
+        !sortMenuRef.current.contains(event.target as Node)
+      ) {
+        setSortMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setSortMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleMouseDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [sortMenuOpen]);
+
+  useEffect(() => {
+    if (!projectContextMenu) return;
+    const handleMouseDown = (event: MouseEvent) => {
+      if (
+        projectContextMenuRef.current &&
+        !projectContextMenuRef.current.contains(event.target as Node)
+      ) {
+        setProjectContextMenu(null);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setProjectContextMenu(null);
+      }
+    };
+    document.addEventListener("mousedown", handleMouseDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [projectContextMenu]);
 
   useEffect(() => {
     if (!statusMenuOpen) return;
@@ -902,6 +1035,154 @@ export default function ProjectSidebar({
     isFiltering,
     sessionActivity,
   ]);
+
+  const existingProjectGroups = useMemo(() => {
+    const groups = new Set<string>();
+    for (const p of projects) {
+      const g = p.group_name?.trim();
+      if (g) groups.add(g);
+    }
+    return Array.from(groups).sort((a, b) => a.localeCompare(b));
+  }, [projects]);
+
+  const getProjectHealth = (project: Project, sessions: Session[]) => {
+    const summary = projectActivityById[project.id];
+    let fallbackRunning = 0;
+    let fallbackAttention = 0;
+    for (const s of sessions) {
+      const act = sessionActivity[s.id];
+      if (act?.hasPendingPermission) fallbackAttention += 1;
+      if (act?.isLoading) fallbackRunning += 1;
+    }
+    const runningCount = summary
+      ? summary.runningSessionsCount + summary.runningTasksCount
+      : fallbackRunning;
+    const attentionCount = summary
+      ? summary.needsAttentionCount
+      : fallbackAttention;
+    const queuedCount = summary ? summary.queuedTasksCount : 0;
+    const lastActivityTs =
+      Date.parse(summary?.lastActivityAt ?? project.updated_at) || 0;
+    return {
+      runningCount,
+      attentionCount,
+      queuedCount,
+      lastActivityTs,
+    };
+  };
+
+  const {
+    pinnedProjectEntries,
+    groupedProjectBuckets,
+    ungroupedProjectEntries,
+    archivedProjectEntries,
+    activeProjectCount,
+  } = useMemo(() => {
+    const sortEntries = (
+      entries: Array<{ project: Project; sessions: Session[] }>,
+    ) => {
+      return [...entries].sort((a, b) => {
+        if (projectSortMode === "name") {
+          return a.project.name.localeCompare(b.project.name);
+        }
+        if (projectSortMode === "manual") {
+          const orderDiff =
+            (a.project.sort_order ?? 0) - (b.project.sort_order ?? 0);
+          if (orderDiff !== 0) return orderDiff;
+          return a.project.name.localeCompare(b.project.name);
+        }
+        if (projectSortMode === "updated") {
+          const ta = Date.parse(a.project.updated_at) || 0;
+          const tb = Date.parse(b.project.updated_at) || 0;
+          if (tb !== ta) return tb - ta;
+          return a.project.name.localeCompare(b.project.name);
+        }
+        // "activity" (default)
+        const ha = getProjectHealth(a.project, a.sessions);
+        const hb = getProjectHealth(b.project, b.sessions);
+        if (hb.attentionCount !== ha.attentionCount) {
+          return hb.attentionCount - ha.attentionCount;
+        }
+        if (hb.runningCount !== ha.runningCount) {
+          return hb.runningCount - ha.runningCount;
+        }
+        if (hb.queuedCount !== ha.queuedCount) {
+          return hb.queuedCount - ha.queuedCount;
+        }
+        if (hb.lastActivityTs !== ha.lastActivityTs) {
+          return hb.lastActivityTs - ha.lastActivityTs;
+        }
+        return a.project.name.localeCompare(b.project.name);
+      });
+    };
+
+    const nonArchived: Array<{ project: Project; sessions: Session[] }> = [];
+    const archived: Array<{ project: Project; sessions: Session[] }> = [];
+    for (const entry of filteredProjects) {
+      if (entry.project.lifecycle_status === "archived") {
+        archived.push(entry);
+      } else {
+        nonArchived.push(entry);
+      }
+    }
+
+    const pinned = sortEntries(nonArchived.filter((e) => Boolean(e.project.pinned)));
+    const unpinned = nonArchived.filter((e) => !e.project.pinned);
+
+    const byGroup = new Map<
+      string,
+      Array<{ project: Project; sessions: Session[] }>
+    >();
+    const ungrouped: Array<{ project: Project; sessions: Session[] }> = [];
+    for (const entry of unpinned) {
+      const group = entry.project.group_name?.trim();
+      if (group) {
+        const list = byGroup.get(group) ?? [];
+        list.push(entry);
+        byGroup.set(group, list);
+      } else {
+        ungrouped.push(entry);
+      }
+    }
+
+    const buckets = Array.from(byGroup.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([groupName, entries]) => ({
+        groupName,
+        entries: sortEntries(entries),
+      }));
+
+    return {
+      pinnedProjectEntries: pinned,
+      groupedProjectBuckets: buckets,
+      ungroupedProjectEntries: sortEntries(ungrouped),
+      archivedProjectEntries: sortEntries(archived),
+      activeProjectCount: nonArchived.length,
+    };
+  }, [filteredProjects, projectSortMode, projectActivityById, sessionActivity]);
+
+  const hasProjectMutationActions = Boolean(
+    onTogglePinProject || onSetProjectLifecycle || onSetProjectGroup,
+  );
+
+  const openProjectContextMenuAt = (project: Project, x: number, y: number) => {
+    if (!hasProjectMutationActions) return;
+    const clampedX = Math.max(
+      8,
+      Math.min(
+        x,
+        (typeof window !== "undefined" ? window.innerWidth : 1024) - 216,
+      ),
+    );
+    const clampedY = Math.max(
+      8,
+      Math.min(
+        y,
+        (typeof window !== "undefined" ? window.innerHeight : 768) - 220,
+      ),
+    );
+    setProjectContextMenu({ project, x: clampedX, y: clampedY });
+  };
 
   const activeSessions = useMemo(() => {
     const all: Session[] = [
@@ -1435,6 +1716,56 @@ export default function ProjectSidebar({
   };
 
   useEffect(() => {
+    localStorage.setItem(PROJECT_SORT_STORAGE_KEY, projectSortMode);
+  }, [projectSortMode]);
+
+  useEffect(() => {
+    if (!sortMenuOpen) return;
+    const handleMouseDown = (event: MouseEvent) => {
+      if (
+        sortMenuRef.current &&
+        !sortMenuRef.current.contains(event.target as Node)
+      ) {
+        setSortMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setSortMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleMouseDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [sortMenuOpen]);
+
+  useEffect(() => {
+    if (!projectContextMenu) return;
+    const handleMouseDown = (event: MouseEvent) => {
+      if (
+        projectContextMenuRef.current &&
+        !projectContextMenuRef.current.contains(event.target as Node)
+      ) {
+        setProjectContextMenu(null);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setProjectContextMenu(null);
+      }
+    };
+    document.addEventListener("mousedown", handleMouseDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [projectContextMenu]);
+
+  useEffect(() => {
     if (!statusMenuOpen) return;
     const activeIndex = statusOptions.findIndex((o) => o.id === statusFilter);
     statusOptionRefs.current[activeIndex >= 0 ? activeIndex : 0]?.focus();
@@ -1456,6 +1787,270 @@ export default function ProjectSidebar({
       </button>
     </div>
   );
+
+  const renderProjectEntry = ({
+    project,
+    sessions,
+  }: {
+    project: Project;
+    sessions: Session[];
+  }) => {
+    const isExpanded = isFiltering ? true : Boolean(expandedProjects[project.id]);
+    const isSelectedProject =
+      selectedProjectId === project.id && focusedSessionId === null;
+    const badge = projectMonogram(project.name);
+    const showAll = Boolean(showAllBySection[project.id]);
+    const displayedSessions =
+      isFiltering || showAll ? sessions : sessions.slice(0, DEFAULT_SECTION_CAP);
+    const isDropTarget =
+      dragOverTarget?.type === "project" &&
+      dragOverTarget.projectId === project.id;
+    const lifecycle = project.lifecycle_status ?? "active";
+    const isPaused = lifecycle === "paused";
+    const isArchived = lifecycle === "archived";
+    const health = getProjectHealth(project, sessions);
+
+    return (
+      <div
+        key={project.id}
+        data-testid={`drop-zone-project-${project.id}`}
+        data-project-lifecycle={lifecycle}
+        onDragOver={(e) => {
+          const session = resolveDraggedSession(e);
+          if (!canMoveSessionToTarget(session, project.id)) return;
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+          if (!isDropTarget) {
+            setDragOverTarget({
+              type: "project",
+              projectId: project.id,
+            });
+          }
+          if (!isExpanded) {
+            scheduleHoverExpand(`project:${project.id}`, () =>
+              setExpandedProjects((prev) => ({
+                ...prev,
+                [project.id]: true,
+              })),
+            );
+          }
+        }}
+        onDragLeave={(e) => {
+          if (
+            e.relatedTarget instanceof Node &&
+            e.currentTarget.contains(e.relatedTarget)
+          ) {
+            return;
+          }
+          if (isDropTarget) {
+            setDragOverTarget(null);
+          }
+          if (hoverExpandKeyRef.current === `project:${project.id}`) {
+            clearHoverExpandTimer();
+          }
+        }}
+        onDrop={(e) => handleDropOnTarget(e, project.id)}
+        className={cn(
+          "space-y-1 rounded-lg transition-colors",
+          isDropTarget && "ring-2 ring-primary/60 bg-primary/10 p-0.5",
+        )}
+      >
+        <div
+          onContextMenu={(e) => {
+            if (!hasProjectMutationActions) return;
+            e.preventDefault();
+            openProjectContextMenuAt(project, e.clientX, e.clientY);
+          }}
+          className={cn(
+            "group flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs transition-colors",
+            isSelectedProject
+              ? "bg-accent text-accent-foreground font-medium"
+              : "hover:bg-accent/50 text-foreground",
+            isPaused && "opacity-65",
+            isArchived && "opacity-60",
+          )}
+        >
+          <button
+            type="button"
+            aria-label={`Toggle ${project.name}`}
+            onClick={() => toggleProject(project.id)}
+            className="p-0.5 rounded hover:bg-background/60 text-muted-foreground shrink-0"
+          >
+            {isExpanded ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectProject(project.id)}
+            className="flex-1 flex items-center gap-1.5 text-left min-w-0"
+          >
+            <span
+              className={cn(
+                "h-4 w-4 rounded border inline-flex items-center justify-center text-[9px] font-bold shrink-0",
+                badge.colorClass,
+              )}
+              style={
+                project.accent_color
+                  ? {
+                      borderColor: project.accent_color,
+                      backgroundColor: `${project.accent_color}22`,
+                      color: project.accent_color,
+                    }
+                  : undefined
+              }
+            >
+              {badge.initials}
+            </span>
+            <span className="truncate font-medium">{project.name}</span>
+            {project.pinned && (
+              <Pin
+                className="h-2.5 w-2.5 text-primary shrink-0 fill-current"
+                aria-label="Pinned project"
+              />
+            )}
+            {isPaused && (
+              <span
+                data-testid={`project-paused-badge-${project.id}`}
+                className="px-1 py-0 rounded text-[9px] font-medium bg-muted text-muted-foreground border border-border/70 shrink-0"
+              >
+                Paused
+              </span>
+            )}
+          </button>
+          {isDropTarget ? (
+            <span className="text-[10px] font-medium text-primary px-1.5 py-0.5 rounded bg-primary/15 shrink-0">
+              Move here
+            </span>
+          ) : (
+            <div className="flex items-center gap-1 shrink-0">
+              {/* Compact collapsed health counters */}
+              {!isExpanded &&
+                (health.attentionCount > 0 ||
+                  health.runningCount > 0 ||
+                  health.queuedCount > 0) && (
+                  <div
+                    data-testid={`project-health-counters-${project.id}`}
+                    className="flex items-center gap-1 text-[10px] tabular-nums"
+                  >
+                    {health.attentionCount > 0 && (
+                      <span
+                        data-testid={`project-health-attention-${project.id}`}
+                        title={`${health.attentionCount} needing attention`}
+                        className="inline-flex items-center gap-0.5 text-amber-500 font-semibold"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse"
+                        />
+                        {health.attentionCount}
+                      </span>
+                    )}
+                    {health.runningCount > 0 && (
+                      <span
+                        data-testid={`project-health-running-${project.id}`}
+                        title={`${health.runningCount} running`}
+                        className="inline-flex items-center gap-0.5 text-primary font-medium"
+                      >
+                        <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                        {health.runningCount}
+                      </span>
+                    )}
+                    {health.queuedCount > 0 && (
+                      <span
+                        data-testid={`project-health-queued-${project.id}`}
+                        title={`${health.queuedCount} queued`}
+                        className="inline-flex items-center gap-0.5 text-muted-foreground"
+                      >
+                        <ListTodo className="h-2.5 w-2.5" />
+                        {health.queuedCount}
+                      </span>
+                    )}
+                  </div>
+                )}
+              {hasProjectMutationActions && (
+                <button
+                  type="button"
+                  aria-label={`Project actions for ${project.name}`}
+                  title={`Actions for ${project.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    openProjectContextMenuAt(project, rect.left, rect.bottom + 4);
+                  }}
+                  className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground shrink-0 cursor-pointer"
+                >
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                </button>
+              )}
+              {onSyncProjectWithWorker && (
+                <button
+                  type="button"
+                  aria-label={`Sync ${project.name} with worker`}
+                  title={`Sync ${project.name} with remote worker`}
+                  onClick={() => onSyncProjectWithWorker(project)}
+                  className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground shrink-0"
+                >
+                  <Server className="h-3.5 w-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label={`New chat in ${project.name}`}
+                title={`New chat in ${project.name}`}
+                disabled={isCreatingSession}
+                onClick={() => onCreateSession(project.id)}
+                className="opacity-70 group-hover:opacity-100 p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground shrink-0 disabled:opacity-40 disabled:pointer-events-none"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {isExpanded && (
+          <div className="pl-3 space-y-1">
+            {sessions.length === 0 ? (
+              <p className="px-2 py-1 text-[11px] text-muted-foreground">
+                No chats
+              </p>
+            ) : (
+              <>
+                {displayedSessions.map((s) => {
+                  const children = childrenByParentId[s.id] ?? [];
+                  return (
+                    <div key={s.id} className="space-y-0.5">
+                      {renderSessionRow(s, project)}
+                      {children.length > 0 &&
+                        renderChildRunsDisclosure(s, children, project)}
+                    </div>
+                  );
+                })}
+                {!isFiltering && sessions.length > DEFAULT_SECTION_CAP && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setShowAllBySection((prev) => ({
+                        ...prev,
+                        [project.id]: !prev[project.id],
+                      }))
+                    }
+                    className="w-full px-2 py-1 rounded text-left text-[11px] text-muted-foreground hover:text-foreground hover:bg-accent/40 transition-colors"
+                  >
+                    {showAll
+                      ? "Show less"
+                      : `Show ${sessions.length - DEFAULT_SECTION_CAP} more`}
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <aside
@@ -1490,6 +2085,126 @@ export default function ProjectSidebar({
             <FolderPlus className="h-4 w-4" />
           </button>
         </div>
+
+        {/* Workspace Navigation (Mission Control, Inbox, Pull Requests, Issues) */}
+        {(onOpenMissionControl ||
+          onOpenInbox ||
+          onOpenPullRequests ||
+          onOpenIssues) && (
+          <nav
+            aria-label="Workspace navigation"
+            data-testid="sidebar-workspace-nav"
+            className="space-y-0.5 pt-0.5"
+          >
+            {onOpenMissionControl && (
+              <button
+                type="button"
+                aria-label="Mission Control"
+                aria-current={isMissionControlActive ? "page" : undefined}
+                onClick={onOpenMissionControl}
+                className={cn(
+                  "w-full h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
+                  isMissionControlActive
+                    ? "bg-primary/15 text-primary"
+                    : "text-foreground/80 hover:bg-accent/60 hover:text-foreground",
+                )}
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <LayoutDashboard className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">Mission Control</span>
+                </span>
+                {missionControlBadgeCount > 0 && (
+                  <span
+                    data-testid="mission-control-attention-badge"
+                    className="min-w-[16px] h-4 px-1 rounded-full bg-amber-500/20 text-amber-500 text-[10px] font-semibold tabular-nums inline-flex items-center justify-center shrink-0"
+                  >
+                    {missionControlBadgeCount > 99
+                      ? "99+"
+                      : missionControlBadgeCount}
+                  </span>
+                )}
+              </button>
+            )}
+            {onOpenInbox && (
+              <button
+                type="button"
+                aria-label="Inbox"
+                aria-current={isInboxActive ? "page" : undefined}
+                onClick={onOpenInbox}
+                className={cn(
+                  "w-full h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
+                  isInboxActive
+                    ? "bg-primary/15 text-primary"
+                    : "text-foreground/80 hover:bg-accent/60 hover:text-foreground",
+                )}
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <Inbox className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">Inbox</span>
+                </span>
+                {inboxBadgeCount > 0 && (
+                  <span
+                    data-testid="inbox-unread-badge"
+                    className="min-w-[16px] h-4 px-1 rounded-full bg-amber-500/20 text-amber-500 text-[10px] font-semibold tabular-nums inline-flex items-center justify-center shrink-0"
+                  >
+                    {inboxBadgeCount > 99 ? "99+" : inboxBadgeCount}
+                  </span>
+                )}
+              </button>
+            )}
+            {onOpenPullRequests && (
+              <button
+                type="button"
+                aria-label="Pull Requests"
+                aria-current={isPullRequestsActive ? "page" : undefined}
+                title={
+                  pullRequestBadgeCount > 0
+                    ? `Pull Requests (${pullRequestBadgeCount} needing review)`
+                    : "Pull Requests"
+                }
+                onClick={onOpenPullRequests}
+                className={cn(
+                  "w-full h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
+                  isPullRequestsActive
+                    ? "bg-primary/15 text-primary"
+                    : "text-foreground/80 hover:bg-accent/60 hover:text-foreground",
+                )}
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <GitPullRequest className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">Pull Requests</span>
+                </span>
+                {pullRequestBadgeCount > 0 && (
+                  <span
+                    data-testid="pr-review-badge"
+                    className="min-w-[16px] h-4 px-1 rounded-full bg-primary text-primary-foreground text-[10px] font-semibold tabular-nums inline-flex items-center justify-center shrink-0"
+                  >
+                    {pullRequestBadgeCount > 99 ? "99+" : pullRequestBadgeCount}
+                  </span>
+                )}
+              </button>
+            )}
+            {onOpenIssues && (
+              <button
+                type="button"
+                aria-label="Issues & Work Items"
+                aria-current={isIssuesActive ? "page" : undefined}
+                onClick={onOpenIssues}
+                className={cn(
+                  "w-full h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
+                  isIssuesActive
+                    ? "bg-primary/15 text-primary"
+                    : "text-foreground/80 hover:bg-accent/60 hover:text-foreground",
+                )}
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <CircleDot className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">Issues &amp; Work Items</span>
+                </span>
+              </button>
+            )}
+          </nav>
+        )}
 
         {/* Row 2: Lightweight View Tabs + Status Filter Dropdown + Collapse/Expand All */}
         <div className="h-7 flex items-center justify-between gap-1.5">
@@ -2001,34 +2716,85 @@ export default function ProjectSidebar({
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                     Projects
                   </span>
-                  {filteredProjects.length > 0 && (
+                  {activeProjectCount > 0 && (
                     <span className="text-[10px] text-muted-foreground/75 tabular-nums">
-                      {filteredProjects.length}
+                      {activeProjectCount}
                     </span>
                   )}
-                  {onOpenPullRemoteProject && (
+                  <div className="ml-auto flex items-center gap-0.5">
+                    <div ref={sortMenuRef} className="relative">
+                      <button
+                        type="button"
+                        aria-label="Sort projects"
+                        title={`Sort projects: ${PROJECT_SORT_OPTIONS.find((o) => o.id === projectSortMode)?.label ?? "Activity"}`}
+                        aria-haspopup="menu"
+                        aria-expanded={sortMenuOpen}
+                        onClick={() => setSortMenuOpen((v) => !v)}
+                        className={cn(
+                          "p-0.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer",
+                          sortMenuOpen && "bg-accent text-foreground",
+                        )}
+                      >
+                        <ArrowUpDown className="h-3.5 w-3.5" />
+                      </button>
+                      {sortMenuOpen && (
+                        <div
+                          role="menu"
+                          aria-label="Project sort order"
+                          className="absolute right-0 top-full mt-1 z-50 w-40 rounded-lg border border-border bg-popover p-1 shadow-lg text-popover-foreground text-xs"
+                        >
+                          {PROJECT_SORT_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={projectSortMode === opt.id}
+                              onClick={() => {
+                                setProjectSortMode(opt.id);
+                                setSortMenuOpen(false);
+                              }}
+                              className={cn(
+                                "w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors cursor-pointer",
+                                projectSortMode === opt.id
+                                  ? "bg-accent text-foreground font-medium"
+                                  : "text-foreground/85 hover:bg-accent/70",
+                              )}
+                            >
+                              <Check
+                                className={cn(
+                                  "h-3 w-3 shrink-0",
+                                  projectSortMode === opt.id
+                                    ? "opacity-100 text-primary"
+                                    : "opacity-0",
+                                )}
+                              />
+                              <span className="truncate">{opt.label}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    {onOpenPullRemoteProject && (
+                      <button
+                        type="button"
+                        aria-label="Pull project from worker"
+                        title="Pull project from remote worker"
+                        onClick={onOpenPullRemoteProject}
+                        className="p-0.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
-                      aria-label="Pull project from worker"
-                      title="Pull project from remote worker"
-                      onClick={onOpenPullRemoteProject}
-                      className="ml-auto p-0.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                      aria-label="Add project"
+                      title="New project"
+                      onClick={handleOpenCreateProject}
+                      className="p-0.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                     >
-                      <Download className="h-3.5 w-3.5" />
+                      <Plus className="h-3.5 w-3.5" />
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    aria-label="Add project"
-                    title="New project"
-                    onClick={handleOpenCreateProject}
-                    className={cn(
-                      "p-0.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer",
-                      !onOpenPullRemoteProject && "ml-auto",
-                    )}
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </button>
+                  </div>
                 </div>
                 {!isFiltering && projects.length === 0 && (
                   <button
@@ -2046,185 +2812,87 @@ export default function ProjectSidebar({
                     </p>
                   </button>
                 )}
-              {filteredProjects.map(({ project, sessions }) => {
-                const isExpanded = isFiltering
-                  ? true
-                  : Boolean(expandedProjects[project.id]);
-                const isSelectedProject =
-                  selectedProjectId === project.id && focusedSessionId === null;
-                const badge = projectMonogram(project.name);
-                const showAll = Boolean(showAllBySection[project.id]);
-                const displayedSessions =
-                  isFiltering || showAll
-                    ? sessions
-                    : sessions.slice(0, DEFAULT_SECTION_CAP);
 
-                const isDropTarget =
-                  dragOverTarget?.type === "project" &&
-                  dragOverTarget.projectId === project.id;
-
-                return (
+                {pinnedProjectEntries.length > 0 && (
                   <div
-                    key={project.id}
-                    data-testid={`drop-zone-project-${project.id}`}
-                    onDragOver={(e) => {
-                      const session = resolveDraggedSession(e);
-                      if (!canMoveSessionToTarget(session, project.id)) return;
-                      e.preventDefault();
-                      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-                      if (!isDropTarget) {
-                        setDragOverTarget({
-                          type: "project",
-                          projectId: project.id,
-                        });
-                      }
-                      if (!isExpanded) {
-                        scheduleHoverExpand(`project:${project.id}`, () =>
-                          setExpandedProjects((prev) => ({
-                            ...prev,
-                            [project.id]: true,
-                          })),
-                        );
-                      }
-                    }}
-                    onDragLeave={(e) => {
-                      if (
-                        e.relatedTarget instanceof Node &&
-                        e.currentTarget.contains(e.relatedTarget)
-                      ) {
-                        return;
-                      }
-                      if (isDropTarget) {
-                        setDragOverTarget(null);
-                      }
-                      if (
-                        hoverExpandKeyRef.current === `project:${project.id}`
-                      ) {
-                        clearHoverExpandTimer();
-                      }
-                    }}
-                    onDrop={(e) => handleDropOnTarget(e, project.id)}
-                    className={cn(
-                      "space-y-1 rounded-lg transition-colors",
-                      isDropTarget &&
-                        "ring-2 ring-primary/60 bg-primary/10 p-0.5",
-                    )}
+                    data-testid="sidebar-pinned-projects"
+                    className="space-y-1"
                   >
+                    {pinnedProjectEntries.map(renderProjectEntry)}
+                  </div>
+                )}
+
+                {groupedProjectBuckets.map(({ groupName, entries }) => {
+                  const isGroupCollapsed = Boolean(collapsedGroups[groupName]);
+                  const showGroupItems = isFiltering || !isGroupCollapsed;
+                  return (
                     <div
-                      className={cn(
-                        "group flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs transition-colors",
-                        isSelectedProject
-                          ? "bg-accent text-accent-foreground font-medium"
-                          : "hover:bg-accent/50 text-foreground",
-                      )}
+                      key={`group-${groupName}`}
+                      data-testid={`sidebar-project-group-${groupName}`}
+                      className="space-y-1 pt-0.5"
                     >
                       <button
                         type="button"
-                        aria-label={`Toggle ${project.name}`}
-                        onClick={() => toggleProject(project.id)}
-                        className="p-0.5 rounded hover:bg-background/60 text-muted-foreground shrink-0"
+                        aria-expanded={showGroupItems}
+                        onClick={() =>
+                          setCollapsedGroups((prev) => ({
+                            ...prev,
+                            [groupName]: !prev[groupName],
+                          }))
+                        }
+                        className="w-full flex items-center gap-1.5 px-1.5 py-0.5 rounded text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent/40 transition-colors cursor-pointer"
                       >
-                        {isExpanded ? (
-                          <ChevronDown className="h-3.5 w-3.5" />
+                        {showGroupItems ? (
+                          <ChevronDown className="h-3 w-3 shrink-0" />
                         ) : (
-                          <ChevronRight className="h-3.5 w-3.5" />
+                          <ChevronRight className="h-3 w-3 shrink-0" />
                         )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onSelectProject(project.id)}
-                        className="flex-1 flex items-center gap-1.5 text-left min-w-0"
-                      >
-                        <span
-                          className={cn(
-                            "h-4 w-4 rounded border inline-flex items-center justify-center text-[9px] font-bold shrink-0",
-                            badge.colorClass,
-                          )}
-                        >
-                          {badge.initials}
-                        </span>
-                        <span className="truncate font-medium">
-                          {project.name}
+                        <Folder className="h-3 w-3 shrink-0 opacity-75" />
+                        <span className="truncate">{groupName}</span>
+                        <span className="ml-auto text-[10px] opacity-75 tabular-nums">
+                          {entries.length}
                         </span>
                       </button>
-                      {isDropTarget ? (
-                        <span className="text-[10px] font-medium text-primary px-1.5 py-0.5 rounded bg-primary/15 shrink-0">
-                          Move here
-                        </span>
-                      ) : (
-                        <div className="flex items-center shrink-0">
-                          {onSyncProjectWithWorker && (
-                            <button
-                              type="button"
-                              aria-label={`Sync ${project.name} with worker`}
-                              title={`Sync ${project.name} with remote worker`}
-                              onClick={() => onSyncProjectWithWorker(project)}
-                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground shrink-0"
-                            >
-                              <Server className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            aria-label={`New chat in ${project.name}`}
-                            title={`New chat in ${project.name}`}
-                            disabled={isCreatingSession}
-                            onClick={() => onCreateSession(project.id)}
-                            className="opacity-70 group-hover:opacity-100 p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground shrink-0 disabled:opacity-40 disabled:pointer-events-none"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                          </button>
+                      {showGroupItems && (
+                        <div className="pl-2 space-y-1">
+                          {entries.map(renderProjectEntry)}
                         </div>
                       )}
                     </div>
+                  );
+                })}
 
-                    {isExpanded && (
-                      <div className="pl-3 space-y-1">
-                        {sessions.length === 0 ? (
-                          <p className="px-2 py-1 text-[11px] text-muted-foreground">
-                            No chats
-                          </p>
-                        ) : (
-                          <>
-                            {displayedSessions.map((s) => {
-                              const children = childrenByParentId[s.id] ?? [];
-                              return (
-                                <div key={s.id} className="space-y-0.5">
-                                  {renderSessionRow(s, project)}
-                                  {children.length > 0 && (
-                                    renderChildRunsDisclosure(
-                                      s,
-                                      children,
-                                      project,
-                                    )
-                                  )}
-                                </div>
-                              );
-                            })}
-                            {!isFiltering &&
-                              sessions.length > DEFAULT_SECTION_CAP && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setShowAllBySection((prev) => ({
-                                      ...prev,
-                                      [project.id]: !prev[project.id],
-                                    }))
-                                  }
-                                  className="w-full px-2 py-1 rounded text-left text-[11px] text-muted-foreground hover:text-foreground hover:bg-accent/40 transition-colors"
-                                >
-                                  {showAll
-                                    ? "Show less"
-                                    : `Show ${sessions.length - DEFAULT_SECTION_CAP} more`}
-                                </button>
-                              )}
-                          </>
-                        )}
+                {ungroupedProjectEntries.map(renderProjectEntry)}
+
+                {archivedProjectEntries.length > 0 && (
+                  <div
+                    data-testid="sidebar-archived-projects"
+                    className="pt-1.5 mt-1 border-t border-border/50 space-y-1"
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={isFiltering || archivedExpanded}
+                      onClick={() => setArchivedExpanded((v) => !v)}
+                      className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent/40 transition-colors cursor-pointer"
+                    >
+                      {isFiltering || archivedExpanded ? (
+                        <ChevronDown className="h-3 w-3 shrink-0" />
+                      ) : (
+                        <ChevronRight className="h-3 w-3 shrink-0" />
+                      )}
+                      <Archive className="h-3 w-3 shrink-0 opacity-75" />
+                      <span>Archived</span>
+                      <span className="ml-auto text-[10px] opacity-75 tabular-nums">
+                        {archivedProjectEntries.length}
+                      </span>
+                    </button>
+                    {(isFiltering || archivedExpanded) && (
+                      <div className="pl-1 space-y-1">
+                        {archivedProjectEntries.map(renderProjectEntry)}
                       </div>
                     )}
                   </div>
-                );
-              })}
+                )}
               </div>
             )}
           </>
@@ -2268,36 +2936,6 @@ export default function ProjectSidebar({
               {activeBackendLabel}
             </span>
           </Button>
-          {onOpenPullRequests && (
-            <Button
-              variant="ghost"
-              size="icon"
-              className={cn(
-                "relative h-9 w-9 md:h-7 md:w-7 shrink-0",
-                isPullRequestsActive
-                  ? "bg-primary/15 text-primary hover:bg-primary/20 hover:text-primary"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-              aria-label="Pull Requests"
-              aria-current={isPullRequestsActive ? "page" : undefined}
-              title={
-                pullRequestBadgeCount > 0
-                  ? `Pull Requests (${pullRequestBadgeCount} needing review)`
-                  : "Pull Requests"
-              }
-              onClick={onOpenPullRequests}
-            >
-              <GitPullRequest className="h-4 w-4" />
-              {pullRequestBadgeCount > 0 && (
-                <span
-                  data-testid="pr-review-badge"
-                  className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-1 rounded-full bg-primary text-primary-foreground text-[9px] font-semibold leading-none inline-flex items-center justify-center pointer-events-none"
-                >
-                  {pullRequestBadgeCount > 99 ? "99+" : pullRequestBadgeCount}
-                </span>
-              )}
-            </Button>
-          )}
           {onOpenUsageReport && (
             <Button
               variant="ghost"
@@ -2730,6 +3368,229 @@ export default function ProjectSidebar({
           onClose={() => setShowTagManager(false)}
         />
       )}
+
+      {projectContextMenu &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={projectContextMenuRef}
+            role="menu"
+            aria-label={`Project actions for ${projectContextMenu.project.name}`}
+            style={{ left: projectContextMenu.x, top: projectContextMenu.y }}
+            className="fixed z-[80] w-52 rounded-lg border border-border bg-popover p-1 shadow-xl text-popover-foreground text-xs"
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            {onTogglePinProject && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = projectContextMenu.project;
+                  setProjectContextMenu(null);
+                  void onTogglePinProject(target);
+                }}
+                className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+              >
+                {projectContextMenu.project.pinned ? (
+                  <>
+                    <PinOff className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                    <span>Unpin project</span>
+                  </>
+                ) : (
+                  <>
+                    <Pin className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                    <span>Pin project</span>
+                  </>
+                )}
+              </button>
+            )}
+            {onSetProjectLifecycle && (
+              <>
+                {(projectContextMenu.project.lifecycle_status ?? "active") !==
+                  "archived" && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const target = projectContextMenu.project;
+                      const isPaused = target.lifecycle_status === "paused";
+                      setProjectContextMenu(null);
+                      void onSetProjectLifecycle(
+                        target,
+                        isPaused ? "active" : "paused",
+                      );
+                    }}
+                    className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+                  >
+                    {projectContextMenu.project.lifecycle_status === "paused" ? (
+                      <>
+                        <PlayCircle className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                        <span>Resume project</span>
+                      </>
+                    ) : (
+                      <>
+                        <PauseCircle className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                        <span>Pause project</span>
+                      </>
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const target = projectContextMenu.project;
+                    const isArchived = target.lifecycle_status === "archived";
+                    setProjectContextMenu(null);
+                    void onSetProjectLifecycle(
+                      target,
+                      isArchived ? "active" : "archived",
+                    );
+                  }}
+                  className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+                >
+                  {projectContextMenu.project.lifecycle_status === "archived" ? (
+                    <>
+                      <ArchiveRestore className="h-3.5 w-3.5 text-primary shrink-0" />
+                      <span>Restore project</span>
+                    </>
+                  ) : (
+                    <>
+                      <Archive className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                      <span>Archive project</span>
+                    </>
+                  )}
+                </button>
+              </>
+            )}
+            {onSetProjectGroup && (
+              <>
+                <div className="my-1 border-t border-border/70" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const target = projectContextMenu.project;
+                    setProjectContextMenu(null);
+                    setGroupModalProject(target);
+                    setGroupModalInput(target.group_name ?? "");
+                  }}
+                  className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+                >
+                  <FolderInput className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                  <span>Move to Group…</span>
+                </button>
+              </>
+            )}
+          </div>,
+          document.body,
+        )}
+
+      {groupModalProject &&
+        onSetProjectGroup &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 p-4"
+            onClick={() => setGroupModalProject(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Move ${groupModalProject.name} to group`}
+              className="w-full max-w-sm rounded-xl border border-border bg-card p-4 shadow-xl space-y-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-foreground">
+                  Move &ldquo;{groupModalProject.name}&rdquo; to Group
+                </h3>
+                <button
+                  type="button"
+                  aria-label="Close group dialog"
+                  onClick={() => setGroupModalProject(null)}
+                  className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              {existingProjectGroups.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {existingProjectGroups.map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      onClick={() => {
+                        void onSetProjectGroup(groupModalProject, g);
+                        setGroupModalProject(null);
+                      }}
+                      className={cn(
+                        "inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs transition-colors cursor-pointer",
+                        groupModalProject.group_name === g
+                          ? "border-primary bg-primary/15 text-primary font-medium"
+                          : "border-border bg-muted/40 hover:bg-accent text-foreground",
+                      )}
+                    >
+                      <Folder className="h-3 w-3 shrink-0" />
+                      <span>{g}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const trimmed = groupModalInput.trim();
+                  void onSetProjectGroup(
+                    groupModalProject,
+                    trimmed.length > 0 ? trimmed : null,
+                  );
+                  setGroupModalProject(null);
+                }}
+                className="space-y-2.5"
+              >
+                <Input
+                  value={groupModalInput}
+                  onChange={(e) => setGroupModalInput(e.target.value)}
+                  placeholder="Group name (e.g. Work, Side Projects, Infra)"
+                  aria-label="Group name"
+                  autoFocus
+                />
+                <div className="flex items-center justify-between gap-2">
+                  {groupModalProject.group_name ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        void onSetProjectGroup(groupModalProject, null);
+                        setGroupModalProject(null);
+                      }}
+                    >
+                      Remove from group
+                    </Button>
+                  ) : (
+                    <span />
+                  )}
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setGroupModalProject(null)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button type="submit" size="sm">
+                      Save
+                    </Button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>,
+          document.body,
+        )}
     </aside>
   );
 }

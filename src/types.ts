@@ -18,6 +18,81 @@ export interface PermissionRule {
   created_at: string;
 }
 
+export type ProjectLifecycleStatus = "active" | "paused" | "archived";
+
+export type ProjectHealthState =
+  | "needs_you"
+  | "busy"
+  | "queued_paused"
+  | "idle"
+  | "paused"
+  | "archived";
+
+export interface UpdateProjectMetadataInput {
+  lifecycleStatus?: ProjectLifecycleStatus;
+  pinned?: boolean;
+  groupName?: string | null;
+  sortOrder?: number;
+  accentColor?: string | null;
+}
+
+export interface ProjectActivitySessionRef {
+  sessionId: string;
+  title: string;
+  isTeamwork: boolean;
+  hasPendingPermission: boolean;
+}
+
+export interface ProjectActivityTaskRef {
+  taskId: string;
+  title: string;
+  status: string;
+  sessionId: string | null;
+  worktreeBranch: string | null;
+  prUrl: string | null;
+}
+
+export interface ProjectActivityPermissionRef {
+  requestId: string;
+  sessionId: string;
+  projectId: string | null;
+  toolName: string;
+  eventPayload: PermissionRequestEvent | Record<string, unknown>;
+}
+
+export interface ProjectActivitySummary {
+  projectId: string;
+  lifecycleStatus: ProjectLifecycleStatus;
+  pinned: boolean;
+  groupName: string | null;
+  sortOrder: number;
+  accentColor: string | null;
+  runningSessionsCount: number;
+  runningTasksCount: number;
+  queuedTasksCount: number;
+  needsReviewTasksCount: number;
+  pendingPermissionsCount: number;
+  needsAttentionCount: number;
+  lastActivityAt: string;
+  autoStart: boolean;
+  maxConcurrency: number;
+  healthState: ProjectHealthState;
+  activeSessions: ProjectActivitySessionRef[];
+  runningTasks: ProjectActivityTaskRef[];
+  needsReviewTasks: ProjectActivityTaskRef[];
+  pendingPermissions: ProjectActivityPermissionRef[];
+}
+
+export interface CrossProjectQueuedTask extends QueuedTask {
+  projectName: string;
+  projectLifecycleStatus: ProjectLifecycleStatus | string;
+  projectAccentColor: string | null;
+}
+
+export interface GlobalTaskQueueState {
+  globalPaused: boolean;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -32,6 +107,11 @@ export interface Project {
   memory_provider?: string | null;
   memory_bank_id?: string | null;
   enabled_mcp_server_ids?: string;
+  lifecycle_status?: ProjectLifecycleStatus;
+  pinned?: boolean;
+  group_name?: string | null;
+  sort_order?: number;
+  accent_color?: string | null;
   created_at: string;
   updated_at: string;
 }
