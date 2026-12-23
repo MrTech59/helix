@@ -287,7 +287,7 @@ fn parse_generated_theme_rejects_invalid_or_insufficient_palette() {
 #[tokio::test]
 async fn generate_custom_theme_validates_prompt_and_errors_when_no_agent_configured() {
     let db = init_memory_db().await.expect("init memory db");
-    let secret_store = SecretStore::init(None).expect("init secret store");
+    let secret_store = SecretStore::ephemeral();
 
     let empty_err = generate_custom_theme(
         &db,
