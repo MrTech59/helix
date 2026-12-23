@@ -112,7 +112,27 @@ export async function startWorkspaceFileDownload(
     } else {
       const res = await readSessionWorkspaceFileForDownload(sessionId, path);
       const link = document.createElement("a");
-      link.href = `data:${res.mimeType || "application/octet-stream"};base64,${res.base64Data}`;
+      // Use a Blob URL instead of a `data:` URL so large downloads are not
+      // limited by browser `data:` URL length restrictions. Fall back to a
+      // data: URL for environments (e.g. jsdom) that don't support
+      // URL.createObjectURL.
+      const bytes = Uint8Array.from(atob(res.base64Data), (c) => c.charCodeAt(0));
+      const blob = new Blob([bytes], {
+        type: res.mimeType || "application/octet-stream",
+      });
+      let url: string;
+      if (typeof URL.createObjectURL === "function") {
+        url = URL.createObjectURL(blob);
+        // Defer revocation so the browser has time to pick up the Blob URL
+        // before it is released (especially important for Safari/Firefox and
+        // large Blobs).
+        setTimeout(() => {
+          URL.revokeObjectURL(url);
+        }, 60_000);
+      } else {
+        url = `data:${res.mimeType || "application/octet-stream"};base64,${res.base64Data}`;
+      }
+      link.href = url;
       link.download = res.name || initialName;
       document.body.appendChild(link);
       link.click();

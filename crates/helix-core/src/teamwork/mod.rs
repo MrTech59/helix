@@ -498,6 +498,39 @@ pub fn validate_task_dag(tasks: &[UpsertTeamworkTaskInput]) -> Result<(), String
     Ok(())
 }
 
+/// Returns `true` when making `task_key` depend on `new_dep_key` would introduce a cycle,
+/// i.e. `new_dep_key` is `task_key` itself or transitively depends on `task_key`.
+pub fn dependency_would_cycle(
+    task_key: &str,
+    new_dep_key: &str,
+    tasks: &[TeamworkTask],
+) -> bool {
+    if task_key == new_dep_key {
+        return true;
+    }
+
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut queue: Vec<String> = vec![new_dep_key.to_string()];
+    while let Some(cur) = queue.pop() {
+        if !visited.insert(cur.clone()) {
+            continue;
+        }
+        let Some(task) = tasks.iter().find(|t| t.task_key == cur) else {
+            continue;
+        };
+        let deps: Vec<String> =
+            serde_json::from_str(&task.depends_on_json).unwrap_or_default();
+        for dep in deps {
+            if dep == task_key {
+                return true;
+            }
+            queue.push(dep);
+        }
+    }
+
+    false
+}
+
 /// Parses a fenced ```json teamwork-plan ... ``` (or ```json ... ```) block from a Planner
 /// response when the ACP agent did not invoke `teamwork_upsert_tasks` via MCP.
 pub fn parse_json_plan_fallback(text: &str) -> Option<Vec<UpsertTeamworkTaskInput>> {
