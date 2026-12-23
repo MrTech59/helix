@@ -7,10 +7,16 @@ import {
   Loader2,
   Plus,
   Search,
+  Server,
   Star,
   X,
 } from "lucide-react";
-import type { AgentConnection, SessionConfigOption } from "../types";
+import type {
+  AgentConnection,
+  RemoteAgentSummary,
+  SessionConfigOption,
+  Transport,
+} from "../types";
 import { cn } from "../lib/utils";
 import AgentIcon from "./AgentIcon";
 import SearchableConfigSelect from "./SearchableConfigSelect";
@@ -85,6 +91,10 @@ export interface UnifiedModelPickerProps {
     choiceName: string,
   ) => void;
   onManageAgents: () => void;
+  // Remote worker mode (Issue #29)
+  workerNodeName?: string | null;
+  remoteAgents?: RemoteAgentSummary[];
+  isLoadingRemoteAgents?: boolean;
 }
 
 export default function UnifiedModelPicker({
@@ -101,6 +111,9 @@ export default function UnifiedModelPicker({
   onChangeConfigOption,
   onSwitchModelWithHandoff,
   onManageAgents,
+  workerNodeName = null,
+  remoteAgents,
+  isLoadingRemoteAgents = false,
 }: UnifiedModelPickerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -149,10 +162,26 @@ export default function UnifiedModelPicker({
     };
   }, [open, onOpenChange]);
 
+  const isRemoteWorkerMode = Boolean(workerNodeName);
+  const effectiveAgents = useMemo<AgentConnection[]>(() => {
+    if (!isRemoteWorkerMode) return agents;
+    return (remoteAgents ?? []).map((ra) => ({
+      id: ra.id,
+      name: ra.name,
+      transport: ra.transport as Transport,
+      config: "{}",
+      is_default: ra.isDefault,
+      default_config_options: "{}",
+      created_at: "",
+    }));
+  }, [isRemoteWorkerMode, agents, remoteAgents]);
+
   const activeAgent = useMemo(
-    () => agents.find((a) => a.id === selectedAgentId) ?? null,
-    [agents, selectedAgentId],
+    () => effectiveAgents.find((a) => a.id === selectedAgentId) ?? null,
+    [effectiveAgents, selectedAgentId],
   );
+
+  const isBusy = isConnectingAgent || isLoadingRemoteAgents;
 
   const { modelOpt, reasoningOpt, otherOpts } = useMemo(() => {
     const model = configOptions.find(isModelOption) ?? null;
@@ -177,11 +206,15 @@ export default function UnifiedModelPicker({
     [reasoningOpt],
   );
 
+  const emptyAgentFallbackLabel = isRemoteWorkerMode
+    ? "Worker default"
+    : "Local only";
+
   const modelLabel =
     activeModelChoice?.name ??
     modelOpt?.currentValue ??
     activeAgent?.name ??
-    "Local only";
+    emptyAgentFallbackLabel;
   const reasoningLabel =
     activeReasoningChoice?.name ?? reasoningOpt?.currentValue ?? null;
 
@@ -232,22 +265,32 @@ export default function UnifiedModelPicker({
         onClick={() => onOpenChange(!open)}
         className="inline-flex items-center gap-1.5 px-2 py-1 min-h-9 sm:min-h-0 rounded-lg hover:bg-accent text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 max-w-[165px] sm:max-w-[320px]"
         title={
-          activeAgent
-            ? `${activeAgent.name} — ${modelLabel}${reasoningLabel ? ` (${reasoningLabel})` : ""}`
-            : "Local only"
+          isRemoteWorkerMode
+            ? activeAgent
+              ? `${activeAgent.name} on ${workerNodeName} — ${modelLabel}${reasoningLabel ? ` (${reasoningLabel})` : ""}`
+              : `${workerNodeName} — Worker default`
+            : activeAgent
+              ? `${activeAgent.name} — ${modelLabel}${reasoningLabel ? ` (${reasoningLabel})` : ""}`
+              : "Local only"
         }
       >
         <span className="h-4 w-4 flex items-center justify-center shrink-0">
-          {isConnectingAgent ? (
+          {isBusy ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+          ) : isRemoteWorkerMode && !activeAgent ? (
+            <Server className="h-3.5 w-3.5 text-sky-400" />
           ) : (
             <AgentIcon agent={activeAgent} className="h-3.5 w-3.5" />
           )}
         </span>
         <span className="font-medium text-foreground truncate">
-          {isConnectingAgent ? "Connecting…" : modelLabel}
+          {isBusy
+            ? isLoadingRemoteAgents
+              ? "Probing…"
+              : "Connecting…"
+            : modelLabel}
         </span>
-        {!isConnectingAgent && reasoningLabel && (
+        {!isBusy && reasoningLabel && (
           <span className="text-muted-foreground font-normal shrink-0">
             {reasoningLabel}
           </span>
@@ -314,7 +357,36 @@ export default function UnifiedModelPicker({
                 <div className="hidden md:block h-px bg-border/60 my-0.5 mx-1 shrink-0" />
 
                 <div className="contents md:flex md:flex-col md:flex-1 md:overflow-y-auto md:gap-0.5">
-                  {agents.map((conn) => {
+                  {isRemoteWorkerMode && (
+                    <div className="hidden md:flex items-center gap-1.5 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-sky-400/90">
+                      <Server className="h-3 w-3 shrink-0" />
+                      <span className="truncate">{workerNodeName}</span>
+                    </div>
+                  )}
+                  {isRemoteWorkerMode && (
+                    <button
+                      type="button"
+                      aria-label="Worker default"
+                      title={`Use ${workerNodeName}'s default agent and model`}
+                      onClick={() => {
+                        setFavoritesOnly(false);
+                        onSelectAgent("");
+                      }}
+                      className={cn(
+                        "relative w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-left text-xs transition-colors shrink-0",
+                        !selectedAgentId
+                          ? "bg-primary/15 text-foreground font-medium ring-1 ring-primary/40 md:bg-accent md:ring-0"
+                          : "bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent/60",
+                      )}
+                    >
+                      {!selectedAgentId && (
+                        <span className="hidden md:block absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-primary" />
+                      )}
+                      <Server className="h-3.5 w-3.5 md:h-3 md:w-3 shrink-0 text-sky-400" />
+                      <span className="truncate">Worker default</span>
+                    </button>
+                  )}
+                  {effectiveAgents.map((conn) => {
                     const isActive = selectedAgentId === conn.id;
                     return (
                       <button
@@ -341,41 +413,55 @@ export default function UnifiedModelPicker({
                       </button>
                     );
                   })}
-                  <button
-                    type="button"
-                    aria-label="Local only"
-                    title="Local only (no ACP agent)"
-                    onClick={() => onSelectAgent("")}
-                    className={cn(
-                      "relative w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-left text-xs transition-colors shrink-0",
-                      !selectedAgentId
-                        ? "bg-primary/15 text-foreground font-medium ring-1 ring-primary/40 md:bg-accent md:ring-0"
-                        : "bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent/60",
+                  {isRemoteWorkerMode &&
+                    isLoadingRemoteAgents &&
+                    effectiveAgents.length === 0 && (
+                      <div className="flex items-center gap-1.5 px-2 py-1.5 text-[11px] text-muted-foreground">
+                        <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                        <span className="truncate">Probing agents…</span>
+                      </div>
                     )}
-                  >
-                    {!selectedAgentId && (
-                      <span className="hidden md:block absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-primary" />
-                    )}
-                    <Bot className="h-3.5 w-3.5 md:h-3 md:w-3 shrink-0 opacity-75" />
-                    <span className="truncate">Local only</span>
-                  </button>
+                  {!isRemoteWorkerMode && (
+                    <button
+                      type="button"
+                      aria-label="Local only"
+                      title="Local only (no ACP agent)"
+                      onClick={() => onSelectAgent("")}
+                      className={cn(
+                        "relative w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-left text-xs transition-colors shrink-0",
+                        !selectedAgentId
+                          ? "bg-primary/15 text-foreground font-medium ring-1 ring-primary/40 md:bg-accent md:ring-0"
+                          : "bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent/60",
+                      )}
+                    >
+                      {!selectedAgentId && (
+                        <span className="hidden md:block absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-primary" />
+                      )}
+                      <Bot className="h-3.5 w-3.5 md:h-3 md:w-3 shrink-0 opacity-75" />
+                      <span className="truncate">Local only</span>
+                    </button>
+                  )}
                 </div>
 
-                <div className="hidden md:block h-px bg-border/60 my-0.5 mx-1 shrink-0" />
+                {!isRemoteWorkerMode && (
+                  <>
+                    <div className="hidden md:block h-px bg-border/60 my-0.5 mx-1 shrink-0" />
 
-                <button
-                  type="button"
-                  aria-label="Manage agents"
-                  title="Manage ACP agents…"
-                  onClick={() => {
-                    onOpenChange(false);
-                    onManageAgents();
-                  }}
-                  className="shrink-0 w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-xs bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
-                >
-                  <Plus className="h-3.5 w-3.5 md:h-3 md:w-3 shrink-0" />
-                  <span className="truncate">Manage agents</span>
-                </button>
+                    <button
+                      type="button"
+                      aria-label="Manage agents"
+                      title="Manage ACP agents…"
+                      onClick={() => {
+                        onOpenChange(false);
+                        onManageAgents();
+                      }}
+                      className="shrink-0 w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-xs bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+                    >
+                      <Plus className="h-3.5 w-3.5 md:h-3 md:w-3 shrink-0" />
+                      <span className="truncate">Manage agents</span>
+                    </button>
+                  </>
+                )}
               </div>
 
               {/* Middle Pane: Searchable Models */}
@@ -415,12 +501,14 @@ export default function UnifiedModelPicker({
                 <div className="flex-1 min-h-0 overflow-y-auto p-1.5 space-y-0.5">
                   {!selectedAgentId ? (
                     <div className="px-2.5 py-4 text-xs text-muted-foreground">
-                      Local-only mode — select an ACP agent to choose a model.
+                      {isRemoteWorkerMode
+                        ? `Using ${workerNodeName}'s default agent and model. Select a remote agent on the left to choose a specific model.`
+                        : "Local-only mode — select an ACP agent to choose a model."}
                     </div>
-                  ) : isConnectingAgent ? (
+                  ) : isBusy ? (
                     <div className="flex items-center gap-2 px-2.5 py-4 text-xs text-muted-foreground">
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      <span>Loading models for {activeAgent?.name}…</span>
+                      <span>Loading models for {activeAgent?.name ?? "agent"}…</span>
                     </div>
                   ) : !modelOpt || modelOpt.options.length === 0 ? (
                     <div className="px-2.5 py-4 text-xs text-muted-foreground">
@@ -596,9 +684,11 @@ export default function UnifiedModelPicker({
                     Session Options
                   </span>
                   <span className="truncate opacity-80">
-                    {activeAgent
-                      ? `${activeAgent.name} (${activeAgent.transport})`
-                      : "Local only"}
+                    {isRemoteWorkerMode
+                      ? `${activeAgent ? `${activeAgent.name} (${activeAgent.transport})` : "Worker default"} · ${workerNodeName}`
+                      : activeAgent
+                        ? `${activeAgent.name} (${activeAgent.transport})`
+                        : "Local only"}
                   </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-2.5 gap-y-2">
@@ -677,9 +767,11 @@ export default function UnifiedModelPicker({
             ) : (
               <div className="border-t border-border/70 bg-muted/20 px-3 md:px-2.5 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
                 <span className="text-muted-foreground truncate">
-                  {activeAgent
-                    ? `${activeAgent.name} (${activeAgent.transport})`
-                    : "Local only"}
+                  {isRemoteWorkerMode
+                    ? `${activeAgent ? `${activeAgent.name} (${activeAgent.transport})` : "Worker default"} · ${workerNodeName}`
+                    : activeAgent
+                      ? `${activeAgent.name} (${activeAgent.transport})`
+                      : "Local only"}
                 </span>
                 {otherOpts.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 max-w-full">

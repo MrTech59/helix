@@ -54,6 +54,7 @@ import {
 import MarkdownMessage from "./MarkdownMessage";
 import WorkspaceMediaPlayer from "./WorkspaceMediaPlayer";
 import { subscribeWorkerStreamStore } from "./teamwork/workerStreamStore";
+import { getWorkerKindStyle } from "./SessionWorkerPill";
 
 interface TreeNode {
   name: string;
@@ -226,6 +227,8 @@ export interface ModifiedFileBadge {
 interface WorkspaceFilesViewProps {
   sessionId: string;
   workspaceDir?: string | null;
+  remoteWorkerName?: string | null;
+  remoteWorkerKind?: string | null;
   isRemoteHermes?: boolean;
   requestedFile?: {
     path: string;
@@ -396,6 +399,8 @@ function ShikiCodeBlock({
 export default function WorkspaceFilesView({
   sessionId,
   workspaceDir,
+  remoteWorkerName = null,
+  remoteWorkerKind = null,
   isRemoteHermes = false,
   requestedFile,
   isVisible = true,
@@ -515,7 +520,7 @@ export default function WorkspaceFilesView({
     } else {
       void loadFiles();
     }
-  }, [effectiveRemoteMode, loadFiles, loadRemoteDirectory]);
+  }, [effectiveRemoteMode, loadFiles, loadRemoteDirectory, workspaceDir, remoteWorkerName]);
 
   const openFile = useCallback(
     async (
@@ -1192,7 +1197,20 @@ export default function WorkspaceFilesView({
                   <Server className="h-3 w-3" />
                   Hermes
                 </span>
-                {workspaceDir && (
+                {remoteWorkerName && (
+                <span
+                  data-testid="workspace-remote-worker-badge"
+                  title={`Remote worker: ${remoteWorkerName}${workspaceDir ? ` · ${workspaceDir}` : ""}`}
+                  className={cn(
+                    "inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium shrink-0 max-w-[140px]",
+                    getWorkerKindStyle(remoteWorkerKind).sidebarBadge,
+                  )}
+                >
+                  <Server className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{remoteWorkerName}</span>
+                </span>
+              )}
+              {workspaceDir && (
                   <div
                     role="group"
                     aria-label="Filesystem source"
@@ -1321,6 +1339,19 @@ export default function WorkspaceFilesView({
                     Local
                   </button>
                 </div>
+              )}
+              {remoteWorkerName && (
+                <span
+                  data-testid="workspace-remote-worker-badge"
+                  title={`Remote worker: ${remoteWorkerName}${workspaceDir ? ` · ${workspaceDir}` : ""}`}
+                  className={cn(
+                    "inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium shrink-0 max-w-[140px]",
+                    getWorkerKindStyle(remoteWorkerKind).sidebarBadge,
+                  )}
+                >
+                  <Server className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{remoteWorkerName}</span>
+                </span>
               )}
               {workspaceDir && (
                 <span

@@ -60,6 +60,7 @@ import {
   ScrollText,
   Search,
   Send,
+  Server,
   Sparkles,
   Square,
   Terminal,
@@ -135,6 +136,12 @@ import BrowserPanel, {
 } from "./BrowserPanel";
 import DelegateModal, { type DelegateTaskOptions } from "./DelegateModal";
 import RemoteWorkersBadge from "./RemoteWorkersBadge";
+import SessionWorkerPill, {
+  formatRemoteSyncModeLabel,
+  getWorkerKindLabel,
+  getWorkerKindStyle,
+  type WorkerReachability,
+} from "./SessionWorkerPill";
 import {
   DiffReviewPanel,
   getDiffOmissionReason,
@@ -346,9 +353,11 @@ import {
   getProject,
   getPullRequestCheckFeedback,
   getPullRequestReviewThreads,
+  getSessionGitDiff,
   getSessionLiveState,
   getSessionStats,
   getTeamworkRunSnapshot,
+  handoffSessionWorker,
   revertDiffFile,
   revertDiffHunk,
   listMessagesForSession,
@@ -356,6 +365,7 @@ import {
   listAgentAcpSessions,
   importAcpSession,
   listMcpServers,
+  listProjectNodeMappings,
   readSwarmMembers,
   listSessionAvailableCommands,
   listSessionWorkspaceFiles,
@@ -364,6 +374,8 @@ import {
   listTeamworkRunsForSession,
   listWorkerNodes,
   mergeTeamworkTaskWorktree,
+  probeWorkerAgentConfigOptions,
+  probeWorkerNode,
   refineTeamworkPlan,
   respondPermission,
   resumeTeamworkRun,
@@ -1327,6 +1339,53 @@ export default function SessionView({
   const [workerNodes, setWorkerNodes] = useState<
     import("../types").WorkerNode[]
   >([]);
+  const [selectedWorkerNodeId, setSelectedWorkerNodeId] = useState<
+    string | null
+  >(() => session.worker_node_id ?? null);
+  const [pendingRemoteWorkingDir, setPendingRemoteWorkingDir] = useState<
+    string | null
+  >(() => session.remote_working_dir ?? null);
+  const [pendingRemoteSyncMode, setPendingRemoteSyncMode] = useState<
+    import("../types").RemoteSyncMode | null
+  >(
+    () =>
+      (session.remote_sync_mode as import("../types").RemoteSyncMode | null) ??
+      null,
+  );
+  const [projectNodeMappings, setProjectNodeMappings] = useState<
+    import("../types").ProjectNodeMapping[]
+  >([]);
+  const [remoteWorkerAgents, setRemoteWorkerAgents] = useState<
+    import("../types").RemoteAgentSummary[]
+  >([]);
+  const [isLoadingRemoteAgents, setIsLoadingRemoteAgents] = useState(false);
+  const [selectedRemoteAgentId, setSelectedRemoteAgentId] = useState<string>(
+    () => session.remote_agent_connection_id ?? "",
+  );
+  const [remoteConfigOptions, setRemoteConfigOptions] = useState<
+    SessionConfigOption[]
+  >([]);
+  const [isLoadingRemoteConfigOptions, setIsLoadingRemoteConfigOptions] =
+    useState(false);
+  const [workerReachability, setWorkerReachability] =
+    useState<WorkerReachability>("checking");
+  const [workerProbeTrigger, setWorkerProbeTrigger] = useState(0);
+  const [workerPillOpenToken, setWorkerPillOpenToken] = useState(0);
+  const [isRefreshingDiff, setIsRefreshingDiff] = useState(false);
+  const [pendingCancelError, setPendingCancelError] = useState<string | null>(
+    null,
+  );
+  const sendNowWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const effectiveWorkerNodeId =
+    session.worker_node_id ?? selectedWorkerNodeId ?? null;
+  const activeWorkerNode = useMemo(
+    () =>
+      effectiveWorkerNodeId
+        ? workerNodes.find((n) => n.id === effectiveWorkerNodeId) ?? null
+        : null,
+    [workerNodes, effectiveWorkerNodeId],
+  );
   const [teamworkConfig, setTeamworkConfig] = useState<TeamworkDraftConfig>(() => ({
     presetId: null,
     roles: buildDefaultTeamRoles(session.agent_connection_id),
@@ -2922,7 +2981,172 @@ export default function SessionView({
   }, [consoleEntries, showSidePanel, sidePanelTab]);
 
   useEffect(() => {
+    setSelectedWorkerNodeId(session.worker_node_id ?? null);
+    setPendingRemoteWorkingDir(session.remote_working_dir ?? null);
+    setPendingRemoteSyncMode(
+      (session.remote_sync_mode as import("../types").RemoteSyncMode | null) ??
+        null,
+    );
+    setSelectedRemoteAgentId(session.remote_agent_connection_id ?? "");
+    setRemoteWorkerAgents([]);
+    setRemoteConfigOptions([]);
+    setPendingCancelError(null);
+    if (sendNowWatchdogRef.current) {
+      clearTimeout(sendNowWatchdogRef.current);
+      sendNowWatchdogRef.current = null;
+    }
+  }, [
+    session.id,
+    session.worker_node_id,
+    session.remote_working_dir,
+    session.remote_sync_mode,
+    session.remote_agent_connection_id,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (sendNowWatchdogRef.current) {
+        clearTimeout(sendNowWatchdogRef.current);
+        sendNowWatchdogRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!effectiveWorkerNodeId) {
+      setRemoteWorkerAgents([]);
+      setRemoteConfigOptions([]);
+      setIsLoadingRemoteAgents(false);
+      setWorkerReachability("checking");
+      return;
+    }
     let cancelled = false;
+    setIsLoadingRemoteAgents(true);
+    setWorkerReachability("checking");
+    Promise.resolve(probeWorkerNode?.(effectiveWorkerNodeId))
+      .then((res) => {
+        if (cancelled) return;
+        setRemoteWorkerAgents(res?.capabilities?.agents ?? []);
+        setWorkerReachability(res?.online ? "online" : "offline");
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRemoteWorkerAgents([]);
+          setWorkerReachability("offline");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingRemoteAgents(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveWorkerNodeId, workerProbeTrigger]);
+
+  useEffect(() => {
+    if (!showSidePanel || sidePanelTab !== "changes" || !session.worker_node_id) {
+      return;
+    }
+    if (typeof getSessionGitDiff !== "function") return;
+    let cancelled = false;
+    setIsRefreshingDiff(true);
+    Promise.resolve(getSessionGitDiff(session.id))
+      .then((next) => {
+        if (!cancelled && Array.isArray(next)) {
+          setReviewChanges(next);
+        }
+      })
+      .catch(() => {
+        // Ignore transient diff fetch errors on tab open; user can click Refresh
+      })
+      .finally(() => {
+        if (!cancelled) setIsRefreshingDiff(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    showSidePanel,
+    sidePanelTab,
+    session.id,
+    session.worker_node_id,
+    session.remote_working_dir,
+  ]);
+
+  useEffect(() => {
+    if (!selectedWorkerNodeId || !session.project_id) {
+      setProjectNodeMappings([]);
+      return;
+    }
+    let cancelled = false;
+    Promise.resolve(
+      listProjectNodeMappings?.(session.project_id, selectedWorkerNodeId),
+    )
+      .then((mappings) => {
+        if (cancelled) return;
+        const list = Array.isArray(mappings) ? mappings : [];
+        setProjectNodeMappings(list);
+        const existing = list.find(
+          (m) =>
+            m.projectId === session.project_id &&
+            m.nodeId === selectedWorkerNodeId,
+        );
+        if (existing) {
+          setPendingRemoteWorkingDir((prev) => prev ?? existing.remoteWorkingDir);
+          setPendingRemoteSyncMode(
+            (prev) =>
+              prev ??
+              (existing.syncStrategy === "none"
+                ? "existing_path"
+                : "git_bundle"),
+          );
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setProjectNodeMappings([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedWorkerNodeId, session.project_id]);
+
+  useEffect(() => {
+    if (!selectedWorkerNodeId || !selectedRemoteAgentId) {
+      setRemoteConfigOptions([]);
+      setIsLoadingRemoteConfigOptions(false);
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingRemoteConfigOptions(true);
+    Promise.resolve(
+      probeWorkerAgentConfigOptions?.(
+        selectedWorkerNodeId,
+        selectedRemoteAgentId,
+        pendingRemoteWorkingDir,
+      ),
+    )
+      .then((opts) => {
+        if (!cancelled) {
+          setRemoteConfigOptions(Array.isArray(opts) ? opts : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setRemoteConfigOptions([]);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingRemoteConfigOptions(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedWorkerNodeId, selectedRemoteAgentId, pendingRemoteWorkingDir]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (selectedWorkerNodeId) {
+      setIsConnectingAgent(false);
+      return;
+    }
     if (!selectedAgentId) {
       setConfigOptions([]);
       setAvailableCommands([]);
@@ -3796,6 +4020,23 @@ export default function SessionView({
       const useAutoRoles =
         Boolean(teamworkConfig.autoRoles) && !teamworkConfig.presetId;
       const inheritedConfigOptions = buildInheritedSessionConfigOptions();
+      const effectiveTeamworkWorkerNodeId =
+        selectedWorkerNodeId ?? session.worker_node_id ?? null;
+      if (
+        selectedWorkerNodeId &&
+        session.worker_node_id !== selectedWorkerNodeId
+      ) {
+        const boundSession = await handoffSessionWorker({
+          sessionId: session.id,
+          targetWorkerNodeId: selectedWorkerNodeId,
+          remoteWorkingDir: pendingRemoteWorkingDir,
+          remoteSyncMode: pendingRemoteSyncMode,
+          agentConnectionId: selectedRemoteAgentId || null,
+          contextMode: "fresh",
+          saveProjectMapping: pendingRemoteSyncMode === "existing_path",
+        });
+        onSessionUpdated?.(boundSession);
+      }
       const run = await startTeamworkRun({
         sessionId: session.id,
         goalPrompt,
@@ -3808,6 +4049,13 @@ export default function SessionView({
         autoMergeWorktrees: teamworkConfig.autoMergeWorktrees !== false,
         autoRoles: useAutoRoles,
         inheritedConfigOptions,
+        workerNodeId: effectiveTeamworkWorkerNodeId,
+        remoteWorkingDir:
+          session.remote_working_dir ?? pendingRemoteWorkingDir ?? null,
+        remoteSyncMode:
+          ((session.remote_sync_mode ??
+            pendingRemoteSyncMode ??
+            null) as import("../types").RemoteSyncMode | null),
       });
       pendingForceScrollToBottomRef.current = true;
       setActiveTeamworkRun(run);
@@ -3964,7 +4212,28 @@ export default function SessionView({
     let keepLoadingAfterDrop = false;
     let turnErrored = false;
     try {
-      if (pendingWorktree && session.project_id && !session.worktree_path) {
+      const effectiveWorkerNodeId =
+        selectedWorkerNodeId ?? session.worker_node_id ?? null;
+      if (
+        selectedWorkerNodeId &&
+        session.worker_node_id !== selectedWorkerNodeId
+      ) {
+        const boundSession = await handoffSessionWorker({
+          sessionId: turnSessionId,
+          targetWorkerNodeId: selectedWorkerNodeId,
+          remoteWorkingDir: pendingRemoteWorkingDir,
+          remoteSyncMode: pendingRemoteSyncMode,
+          agentConnectionId: selectedRemoteAgentId || null,
+          contextMode: "fresh",
+          saveProjectMapping: pendingRemoteSyncMode === "existing_path",
+        });
+        onSessionUpdated?.(boundSession);
+      } else if (
+        !effectiveWorkerNodeId &&
+        pendingWorktree &&
+        session.project_id &&
+        !session.worktree_path
+      ) {
         const wtSession = await createSessionWorktree(turnSessionId);
         onSessionUpdated?.(wtSession);
         setPendingWorktree(false);
@@ -3981,7 +4250,7 @@ export default function SessionView({
       }
       await loadMessages();
 
-      if (!selectedAgentId) {
+      if (!effectiveWorkerNodeId && !selectedAgentId) {
         await createMessage(
           turnSessionId,
           "assistant",
@@ -4144,6 +4413,7 @@ export default function SessionView({
   const handleSendNow = async (id: string) => {
     if (isConnectingAgent) return;
     const sendNowSessionId = session.id;
+    setPendingCancelError(null);
     const currentlyBusy =
       isLoadingRef.current || isLocalSendInFlightRef.current;
     if (!currentlyBusy) {
@@ -4154,6 +4424,7 @@ export default function SessionView({
           attachments: next.attachments,
           quotedSnippets: next.quotedSnippets,
           browserComments: next.browserComments,
+          diffComments: next.diffComments ?? [],
           fromQueue: true,
         });
       }
@@ -4161,11 +4432,34 @@ export default function SessionView({
     }
 
     if (!setPendingPriorityMessage(sendNowSessionId, id)) return;
+    if (sendNowWatchdogRef.current) {
+      clearTimeout(sendNowWatchdogRef.current);
+      sendNowWatchdogRef.current = null;
+    }
     try {
       await cancelPrompt(sendNowSessionId);
     } catch (e) {
       setPendingPriorityMessage(sendNowSessionId, null);
-      setError(String(e));
+      const errMsg = e instanceof Error ? e.message : String(e);
+      setPendingCancelError(errMsg);
+      setError(errMsg);
+      try {
+        const live = await getSessionLiveState?.(sendNowSessionId).catch(
+          () => null,
+        );
+        if (
+          mountedRef.current &&
+          sessionIdRef.current === sendNowSessionId &&
+          !live?.isRunning &&
+          !isLocalSendInFlightRef.current
+        ) {
+          isLoadingRef.current = false;
+          setIsLoading(false);
+          setPendingPermissions([]);
+        }
+      } catch {
+        // ignore live state probe failure
+      }
       return;
     }
     if (
@@ -4175,15 +4469,108 @@ export default function SessionView({
       !isLocalSendInFlightRef.current
     ) {
       drainPendingRef.current({ allowAutoDrain: false });
+      return;
     }
+
+    if (!isLocalSendInFlightRef.current) {
+      try {
+        const live = await getSessionLiveState?.(sendNowSessionId).catch(
+          () => null,
+        );
+        if (
+          mountedRef.current &&
+          sessionIdRef.current === sendNowSessionId &&
+          !live?.isRunning
+        ) {
+          isLoadingRef.current = false;
+          setIsLoading(false);
+          setPendingPermissions([]);
+          drainPendingRef.current({ allowAutoDrain: false });
+          return;
+        }
+      } catch {
+        // fall through to watchdog
+      }
+    }
+
+    sendNowWatchdogRef.current = setTimeout(() => {
+      sendNowWatchdogRef.current = null;
+      if (!mountedRef.current || sessionIdRef.current !== sendNowSessionId) {
+        return;
+      }
+      const q = getPendingQueueState(sendNowSessionId);
+      if (q.priorityId !== id) return;
+      void Promise.resolve(getSessionLiveState?.(sendNowSessionId))
+        .catch(() => null)
+        .then((live) => {
+          if (
+            !mountedRef.current ||
+            sessionIdRef.current !== sendNowSessionId
+          ) {
+            return;
+          }
+          if (getPendingQueueState(sendNowSessionId).priorityId !== id) return;
+          if (!live?.isRunning) {
+            isLoadingRef.current = false;
+            setIsLoading(false);
+            setPendingPermissions([]);
+            drainPendingRef.current({ allowAutoDrain: false });
+          } else {
+            setPendingPriorityMessage(sendNowSessionId, null);
+            const timeoutMsg =
+              "Timed out waiting for the active turn to stop. Click Send now to retry.";
+            setPendingCancelError(timeoutMsg);
+            setError(timeoutMsg);
+          }
+        });
+    }, 15_000);
   };
 
   const handleStop = async () => {
-    setPendingQueuePaused(session.id, true);
+    const stopSessionId = session.id;
+    setPendingQueuePaused(stopSessionId, true);
+    setPendingPriorityMessage(stopSessionId, null);
+    setPendingCancelError(null);
+    if (sendNowWatchdogRef.current) {
+      clearTimeout(sendNowWatchdogRef.current);
+      sendNowWatchdogRef.current = null;
+    }
     try {
-      await cancelPrompt(session.id);
+      await cancelPrompt(stopSessionId);
+      if (!isLocalSendInFlightRef.current) {
+        const live = await getSessionLiveState?.(stopSessionId).catch(
+          () => null,
+        );
+        if (
+          mountedRef.current &&
+          sessionIdRef.current === stopSessionId &&
+          !live?.isRunning
+        ) {
+          isLoadingRef.current = false;
+          setIsLoading(false);
+          setPendingPermissions([]);
+        }
+      }
     } catch (e) {
-      setError(String(e));
+      const errMsg = e instanceof Error ? e.message : String(e);
+      setError(errMsg);
+      try {
+        const live = await getSessionLiveState?.(stopSessionId).catch(
+          () => null,
+        );
+        if (
+          mountedRef.current &&
+          sessionIdRef.current === stopSessionId &&
+          !live?.isRunning &&
+          !isLocalSendInFlightRef.current
+        ) {
+          isLoadingRef.current = false;
+          setIsLoading(false);
+          setPendingPermissions([]);
+        }
+      } catch {
+        // ignore live state probe failure
+      }
     }
   };
 
@@ -5782,6 +6169,39 @@ export default function SessionView({
           )}
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          {effectiveWorkerNodeId && (
+            <SessionWorkerPill
+              session={session}
+              workerNode={activeWorkerNode}
+              workerNodes={workerNodes}
+              remoteWorkingDir={
+                session.remote_working_dir ?? pendingRemoteWorkingDir
+              }
+              remoteSyncMode={
+                session.remote_sync_mode ?? pendingRemoteSyncMode
+              }
+              reachability={workerReachability}
+              onRefreshReachability={() =>
+                setWorkerProbeTrigger((t) => t + 1)
+              }
+              onHandoff={async (input) => {
+                const updated = await handoffSessionWorker(input);
+                onSessionUpdated?.(updated);
+                setSelectedWorkerNodeId(updated.worker_node_id ?? null);
+                setPendingRemoteWorkingDir(updated.remote_working_dir ?? null);
+                setPendingRemoteSyncMode(
+                  (updated.remote_sync_mode as import("../types").RemoteSyncMode | null) ??
+                    null,
+                );
+                setSelectedRemoteAgentId(
+                  updated.remote_agent_connection_id ?? "",
+                );
+                await loadMessages();
+              }}
+              compact={compact || isNarrowPane}
+              openRequestToken={workerPillOpenToken}
+            />
+          )}
           {session.worktree_branch && (
             <span
               title={`Worktree: ${session.worktree_path ?? session.worktree_branch}`}
@@ -8436,6 +8856,8 @@ export default function SessionView({
           paused={pendingQueue.paused}
           priorityId={pendingQueue.priorityId}
           compact={isInactiveTile}
+          error={pendingCancelError}
+          onDismissError={() => setPendingCancelError(null)}
           onSendNow={(id) => void handleSendNow(id)}
           onRemove={handleRemovePending}
         />
@@ -8462,6 +8884,56 @@ export default function SessionView({
             send();
           }}
         >
+          {effectiveWorkerNodeId &&
+            !isInactiveTile &&
+            !isMobileCompactComposer && (
+              <div
+                data-testid="composer-remote-worker-banner"
+                className={cn(
+                  "flex items-center justify-between gap-2 px-3 py-1.5 border-b text-[11px] rounded-t-xl",
+                  getWorkerKindStyle(activeWorkerNode?.kind).banner,
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => setWorkerPillOpenToken((t) => t + 1)}
+                  className="flex items-center gap-1.5 min-w-0 text-left hover:underline cursor-pointer"
+                  title="View remote worker details or hand off"
+                >
+                  <span
+                    className={cn(
+                      "h-1.5 w-1.5 rounded-full shrink-0",
+                      workerReachability === "online"
+                        ? "bg-emerald-500"
+                        : workerReachability === "offline"
+                          ? "bg-rose-500"
+                          : "bg-amber-400 animate-pulse",
+                    )}
+                  />
+                  <Server className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span className="font-medium truncate">
+                    Connected to {activeWorkerNode?.name ?? "Remote worker"}
+                  </span>
+                  {(session.remote_working_dir || pendingRemoteWorkingDir) && (
+                    <span
+                      className="font-mono text-[10px] opacity-85 truncate"
+                      title={
+                        session.remote_working_dir ??
+                        pendingRemoteWorkingDir ??
+                        undefined
+                      }
+                    >
+                      · {session.remote_working_dir ?? pendingRemoteWorkingDir}
+                    </span>
+                  )}
+                </button>
+                <span className="text-[10px] opacity-80 shrink-0 hidden sm:inline">
+                  {getWorkerKindLabel(activeWorkerNode?.kind)}
+                  {(session.remote_sync_mode || pendingRemoteSyncMode) &&
+                    ` · ${formatRemoteSyncModeLabel(session.remote_sync_mode ?? pendingRemoteSyncMode)}`}
+                </span>
+              </div>
+            )}
           {messages.length === 0 &&
             !isInactiveTile &&
             !isMobileCompactComposer &&
@@ -8486,6 +8958,36 @@ export default function SessionView({
                 disabled={isLoading || isCreatingWorktree}
                 switchingProject={switchingProject}
                 switchingBranch={switchingBranch}
+                workerNodes={workerNodes}
+                selectedWorkerNodeId={selectedWorkerNodeId}
+                onSelectWorkerNode={(nextNodeId) => {
+                  setSelectedWorkerNodeId(nextNodeId);
+                  setPendingRemoteWorkingDir(null);
+                  setPendingRemoteSyncMode(null);
+                  setSelectedRemoteAgentId("");
+                  setRemoteConfigOptions([]);
+                }}
+                workerLocked={messages.length > 0}
+                projectNodeMappings={projectNodeMappings}
+                remoteWorkingDir={pendingRemoteWorkingDir}
+                remoteSyncMode={pendingRemoteSyncMode}
+                onSelectRemoteExistingPath={(path, saved) => {
+                  setPendingRemoteWorkingDir(path);
+                  setPendingRemoteSyncMode("existing_path");
+                  if (saved) {
+                    setProjectNodeMappings((prev) => [
+                      saved,
+                      ...prev.filter((m) => m.id !== saved.id),
+                    ]);
+                  }
+                }}
+                onSelectRemoteSyncMode={(mode) => {
+                  setPendingRemoteSyncMode(mode);
+                  if (mode === "git_bundle") {
+                    setPendingRemoteWorkingDir(null);
+                  }
+                }}
+                loadingWorker={isLoadingRemoteAgents}
               />
             )}
           {(browserComments.length > 0 || diffComments.length > 0) && (
@@ -9133,27 +9635,60 @@ export default function SessionView({
             )}
             <UnifiedModelPicker
               agents={agentConnections}
-              selectedAgentId={selectedAgentId ?? ""}
-              isConnectingAgent={isConnectingAgent}
-              configOptions={configOptions}
+              selectedAgentId={
+                activeWorkerNode
+                  ? selectedRemoteAgentId
+                  : (selectedAgentId ?? "")
+              }
+              isConnectingAgent={
+                activeWorkerNode
+                  ? isLoadingRemoteConfigOptions
+                  : isConnectingAgent
+              }
+              configOptions={
+                activeWorkerNode ? remoteConfigOptions : configOptions
+              }
+              workerNodeName={activeWorkerNode?.name ?? null}
+              remoteAgents={activeWorkerNode ? remoteWorkerAgents : undefined}
+              isLoadingRemoteAgents={
+                activeWorkerNode ? isLoadingRemoteAgents : false
+              }
               disabled={isLoading || isSwitchingContext}
               dimmed={teamworkEnabled}
               align="right"
               open={
                 openMenu === "model-picker" ||
-                configOptions.some((o) => o.id === openMenu)
+                (activeWorkerNode ? remoteConfigOptions : configOptions).some(
+                  (o) => o.id === openMenu,
+                )
               }
               onOpenChange={(nextOpen) =>
                 setOpenMenu(nextOpen ? "model-picker" : null)
               }
               onSelectAgent={(id) => {
-                void pickAgent(id);
+                if (activeWorkerNode) {
+                  setSelectedRemoteAgentId(id);
+                } else {
+                  void pickAgent(id);
+                }
               }}
               onChangeConfigOption={(configId, value) => {
-                void changeConfigOption(configId, value);
+                if (activeWorkerNode) {
+                  setRemoteConfigOptions((prev) =>
+                    prev.map((opt) =>
+                      opt.id === configId
+                        ? { ...opt, currentValue: value }
+                        : opt,
+                    ),
+                  );
+                } else {
+                  void changeConfigOption(configId, value);
+                }
               }}
               onSwitchModelWithHandoff={
-                selectedAgentId && conversationStats.messageCount > 0
+                !activeWorkerNode &&
+                selectedAgentId &&
+                conversationStats.messageCount > 0
                   ? handleSwitchModelWithHandoff
                   : undefined
               }
@@ -9870,7 +10405,20 @@ export default function SessionView({
               >
                 <WorkspaceFilesView
                   sessionId={session.id}
-                  workspaceDir={projectWorkingDir}
+                  workspaceDir={
+                    session.remote_working_dir ||
+                    pendingRemoteWorkingDir ||
+                    session.worktree_path ||
+                    projectWorkingDir
+                  }
+                  remoteWorkerName={
+                    effectiveWorkerNodeId
+                      ? activeWorkerNode?.name ?? "Remote worker"
+                      : null
+                  }
+                  remoteWorkerKind={
+                    effectiveWorkerNodeId ? activeWorkerNode?.kind ?? null : null
+                  }
                   isRemoteHermes={activeAgent?.transport === "hermes-gateway"}
                   requestedFile={workspaceFileRequest}
                   isVisible={showSidePanel && sidePanelTab === "files"}
@@ -9903,7 +10451,21 @@ export default function SessionView({
                   <LazyTerminalPanel
                     sessionId={session.id}
                     workingDir={
-                      session.worktree_path || projectWorkingDir || undefined
+                      session.remote_working_dir ||
+                      pendingRemoteWorkingDir ||
+                      session.worktree_path ||
+                      projectWorkingDir ||
+                      undefined
+                    }
+                    remoteWorkerName={
+                      effectiveWorkerNodeId
+                        ? activeWorkerNode?.name ?? "Remote worker"
+                        : null
+                    }
+                    remoteWorkerKind={
+                      effectiveWorkerNodeId
+                        ? activeWorkerNode?.kind ?? null
+                        : null
                     }
                     isVisible={showSidePanel && sidePanelTab === "terminal"}
                     onActiveCountChange={setActiveTerminalCount}
@@ -9976,6 +10538,32 @@ export default function SessionView({
                   changes={reviewChanges}
                   focusedPath={focusedDiffPath}
                   focusRequestId={focusedDiffRequestId}
+                  remoteWorkerName={
+                    effectiveWorkerNodeId
+                      ? activeWorkerNode?.name ?? "Remote worker"
+                      : null
+                  }
+                  remoteWorkerKind={
+                    effectiveWorkerNodeId ? activeWorkerNode?.kind ?? null : null
+                  }
+                  remoteWorkingDir={
+                    session.remote_working_dir ?? pendingRemoteWorkingDir ?? null
+                  }
+                  isRefreshing={isRefreshingDiff}
+                  onRefresh={async () => {
+                    if (!getSessionGitDiff) return;
+                    setIsRefreshingDiff(true);
+                    try {
+                      const next = await getSessionGitDiff(session.id);
+                      if (Array.isArray(next)) {
+                        setReviewChanges(next);
+                      }
+                    } catch (err) {
+                      setError(String(err));
+                    } finally {
+                      setIsRefreshingDiff(false);
+                    }
+                  }}
                   diffComments={diffComments}
                   onDiffCommentsChange={setDiffComments}
                   onSendDiffComments={async (notes) => {
@@ -10672,6 +11260,24 @@ export default function SessionView({
                         inheritedConfigOptions[opt.id] = opt.currentValue;
                       }
                     }
+                    const effectiveTeamworkWorkerNodeId =
+                      selectedWorkerNodeId ?? session.worker_node_id ?? null;
+                    if (
+                      selectedWorkerNodeId &&
+                      session.worker_node_id !== selectedWorkerNodeId
+                    ) {
+                      const boundSession = await handoffSessionWorker({
+                        sessionId: session.id,
+                        targetWorkerNodeId: selectedWorkerNodeId,
+                        remoteWorkingDir: pendingRemoteWorkingDir,
+                        remoteSyncMode: pendingRemoteSyncMode,
+                        agentConnectionId: selectedRemoteAgentId || null,
+                        contextMode: "fresh",
+                        saveProjectMapping:
+                          pendingRemoteSyncMode === "existing_path",
+                      });
+                      onSessionUpdated?.(boundSession);
+                    }
                     const run = await startTeamworkRun({
                       sessionId: session.id,
                       goalPrompt: goal,
@@ -10685,6 +11291,15 @@ export default function SessionView({
                         teamworkConfig.autoMergeWorktrees !== false,
                       autoRoles: useAutoRoles,
                       inheritedConfigOptions,
+                      workerNodeId: effectiveTeamworkWorkerNodeId,
+                      remoteWorkingDir:
+                        session.remote_working_dir ??
+                        pendingRemoteWorkingDir ??
+                        null,
+                      remoteSyncMode:
+                        ((session.remote_sync_mode ??
+                          pendingRemoteSyncMode ??
+                          null) as import("../types").RemoteSyncMode | null),
                     });
                     pendingForceScrollToBottomRef.current = true;
                     setActiveTeamworkRun(run);

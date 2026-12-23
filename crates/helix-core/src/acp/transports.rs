@@ -578,8 +578,11 @@ impl Transport for StdioTransport {
 // WebSocket transport
 // ---------------------------------------------------------------------------
 
+type WsStream = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
 pub struct WebSocketTransport {
-    stream: Arc<Mutex<WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>>>,
+    tx: Arc<Mutex<futures::stream::SplitSink<WsStream, tokio_tungstenite::tungstenite::Message>>>,
+    rx: Arc<Mutex<futures::stream::SplitStream<WsStream>>>,
 }
 
 impl WebSocketTransport {
@@ -604,8 +607,10 @@ impl WebSocketTransport {
             }
         }
         let (ws_stream, _) = connect_async(request).await?;
+        let (tx, rx) = ws_stream.split();
         Ok(Self {
-            stream: Arc::new(Mutex::new(ws_stream)),
+            tx: Arc::new(Mutex::new(tx)),
+            rx: Arc::new(Mutex::new(rx)),
         })
     }
 }
@@ -613,23 +618,24 @@ impl WebSocketTransport {
 #[async_trait]
 impl Transport for WebSocketTransport {
     async fn send(&self, message: String) -> Result<()> {
-        let mut stream = self.stream.lock().await;
-        stream
-            .send(tokio_tungstenite::tungstenite::Message::Text(message.into()))
+        let mut tx = self.tx.lock().await;
+        tx.send(tokio_tungstenite::tungstenite::Message::Text(message.into()))
             .await?;
         Ok(())
     }
 
     async fn recv(&self) -> Result<Option<String>> {
-        let mut stream = self.stream.lock().await;
-        match stream.next().await {
-            Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => {
-                Ok(Some(text.to_string()))
+        let mut rx = self.rx.lock().await;
+        loop {
+            match rx.next().await {
+                Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => {
+                    return Ok(Some(text.to_string()));
+                }
+                Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) => return Ok(None),
+                Some(Ok(_)) => continue, // ignore ping/pong/binary
+                Some(Err(e)) => return Err(e.into()),
+                None => return Ok(None),
             }
-            Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) => Ok(None),
-            Some(Ok(_)) => self.recv().await, // ignore ping/pong/binary
-            Some(Err(e)) => Err(e.into()),
-            None => Ok(None),
         }
     }
 
@@ -694,8 +700,8 @@ impl Transport for WebSocketTransport {
     }
 
     async fn close(&self) -> Result<()> {
-        let mut stream = self.stream.lock().await;
-        futures::SinkExt::close(&mut *stream).await?;
+        let mut tx = self.tx.lock().await;
+        futures::SinkExt::close(&mut *tx).await?;
         Ok(())
     }
 }

@@ -37,6 +37,7 @@ import {
   listSessionsForProject,
   listStandaloneSessions,
   listTags,
+  listWorkerNodes,
   nativeBrowserClose,
   nativeBrowserHide,
   openSessionWindow,
@@ -246,6 +247,9 @@ function App() {
   const [agentConnections, setAgentConnections] = useState<AgentConnection[]>(
     [],
   );
+  const [workerNodes, setWorkerNodes] = useState<
+    import("./types").WorkerNode[]
+  >([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
     null,
   );
@@ -1710,6 +1714,12 @@ function App() {
         setAgentConnections(agents);
       } catch {
         setAgentConnections([]);
+      }
+      try {
+        const nodes = await listWorkerNodes?.();
+        setWorkerNodes(Array.isArray(nodes) ? nodes : []);
+      } catch {
+        setWorkerNodes([]);
       }
     } catch (err) {
       console.error("Failed to load projects:", err);
@@ -3240,6 +3250,7 @@ function App() {
       sessionsByProject={visibleSessionsByProject}
       standaloneSessions={visibleStandaloneSessions}
       agentConnections={agentConnections}
+      workerNodes={workerNodes}
       selectedProjectId={
         focusedProjectTabId ?? (focusedPrTabId ? null : selectedProjectId)
       }

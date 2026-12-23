@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   ArrowUp,
   Clock,
   FileDiff,
@@ -7,6 +8,7 @@ import {
   Paperclip,
   Quote,
   Trash2,
+  X,
 } from "lucide-react";
 import type { PendingMessage } from "../utils/pendingMessages";
 import { cn } from "../lib/utils";
@@ -16,6 +18,8 @@ export interface PendingMessagesBarProps {
   paused?: boolean;
   priorityId?: string | null;
   compact?: boolean;
+  error?: string | null;
+  onDismissError?: () => void;
   onSendNow: (id: string) => void;
   onRemove: (id: string) => void;
 }
@@ -47,6 +51,8 @@ export default function PendingMessagesBar({
   paused = false,
   priorityId = null,
   compact = false,
+  error = null,
+  onDismissError,
   onSendNow,
   onRemove,
 }: PendingMessagesBarProps) {
@@ -81,6 +87,31 @@ export default function PendingMessagesBar({
             : "Sends automatically when current turn finishes"}
         </span>
       </div>
+
+      {error && (
+        <div
+          role="alert"
+          data-testid="pending-cancel-error"
+          className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-destructive/30 bg-destructive/10 text-[11px] text-destructive"
+        >
+          <span className="inline-flex items-center gap-1.5 min-w-0">
+            <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="truncate" title={error}>
+              {error}
+            </span>
+          </span>
+          {onDismissError && (
+            <button
+              type="button"
+              aria-label="Dismiss pending message error"
+              onClick={onDismissError}
+              className="p-0.5 rounded hover:bg-destructive/15 shrink-0"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      )}
 
       <ul className="divide-y divide-border/50 max-h-40 overflow-y-auto">
         {messages.map((msg) => {
@@ -140,6 +171,7 @@ export default function PendingMessagesBar({
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
+                  data-testid="pending-send-now-btn"
                   disabled={isPromoting}
                   onClick={() => onSendNow(msg.id)}
                   title="Send now"

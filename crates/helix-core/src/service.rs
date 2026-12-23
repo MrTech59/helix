@@ -181,6 +181,8 @@ pub struct AcpSessionManager {
         Arc<TokioMutex<HashMap<String, Arc<tokio::sync::Notify>>>>,
     pub teamwork_task_abort_handles:
         Arc<TokioMutex<HashMap<String, tokio::task::AbortHandle>>>,
+    pub remote_teamwork_bridges:
+        Arc<TokioMutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
     pub secret_store: Arc<crate::secrets::SecretStore>,
     pub secrets_mcp: TokioMutex<Option<Arc<crate::secrets_mcp::SecretsMcpServer>>>,
     pub auth_manager: Arc<crate::acp::auth_flow::AgentAuthManager>,
@@ -194,6 +196,9 @@ pub struct AcpSessionManager {
         Arc<TokioMutex<HashMap<String, crate::worker::ActiveWorkerContainer>>>,
     pub ssh_tunnels: Arc<crate::worker::SshTunnelManager>,
     pub remote_delegations: Arc<crate::worker::RemoteDelegationTracker>,
+    pub remote_pty_manager: Arc<crate::worker::RemotePtyManager>,
+    pub remote_session_cancels:
+        Arc<TokioMutex<HashMap<String, crate::worker::remote_session::RemoteCancelTx>>>,
     pub worker_mcp: TokioMutex<Option<Arc<crate::worker::WorkerMcpServer>>>,
     pub mcp_oauth: Arc<crate::mcp_oauth::McpOAuthManager>,
     pub mcp_oauth_proxy: TokioMutex<Option<Arc<crate::mcp_oauth_proxy::McpOAuthProxyServer>>>,
@@ -235,6 +240,7 @@ impl Default for AcpSessionManager {
             teamwork_cancel_tokens: Arc::new(TokioMutex::new(HashMap::new())),
             teamwork_run_notifiers: Arc::new(TokioMutex::new(HashMap::new())),
             teamwork_task_abort_handles: Arc::new(TokioMutex::new(HashMap::new())),
+            remote_teamwork_bridges: Arc::new(TokioMutex::new(HashMap::new())),
             secret_store: Arc::new(crate::secrets::SecretStore::default()),
             secrets_mcp: TokioMutex::new(None),
             auth_manager: Arc::new(crate::acp::auth_flow::AgentAuthManager::default()),
@@ -246,6 +252,8 @@ impl Default for AcpSessionManager {
             active_worker_containers: Arc::new(TokioMutex::new(HashMap::new())),
             ssh_tunnels: Arc::new(crate::worker::SshTunnelManager::default()),
             remote_delegations: Arc::new(crate::worker::RemoteDelegationTracker::default()),
+            remote_pty_manager: Arc::new(crate::worker::RemotePtyManager::default()),
+            remote_session_cancels: Arc::new(TokioMutex::new(HashMap::new())),
             worker_mcp: TokioMutex::new(None),
             mcp_oauth: Arc::new(crate::mcp_oauth::McpOAuthManager::default()),
             mcp_oauth_proxy: TokioMutex::new(None),
@@ -991,30 +999,128 @@ pub async fn create_session(
     title: String,
     agent_connection_id: Option<String>,
 ) -> Result<Session, String> {
-    let resolved_agent_id = match agent_connection_id {
-        Some(id) => Some(id),
-        None => match project_id.as_deref() {
-            Some(pid) => match fetch_project(db, pid)
-                .await
-                .ok()
-                .and_then(|p| p.default_agent_connection_id)
-            {
-                Some(id) => Some(id),
+    create_session_with_worker(db, project_id, title, agent_connection_id, None).await
+}
+
+pub async fn create_session_with_worker(
+    db: &Db,
+    project_id: Option<String>,
+    title: String,
+    agent_connection_id: Option<String>,
+    worker_opts: Option<crate::worker::CreateSessionWorkerOptions>,
+) -> Result<Session, String> {
+    let worker_node_id = worker_opts
+        .as_ref()
+        .and_then(|o| o.worker_node_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    let (remote_working_dir, remote_sync_mode) = if let Some(ref node_id) = worker_node_id {
+        let node = crate::worker_nodes::get_worker_node(db, node_id).await?;
+        if !node.enabled {
+            return Err(format!("Worker node '{}' is disabled.", node.name));
+        }
+        let opts = worker_opts.as_ref().unwrap();
+        let explicit_dir = opts
+            .remote_working_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let explicit_mode =
+            crate::models::normalize_remote_sync_mode(opts.remote_sync_mode.as_deref())?;
+
+        let existing_mapping = match project_id.as_deref() {
+            Some(pid) => {
+                crate::worker_nodes::list_project_node_mappings(db, Some(pid), Some(node_id))
+                    .await
+                    .ok()
+                    .and_then(|mut l| l.pop())
+            }
+            None => None,
+        };
+
+        let final_dir = explicit_dir
+            .clone()
+            .or_else(|| existing_mapping.as_ref().map(|m| m.remote_working_dir.clone()));
+
+        let final_mode = explicit_mode.or_else(|| {
+            if explicit_dir.is_some() {
+                Some(crate::models::REMOTE_SYNC_MODE_EXISTING_PATH.to_string())
+            } else if let Some(ref m) = existing_mapping {
+                if m.sync_strategy == crate::worker_nodes::SYNC_STRATEGY_NONE {
+                    Some(crate::models::REMOTE_SYNC_MODE_EXISTING_PATH.to_string())
+                } else {
+                    Some(crate::models::REMOTE_SYNC_MODE_GIT_BUNDLE.to_string())
+                }
+            } else {
+                Some(crate::models::REMOTE_SYNC_MODE_GIT_BUNDLE.to_string())
+            }
+        });
+
+        if final_mode.as_deref() == Some(crate::models::REMOTE_SYNC_MODE_EXISTING_PATH)
+            && opts.save_project_mapping.unwrap_or(true)
+        {
+            if let (Some(pid), Some(dir)) = (project_id.as_deref(), final_dir.as_deref()) {
+                let _ = crate::worker_nodes::upsert_project_node_mapping(
+                    db,
+                    crate::worker_nodes::UpsertProjectNodeMappingInput {
+                        project_id: pid.to_string(),
+                        node_id: node_id.clone(),
+                        remote_working_dir: dir.to_string(),
+                        sync_strategy: crate::worker_nodes::SYNC_STRATEGY_NONE.to_string(),
+                        remote_agent_connection_id: None,
+                    },
+                )
+                .await;
+            }
+        }
+
+        (final_dir, final_mode)
+    } else {
+        (None, None)
+    };
+
+    let (resolved_agent_id, remote_agent_connection_id) = if worker_node_id.is_some() {
+        let remote_aid = agent_connection_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        (None, remote_aid)
+    } else {
+        let local_aid = match agent_connection_id {
+            Some(id) => Some(id),
+            None => match project_id.as_deref() {
+                Some(pid) => match fetch_project(db, pid)
+                    .await
+                    .ok()
+                    .and_then(|p| p.default_agent_connection_id)
+                {
+                    Some(id) => Some(id),
+                    None => fetch_default_agent_id(db).await,
+                },
                 None => fetch_default_agent_id(db).await,
             },
-            None => fetch_default_agent_id(db).await,
-        },
+        };
+        (local_aid, None)
     };
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
     query(
-        "INSERT INTO sessions (id, project_id, title, agent_connection_id, acp_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO sessions (id, project_id, title, agent_connection_id, acp_session_id, worker_node_id, remote_session_id, remote_working_dir, remote_sync_mode, remote_agent_connection_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&project_id)
     .bind(&title)
     .bind(&resolved_agent_id)
     .bind(None::<&str>)
+    .bind(&worker_node_id)
+    .bind(None::<&str>)
+    .bind(&remote_working_dir)
+    .bind(&remote_sync_mode)
+    .bind(&remote_agent_connection_id)
     .bind(&now)
     .bind(&now)
     .execute(db)
@@ -1026,6 +1132,14 @@ pub async fn create_session(
         .fetch_one(db)
         .await
         .map_err(|e| e.to_string())
+}
+
+pub async fn handoff_session_worker(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    input: crate::worker::HandoffSessionWorkerInput,
+) -> Result<Session, String> {
+    crate::worker::remote_session::handoff_session_worker(db, acp_manager, input).await
 }
 
 pub async fn list_sessions_for_project(
@@ -4189,6 +4303,47 @@ pub async fn cancel_prompt(
     acp_manager: &AcpSessionManager,
     session_id: String,
 ) -> Result<(), String> {
+    cancel_prompt_for_session(sink, None, acp_manager, session_id).await
+}
+
+pub async fn cancel_prompt_for_session(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Option<&Db>,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> Result<(), String> {
+    let remote_cancel_tx = acp_manager
+        .remote_session_cancels
+        .lock()
+        .await
+        .get(&session_id)
+        .cloned();
+    if let Some(cancel_tx) = remote_cancel_tx {
+        emit_console(
+            sink.as_ref(),
+            Some(&acp_manager.session_console_logs),
+            &session_id,
+            "info",
+            None,
+            "Cancelling current remote turn",
+        );
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        if cancel_tx.send(reply_tx).is_ok() {
+            match tokio::time::timeout(std::time::Duration::from_secs(30), reply_rx).await {
+                Ok(Ok(res)) => return res,
+                // Remote turn finished and dropped its receiver before replying.
+                Ok(Err(_)) => return Ok(()),
+                Err(_) => {
+                    return Err(
+                        "Timed out waiting for remote worker to acknowledge turn cancellation"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        return Ok(());
+    }
+
     let cached = {
         let map = acp_manager.sessions.lock().await;
         map.get(&session_id).cloned()
@@ -4207,7 +4362,54 @@ pub async fn cancel_prompt(
             .cancel(entry.acp_session_id)
             .await
             .map_err(|e| e.to_string())?;
+        return Ok(());
     }
+
+    if let Some(db) = db {
+        if let Ok(session) = fetch_session(db, &session_id).await {
+            let worker_node_id = session
+                .worker_node_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let remote_sid = session
+                .remote_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let (Some(node_id), Some(remote_sid)) = (worker_node_id, remote_sid) {
+                emit_console(
+                    sink.as_ref(),
+                    Some(&acp_manager.session_console_logs),
+                    &session_id,
+                    "info",
+                    None,
+                    "Forwarding cancel to remote worker session",
+                );
+                return crate::worker::remote_session::cancel_remote_bound_session_direct(
+                    db,
+                    acp_manager,
+                    &session_id,
+                    node_id,
+                    remote_sid,
+                )
+                .await;
+            }
+        }
+    }
+
+    let has_active_turn = acp_manager
+        .active_turns
+        .lock()
+        .map(|m| m.contains_key(&session_id))
+        .unwrap_or(false);
+    if has_active_turn {
+        return Err(format!(
+            "Cannot cancel active turn for session '{}': no active local or remote cancel handle found",
+            session_id
+        ));
+    }
+
     Ok(())
 }
 
@@ -5290,6 +5492,41 @@ pub async fn send_prompt(
     content: String,
     attachments: Option<Vec<PromptAttachment>>,
 ) -> Result<(), String> {
+    send_prompt_inner(sink, db, acp_manager, session_id, content, attachments, true).await
+}
+
+/// Sends a prompt directly through the local ACP session, bypassing remote-bound
+/// worker routing (used by local Teamwork coordinator planner/synthesis phases when
+/// falling back to local orchestration for container/ephemeral worker sessions).
+pub async fn send_local_prompt(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: String,
+    content: String,
+    attachments: Option<Vec<PromptAttachment>>,
+) -> Result<(), String> {
+    send_prompt_inner(
+        sink,
+        db,
+        acp_manager,
+        session_id,
+        content,
+        attachments,
+        false,
+    )
+    .await
+}
+
+async fn send_prompt_inner(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: String,
+    content: String,
+    attachments: Option<Vec<PromptAttachment>>,
+    allow_remote_routing: bool,
+) -> Result<(), String> {
     let prompt_lock = {
         let mut locks = acp_manager.session_prompt_locks.lock().await;
         locks
@@ -5300,6 +5537,24 @@ pub async fn send_prompt(
     let _prompt_guard = prompt_lock.lock().await;
 
     let session = fetch_session(db, &session_id).await?;
+    if allow_remote_routing
+        && session
+            .worker_node_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some()
+    {
+        return crate::worker::remote_session::send_remote_bound_prompt(
+            sink,
+            db,
+            acp_manager,
+            session,
+            content,
+            attachments,
+        )
+        .await;
+    }
     if let Some(ref s) = sink {
         if let Some(ref srv) = *acp_manager.app_control_mcp.lock().await {
             srv.set_event_sink(Some(Arc::clone(s))).await;
@@ -7874,6 +8129,10 @@ pub fn list_workspace_files(working_dir: &str, query_str: Option<&str>) -> Vec<S
     results
 }
 
+pub fn list_directory_workspace_files(dir: &str, query_str: Option<&str>) -> Vec<String> {
+    list_workspace_files(dir, query_str)
+}
+
 pub async fn list_session_workspace_files(
     db: &Db,
     session_id: String,
@@ -7893,6 +8152,31 @@ pub async fn list_session_workspace_files(
     };
     let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
     Ok(list_workspace_files(&cwd, query_str.as_deref()))
+}
+
+pub async fn list_session_workspace_files_with_manager(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    query_str: Option<String>,
+) -> Result<Vec<String>, String> {
+    let session = fetch_session(db, &session_id).await?;
+    if session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
+        return crate::worker::remote_session::list_remote_session_workspace_files(
+            db,
+            acp_manager,
+            &session,
+            query_str,
+        )
+        .await;
+    }
+    list_session_workspace_files(db, session_id, query_str).await
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -7918,6 +8202,37 @@ fn posix_parent_path(path: &str) -> Option<String> {
         Some(idx) => Some(without_trailing[..idx].to_string()),
         None => None,
     }
+}
+
+pub async fn list_session_remote_directory_with_manager(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    path: Option<String>,
+) -> Result<SessionRemoteDirectoryListing, String> {
+    let session = fetch_session(db, &session_id).await?;
+    if session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
+        return crate::worker::remote_session::list_remote_session_directory(
+            db,
+            acp_manager,
+            &session,
+            path,
+        )
+        .await;
+    }
+    list_session_remote_directory_with_secrets(
+        db,
+        Some(&acp_manager.secret_store),
+        session_id,
+        path,
+    )
+    .await
 }
 
 pub async fn list_session_remote_directory(
@@ -8675,6 +8990,36 @@ fn devin_attachment_to_workspace_content(
     }
 }
 
+pub fn read_workspace_file_for_dir(dir: &str, path: &str) -> Result<WorkspaceFileContent, String> {
+    read_workspace_file_with_fallback(dir, None, path)
+}
+
+pub async fn read_session_workspace_file_with_manager(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    path: String,
+) -> Result<WorkspaceFileContent, String> {
+    let session = fetch_session(db, &session_id).await?;
+    if session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
+        return crate::worker::remote_session::read_remote_session_workspace_file(
+            db,
+            acp_manager,
+            &session,
+            path,
+        )
+        .await;
+    }
+    read_session_workspace_file_with_secrets(db, Some(&acp_manager.secret_store), session_id, path)
+        .await
+}
+
 pub async fn read_session_workspace_file(
     db: &Db,
     session_id: String,
@@ -9031,6 +9376,69 @@ pub async fn resolve_session_workspace_path(
     let (cwd, fallback) = resolve_session_workspace_dirs(db, &session_id).await?;
     let canonical = resolve_workspace_path_with_fallback(&cwd, fallback.as_deref(), &path, true)?;
     Ok(strip_windows_verbatim_prefix(&canonical))
+}
+
+pub fn read_workspace_file_for_download_for_dir(
+    dir: &str,
+    path: &str,
+) -> Result<WorkspaceFileDownload, String> {
+    const MAX_DOWNLOAD_BYTES: u64 = 25 * 1024 * 1024;
+    let canonical = resolve_workspace_path_with_fallback(dir, None, path, false)?;
+    let meta = std::fs::metadata(&canonical)
+        .map_err(|e| format!("Failed to stat '{}': {}", path, e))?;
+    if meta.len() > MAX_DOWNLOAD_BYTES {
+        return Err(format!(
+            "File '{}' is too large to download ({} bytes, max {} bytes)",
+            path,
+            meta.len(),
+            MAX_DOWNLOAD_BYTES
+        ));
+    }
+    let bytes = std::fs::read(&canonical)
+        .map_err(|e| format!("Failed to read '{}': {}", path, e))?;
+    let name = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file")
+        .to_string();
+    let mime_type = download_mime_for_path(&canonical);
+    Ok(WorkspaceFileDownload {
+        name,
+        mime_type,
+        base64_data: encode_base64(&bytes),
+        size_bytes: bytes.len() as u64,
+    })
+}
+
+pub async fn read_session_workspace_file_for_download_with_manager(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    path: String,
+) -> Result<WorkspaceFileDownload, String> {
+    let session = fetch_session(db, &session_id).await?;
+    if session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
+        return crate::worker::remote_session::read_remote_session_workspace_file_for_download(
+            db,
+            acp_manager,
+            &session,
+            path,
+        )
+        .await;
+    }
+    read_session_workspace_file_for_download_with_secrets(
+        db,
+        Some(&acp_manager.secret_store),
+        session_id,
+        path,
+    )
+    .await
 }
 
 pub async fn read_session_workspace_file_for_download(
@@ -10130,6 +10538,106 @@ pub fn compute_turn_file_changes(snapshot: &WorkspaceSnapshot) -> Vec<FileChange
     }
 
     results
+}
+
+pub fn get_directory_git_diff(dir: &str) -> Result<Vec<FileChangeEntry>, String> {
+    let trimmed = dir.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let repo_root = match crate::worker::git_sync::resolve_repo_root(trimmed) {
+        Ok(root) => root.to_string_lossy().to_string(),
+        Err(_) => return Ok(Vec::new()),
+    };
+    let head_commit = read_git_head_commit(&repo_root);
+    let mut results = Vec::new();
+    for (code, rel_path) in read_git_status_paths(&repo_root) {
+        let full = std::path::Path::new(&repo_root).join(&rel_path);
+        let new_content = std::fs::read(&full)
+            .ok()
+            .filter(|b| b.len() <= 256 * 1024 && !b.contains(&0))
+            .map(|b| String::from_utf8_lossy(&b).into_owned());
+
+        let old_content = if code == "??" {
+            None
+        } else {
+            head_commit
+                .as_deref()
+                .and_then(|h| read_git_ref_file(&repo_root, h, &rel_path))
+        };
+
+        let status = if code.contains('D') && new_content.is_none() {
+            "deleted"
+        } else if old_content.is_none() && (code == "??" || code.contains('A')) {
+            "added"
+        } else {
+            "modified"
+        };
+
+        let (added, removed, diff) = match (old_content.as_deref(), new_content.as_deref()) {
+            (Some(old), Some(new)) => {
+                if old == new {
+                    continue;
+                }
+                compute_simple_unified_diff(old, new)
+            }
+            (None, Some(new)) => compute_simple_unified_diff("", new),
+            (Some(old), None) => compute_simple_unified_diff(old, ""),
+            (None, None) => continue,
+        };
+
+        if added == 0 && removed == 0 {
+            continue;
+        }
+
+        results.push(FileChangeEntry {
+            path: rel_path,
+            status: status.to_string(),
+            added,
+            removed,
+            diff,
+            pruned: None,
+            diff_omitted_reason: None,
+        });
+    }
+    Ok(results)
+}
+
+pub async fn get_session_git_diff(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> Result<Vec<FileChangeEntry>, String> {
+    let session = fetch_session(db, &session_id).await?;
+    if session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
+        return crate::worker::remote_session::get_remote_session_git_diff(
+            db,
+            acp_manager,
+            &session,
+        )
+        .await;
+    }
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let agent_config = match session.agent_connection_id.as_deref() {
+        Some(aid) => fetch_agent_connection(db, aid)
+            .await
+            .map(|a| a.config)
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let dir = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
+    tokio::task::spawn_blocking(move || get_directory_git_diff(&dir))
+        .await
+        .map_err(|e| format!("Git diff task failed: {}", e))?
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -11962,6 +12470,35 @@ pub fn git_commit_all(dir: &str, message: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&sha_out.stdout).trim().to_string())
 }
 
+pub fn commit_directory_changes(dir: &str, message: &str) -> Result<String, String> {
+    git_commit_all(dir, message)
+}
+
+pub async fn commit_session_changes_with_manager(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    message: String,
+) -> Result<String, String> {
+    let session = fetch_session(db, &session_id).await?;
+    if session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
+        return crate::worker::remote_session::commit_remote_session_changes(
+            db,
+            acp_manager,
+            &session,
+            message,
+        )
+        .await;
+    }
+    commit_session_changes(db, session_id, message).await
+}
+
 pub async fn commit_session_changes(
     db: &Db,
     session_id: String,
@@ -12810,6 +13347,48 @@ pub async fn pty_create(
         .filter(|s| !s.is_empty())
         .map(String::from);
 
+    if let Some(ref sid) = session_id {
+        if let Ok(session) = get_session(db, sid.clone()).await {
+            if let Some(node_id) = session
+                .worker_node_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let node = crate::worker_nodes::get_worker_node(db, node_id).await?;
+                let endpoint = crate::worker::remote_session::resolve_peer_endpoint_for_session(
+                    db,
+                    acp_manager,
+                    &node,
+                    &session.id,
+                )
+                .await?;
+                let remote_cwd = explicit_cwd.or_else(|| {
+                    session
+                        .remote_working_dir
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                });
+                return acp_manager
+                    .remote_pty_manager
+                    .create(
+                        &endpoint,
+                        event_sink,
+                        Some(session.id.clone()),
+                        session.remote_session_id.clone(),
+                        remote_cwd,
+                        shell,
+                        cols,
+                        rows,
+                        title,
+                    )
+                    .await;
+            }
+        }
+    }
+
     let resolved_cwd = if explicit_cwd.is_some() {
         explicit_cwd
     } else if let Some(ref sid) = session_id {
@@ -12891,6 +13470,68 @@ pub fn pty_get_scrollback(
 }
 
 pub fn pty_close(acp_manager: &AcpSessionManager, pty_id: String) -> Result<(), String> {
+    acp_manager.pty_manager.close(&pty_id)
+}
+
+pub async fn pty_list_async(
+    acp_manager: &AcpSessionManager,
+    session_id: Option<String>,
+) -> Result<Vec<crate::terminal::PtySessionInfo>, String> {
+    let mut list = acp_manager.pty_manager.list(session_id.as_deref())?;
+    let remote = acp_manager
+        .remote_pty_manager
+        .list(session_id.as_deref())
+        .await;
+    list.extend(remote);
+    Ok(list)
+}
+
+pub async fn pty_write_async(
+    acp_manager: &AcpSessionManager,
+    pty_id: String,
+    data: String,
+) -> Result<(), String> {
+    if acp_manager.remote_pty_manager.has(&pty_id).await {
+        return acp_manager.remote_pty_manager.write(&pty_id, &data).await;
+    }
+    acp_manager.pty_manager.write(&pty_id, &data)
+}
+
+pub async fn pty_resize_async(
+    acp_manager: &AcpSessionManager,
+    pty_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    if acp_manager.remote_pty_manager.has(&pty_id).await {
+        return acp_manager
+            .remote_pty_manager
+            .resize(&pty_id, cols, rows)
+            .await;
+    }
+    acp_manager.pty_manager.resize(&pty_id, cols, rows)
+}
+
+pub async fn pty_get_scrollback_async(
+    acp_manager: &AcpSessionManager,
+    pty_id: String,
+) -> Result<crate::terminal::PtyScrollback, String> {
+    if acp_manager.remote_pty_manager.has(&pty_id).await {
+        return acp_manager
+            .remote_pty_manager
+            .get_scrollback(&pty_id)
+            .await;
+    }
+    acp_manager.pty_manager.get_scrollback(&pty_id)
+}
+
+pub async fn pty_close_async(
+    acp_manager: &AcpSessionManager,
+    pty_id: String,
+) -> Result<(), String> {
+    if acp_manager.remote_pty_manager.has(&pty_id).await {
+        return acp_manager.remote_pty_manager.close(&pty_id).await;
+    }
     acp_manager.pty_manager.close(&pty_id)
 }
 
@@ -14740,6 +15381,37 @@ pub async fn checkout_pull_request_session(
         .map_err(|e| e.to_string())
 }
 
+pub fn get_directory_git_branch(dir: &str) -> Option<String> {
+    let trimmed = dir.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    crate::source_control::remote::current_git_branch(trimmed)
+}
+
+pub async fn get_session_git_branch_with_manager(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> Result<Option<String>, String> {
+    let session = fetch_session(db, &session_id).await?;
+    if session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
+        return crate::worker::remote_session::get_remote_session_git_branch(
+            db,
+            acp_manager,
+            &session,
+        )
+        .await;
+    }
+    get_session_git_branch(db, session_id).await
+}
+
 pub async fn get_session_git_branch(db: &Db, session_id: String) -> Result<Option<String>, String> {
     let session: Session = sqlx::query_as("SELECT * FROM sessions WHERE id = ?")
         .bind(&session_id)
@@ -15211,6 +15883,85 @@ async fn resolve_session_or_project_working_dir(
         }
     }
     Err("Could not resolve a working directory for the specified session or project".to_string())
+}
+
+pub async fn revert_directory_diff_file(
+    dir: String,
+    file_path: String,
+) -> Result<RevertDiffResult, String> {
+    tokio::task::spawn_blocking(move || revert_git_file(&dir, &file_path))
+        .await
+        .map_err(|e| format!("Revert task failed: {}", e))?
+}
+
+pub async fn revert_directory_diff_hunk(
+    dir: String,
+    file_path: String,
+    hunk_patch: String,
+) -> Result<RevertDiffResult, String> {
+    tokio::task::spawn_blocking(move || revert_git_hunk(&dir, &file_path, &hunk_patch))
+        .await
+        .map_err(|e| format!("Revert hunk task failed: {}", e))?
+}
+
+pub async fn revert_diff_file_with_manager(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: Option<String>,
+    project_id: Option<String>,
+    file_path: String,
+) -> Result<RevertDiffResult, String> {
+    if let Some(ref sid) = session_id {
+        if let Ok(session) = fetch_session(db, sid).await {
+            if session
+                .worker_node_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some()
+            {
+                return crate::worker::remote_session::revert_remote_diff_file(
+                    db,
+                    acp_manager,
+                    &session,
+                    file_path,
+                )
+                .await;
+            }
+        }
+    }
+    revert_diff_file(db, session_id, project_id, file_path).await
+}
+
+pub async fn revert_diff_hunk_with_manager(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: Option<String>,
+    project_id: Option<String>,
+    file_path: String,
+    hunk_patch: String,
+) -> Result<RevertDiffResult, String> {
+    if let Some(ref sid) = session_id {
+        if let Ok(session) = fetch_session(db, sid).await {
+            if session
+                .worker_node_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some()
+            {
+                return crate::worker::remote_session::revert_remote_diff_hunk(
+                    db,
+                    acp_manager,
+                    &session,
+                    file_path,
+                    hunk_patch,
+                )
+                .await;
+            }
+        }
+    }
+    revert_diff_hunk(db, session_id, project_id, file_path, hunk_patch).await
 }
 
 pub async fn revert_diff_file(

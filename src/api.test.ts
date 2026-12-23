@@ -1303,4 +1303,41 @@ describe("api Tauri invoke wrappers", () => {
       forceRefresh: true,
     });
   });
+
+  it("uses camelCase keys for remote-bound session, handoff, and diff commands", async () => {
+    await api.createSession("p1", "Remote chat", "remote-agent-1", {
+      workerNodeId: "node-linux",
+      remoteWorkingDir: "/home/dev/helix",
+      remoteSyncMode: "existing_path",
+      saveProjectMapping: true,
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("create_session", {
+      projectId: "p1",
+      title: "Remote chat",
+      agentConnectionId: "remote-agent-1",
+      workerNodeId: "node-linux",
+      remoteWorkingDir: "/home/dev/helix",
+      remoteSyncMode: "existing_path",
+      saveProjectMapping: true,
+    });
+
+    const handoffInput = {
+      sessionId: "s1",
+      targetWorkerNodeId: "node-linux",
+      remoteWorkingDir: "/home/dev/helix",
+      remoteSyncMode: "existing_path" as const,
+      agentConnectionId: "remote-agent-1",
+      contextMode: "recent" as const,
+      saveProjectMapping: true,
+    };
+    await api.handoffSessionWorker(handoffInput);
+    expect(mockedInvoke).toHaveBeenCalledWith("handoff_session_worker", {
+      input: handoffInput,
+    });
+
+    await api.getSessionGitDiff("s1");
+    expect(mockedInvoke).toHaveBeenCalledWith("get_session_git_diff", {
+      sessionId: "s1",
+    });
+  });
 });

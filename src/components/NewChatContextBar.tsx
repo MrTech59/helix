@@ -4,16 +4,52 @@ import {
   Check,
   ChevronDown,
   Folder,
+  FolderCheck,
+  FolderOpen,
   FolderPlus,
   GitBranch,
   GitFork,
+  Laptop,
   Loader2,
+  Lock,
   MessageSquare,
   Search,
+  Server,
+  UploadCloud,
   X,
 } from "lucide-react";
+import { upsertProjectNodeMapping } from "../api";
 import { cn } from "../lib/utils";
-import type { Project, ProjectGitBranches } from "../types";
+import type {
+  Project,
+  ProjectGitBranches,
+  ProjectNodeMapping,
+  RemoteSyncMode,
+  WorkerNode,
+} from "../types";
+import RemotePathPickerModal from "./RemotePathPickerModal";
+
+function formatWorkerKindShort(kind: string): string {
+  switch (kind) {
+    case "remote_helix":
+      return "Remote Helix";
+    case "ssh_remote":
+      return "SSH";
+    case "container_profile":
+      return "Container";
+    default:
+      return kind;
+  }
+}
+
+function projectSlug(name: string): string {
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug || "project";
+}
 
 export interface NewChatContextBarProps {
   projects: Project[];
@@ -30,9 +66,23 @@ export interface NewChatContextBarProps {
   disabled?: boolean;
   switchingProject?: boolean;
   switchingBranch?: boolean;
+  // Remote worker selection (Issue #29)
+  workerNodes?: WorkerNode[];
+  selectedWorkerNodeId?: string | null;
+  onSelectWorkerNode?: (nodeId: string | null) => Promise<void> | void;
+  workerLocked?: boolean;
+  projectNodeMappings?: ProjectNodeMapping[];
+  remoteWorkingDir?: string | null;
+  remoteSyncMode?: RemoteSyncMode | null;
+  onSelectRemoteExistingPath?: (
+    path: string,
+    savedMapping?: ProjectNodeMapping,
+  ) => Promise<void> | void;
+  onSelectRemoteSyncMode?: (mode: RemoteSyncMode) => void;
+  loadingWorker?: boolean;
 }
 
-type OpenDropdown = "project" | "branch" | null;
+type OpenDropdown = "project" | "branch" | "worker" | null;
 
 export default function NewChatContextBar({
   projects,
@@ -49,19 +99,117 @@ export default function NewChatContextBar({
   disabled = false,
   switchingProject = false,
   switchingBranch = false,
+  workerNodes = [],
+  selectedWorkerNodeId = null,
+  onSelectWorkerNode,
+  workerLocked = false,
+  projectNodeMappings = [],
+  remoteWorkingDir = null,
+  remoteSyncMode = null,
+  onSelectRemoteExistingPath,
+  onSelectRemoteSyncMode,
+  loadingWorker = false,
 }: NewChatContextBarProps) {
   const [openDropdown, setOpenDropdown] = useState<OpenDropdown>(null);
   const [projectQuery, setProjectQuery] = useState("");
   const [branchQuery, setBranchQuery] = useState("");
+  const [workerQuery, setWorkerQuery] = useState("");
+  const [showRemotePathPicker, setShowRemotePathPicker] = useState(false);
+  const [savingMapping, setSavingMapping] = useState(false);
+  const [mappingError, setMappingError] = useState<string | null>(null);
+  const [localSavedMapping, setLocalSavedMapping] =
+    useState<ProjectNodeMapping | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const projectSearchRef = useRef<HTMLInputElement>(null);
   const branchSearchRef = useRef<HTMLInputElement>(null);
+  const workerSearchRef = useRef<HTMLInputElement>(null);
 
   const selectedProject = useMemo(
     () => projects.find((p) => p.id === selectedProjectId) ?? null,
     [projects, selectedProjectId],
   );
+
+  const enabledWorkerNodes = useMemo(
+    () => workerNodes.filter((n) => n.enabled),
+    [workerNodes],
+  );
+
+  const selectedWorkerNode = useMemo(
+    () =>
+      selectedWorkerNodeId
+        ? enabledWorkerNodes.find((n) => n.id === selectedWorkerNodeId) ??
+          workerNodes.find((n) => n.id === selectedWorkerNodeId) ??
+          null
+        : null,
+    [enabledWorkerNodes, workerNodes, selectedWorkerNodeId],
+  );
+
+  const filteredWorkers = useMemo(() => {
+    const q = workerQuery.trim().toLowerCase();
+    if (!q) return enabledWorkerNodes;
+    return enabledWorkerNodes.filter(
+      (n) =>
+        n.name.toLowerCase().includes(q) ||
+        n.kind.toLowerCase().includes(q) ||
+        (n.os && n.os.toLowerCase().includes(q)) ||
+        (n.labels ?? []).some((l) => l.toLowerCase().includes(q)),
+    );
+  }, [enabledWorkerNodes, workerQuery]);
+
+  const activeProjectMapping = useMemo(() => {
+    if (!selectedProject || !selectedWorkerNode) return null;
+    if (
+      localSavedMapping &&
+      localSavedMapping.projectId === selectedProject.id &&
+      localSavedMapping.nodeId === selectedWorkerNode.id
+    ) {
+      return localSavedMapping;
+    }
+    return (
+      projectNodeMappings.find(
+        (m) =>
+          m.projectId === selectedProject.id &&
+          m.nodeId === selectedWorkerNode.id,
+      ) ?? null
+    );
+  }, [
+    selectedProject,
+    selectedWorkerNode,
+    projectNodeMappings,
+    localSavedMapping,
+  ]);
+
+  useEffect(() => {
+    setMappingError(null);
+    setShowRemotePathPicker(false);
+  }, [selectedProjectId, selectedWorkerNodeId]);
+
+  const effectiveMappedPath =
+    remoteWorkingDir || activeProjectMapping?.remoteWorkingDir || null;
+  const isMappedProject = Boolean(activeProjectMapping);
+
+  const handlePickRemoteFolder = async (pickedPath: string) => {
+    setShowRemotePathPicker(false);
+    if (!selectedProject || !selectedWorkerNode) return;
+    setSavingMapping(true);
+    setMappingError(null);
+    try {
+      const saved = await upsertProjectNodeMapping({
+        projectId: selectedProject.id,
+        nodeId: selectedWorkerNode.id,
+        remoteWorkingDir: pickedPath,
+        syncStrategy: "none",
+      });
+      setLocalSavedMapping(saved);
+      onSelectRemoteSyncMode?.("existing_path");
+      await onSelectRemoteExistingPath?.(pickedPath, saved);
+    } catch (err) {
+      setMappingError(`Failed to save remote folder mapping: ${String(err)}`);
+    } finally {
+      setSavingMapping(false);
+    }
+  };
 
   const filteredProjects = useMemo(() => {
     const q = projectQuery.trim().toLowerCase();
@@ -97,6 +245,7 @@ export default function NewChatContextBar({
   }, [branchList, branchQuery]);
 
   const showBranchPicker =
+    !selectedWorkerNode &&
     Boolean(selectedProject) &&
     (loadingBranches ||
       Boolean(gitBranches?.currentBranch) ||
@@ -139,6 +288,9 @@ export default function NewChatContextBar({
     } else if (openDropdown === "branch") {
       setBranchQuery("");
       requestAnimationFrame(() => branchSearchRef.current?.focus());
+    } else if (openDropdown === "worker") {
+      setWorkerQuery("");
+      requestAnimationFrame(() => workerSearchRef.current?.focus());
     }
   }, [openDropdown]);
 
@@ -421,7 +573,303 @@ export default function NewChatContextBar({
             )}
           </div>
         )}
+
+        {/* Execution Worker selector (defaults to Local) */}
+        <div className="relative">
+          <button
+            type="button"
+            disabled={
+              disabled ||
+              workerLocked ||
+              loadingWorker ||
+              !onSelectWorkerNode
+            }
+            aria-label="Select execution worker"
+            aria-expanded={openDropdown === "worker"}
+            title={
+              workerLocked
+                ? "Worker binding is locked after the first message"
+                : selectedWorkerNode
+                  ? `Running on ${selectedWorkerNode.name} (${formatWorkerKindShort(selectedWorkerNode.kind)})`
+                  : "Execution worker: Local (this machine)"
+            }
+            onClick={() => {
+              if (workerLocked || !onSelectWorkerNode) return;
+              setOpenDropdown((prev) => (prev === "worker" ? null : "worker"));
+            }}
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed",
+              openDropdown === "worker"
+                ? "bg-accent text-foreground"
+                : selectedWorkerNode
+                  ? "bg-sky-500/15 text-sky-400 border border-sky-500/30 hover:bg-sky-500/20"
+                  : "text-muted-foreground hover:bg-accent/70 hover:text-foreground",
+            )}
+          >
+            {loadingWorker ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+            ) : selectedWorkerNode ? (
+              <Server className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <Laptop className="h-3.5 w-3.5 shrink-0 opacity-80" />
+            )}
+            <span className="max-w-[180px] truncate">
+              Worker: {selectedWorkerNode ? selectedWorkerNode.name : "Local"}
+            </span>
+            {workerLocked ? (
+              <Lock className="h-3 w-3 opacity-70 shrink-0" />
+            ) : (
+              <ChevronDown className="h-3 w-3 opacity-60 shrink-0" />
+            )}
+          </button>
+
+          {openDropdown === "worker" && !workerLocked && (
+            <div
+              role="menu"
+              aria-label="Execution workers"
+              className="absolute bottom-full left-0 mb-1.5 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-card text-card-foreground shadow-xl z-50 overflow-hidden"
+            >
+              {enabledWorkerNodes.length > 0 && (
+                <div className="flex items-center gap-2 border-b border-border/60 px-2.5 py-2">
+                  <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                  <input
+                    ref={workerSearchRef}
+                    type="text"
+                    value={workerQuery}
+                    onChange={(e) => setWorkerQuery(e.target.value)}
+                    placeholder="Search workers..."
+                    className="w-full bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+                  />
+                </div>
+              )}
+
+              <div className="max-h-56 overflow-y-auto py-1">
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={!selectedWorkerNodeId}
+                  onClick={() => {
+                    setOpenDropdown(null);
+                    if (selectedWorkerNodeId !== null) {
+                      void onSelectWorkerNode?.(null);
+                    }
+                  }}
+                  className={cn(
+                    "w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors cursor-pointer",
+                    !selectedWorkerNodeId
+                      ? "bg-accent/70 text-foreground font-medium"
+                      : "text-foreground/90 hover:bg-accent/50",
+                  )}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Laptop className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                    <span className="truncate">Local</span>
+                    <span className="text-[10px] text-muted-foreground">
+                      This machine
+                    </span>
+                  </span>
+                  {!selectedWorkerNodeId && (
+                    <Check className="h-3.5 w-3.5 text-primary shrink-0" />
+                  )}
+                </button>
+
+                {enabledWorkerNodes.length > 0 && (
+                  <div className="my-1 border-t border-border/60" />
+                )}
+
+                {enabledWorkerNodes.length === 0 ? (
+                  <div className="px-3 py-2 text-[11px] text-muted-foreground">
+                    No remote workers configured yet. Add nodes in Settings &rarr; Worker Nodes.
+                  </div>
+                ) : filteredWorkers.length === 0 ? (
+                  <div className="px-3 py-2 text-xs text-muted-foreground">
+                    No matching workers
+                  </div>
+                ) : (
+                  filteredWorkers.map((node) => {
+                    const isSelected = node.id === selectedWorkerNodeId;
+                    const meta = [
+                      formatWorkerKindShort(node.kind),
+                      node.os,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ");
+                    return (
+                      <button
+                        key={node.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={isSelected}
+                        onClick={() => {
+                          setOpenDropdown(null);
+                          if (!isSelected) {
+                            void onSelectWorkerNode?.(node.id);
+                          }
+                        }}
+                        className={cn(
+                          "w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors cursor-pointer",
+                          isSelected
+                            ? "bg-sky-500/15 text-foreground font-medium"
+                            : "text-foreground/90 hover:bg-accent/50",
+                        )}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <Server className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                          <span className="min-w-0">
+                            <span className="block truncate">{node.name}</span>
+                            {meta && (
+                              <span className="block text-[10px] text-muted-foreground truncate">
+                                {meta}
+                              </span>
+                            )}
+                          </span>
+                        </span>
+                        {isSelected && (
+                          <Check className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
+
+      {/* Remote folder / sync choice bar when a remote worker + project are selected */}
+      {selectedWorkerNode && selectedProject && (
+        <div className="mt-1.5 pt-1.5 border-t border-border/40 text-[11px]">
+          {isMappedProject && remoteSyncMode !== "git_bundle" ? (
+            <div
+              data-testid="remote-mapped-path-bar"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1.5"
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <FolderCheck className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                <span className="text-muted-foreground shrink-0">
+                  Remote folder:
+                </span>
+                <code className="font-mono text-foreground truncate">
+                  {effectiveMappedPath}
+                </code>
+                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-500 shrink-0">
+                  No sync
+                </span>
+              </div>
+              {!workerLocked && !disabled && (
+                <button
+                  type="button"
+                  disabled={savingMapping}
+                  onClick={() => setShowRemotePathPicker(true)}
+                  className="text-[11px] font-medium text-primary hover:underline cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  Change folder
+                </button>
+              )}
+            </div>
+          ) : (
+            <div
+              data-testid="remote-unmapped-choice-bar"
+              className="flex flex-col gap-1.5 rounded-lg bg-sky-500/[0.06] border border-sky-500/25 px-2.5 py-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="text-muted-foreground">
+                  Choose how <span className="font-medium text-foreground">{selectedProject.name}</span> runs on{" "}
+                  <span className="font-medium text-foreground">{selectedWorkerNode.name}</span>:
+                </span>
+                {savingMapping && (
+                  <span className="inline-flex items-center gap-1 text-[10px] text-primary">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    Saving mapping…
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={disabled || workerLocked || savingMapping}
+                  aria-pressed={remoteSyncMode === "existing_path"}
+                  onClick={() => setShowRemotePathPicker(true)}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50",
+                    remoteSyncMode === "existing_path"
+                      ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-400"
+                      : "border-border bg-background/70 text-foreground hover:bg-accent/70",
+                  )}
+                >
+                  <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                  <span>Use existing remote folder (no sync)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled || workerLocked || savingMapping}
+                  aria-pressed={remoteSyncMode === "git_bundle"}
+                  onClick={() => onSelectRemoteSyncMode?.("git_bundle")}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50",
+                    remoteSyncMode === "git_bundle"
+                      ? "border-sky-500/50 bg-sky-500/15 text-sky-400"
+                      : "border-border bg-background/70 text-foreground hover:bg-accent/70",
+                  )}
+                >
+                  <UploadCloud className="h-3.5 w-3.5 shrink-0" />
+                  <span>Auto-sync via git bundle</span>
+                </button>
+              </div>
+              {remoteSyncMode === "git_bundle" && (
+                <div className="text-[10px] text-muted-foreground">
+                  Bundles the local git repo into{" "}
+                  <code className="font-mono text-foreground/80">
+                    ~/helix-workspaces/{projectSlug(selectedProject.name)}
+                  </code>{" "}
+                  on first prompt.
+                </div>
+              )}
+              {remoteSyncMode === "existing_path" && effectiveMappedPath && (
+                <div className="flex items-center gap-1.5 text-[10px] text-emerald-400">
+                  <FolderCheck className="h-3 w-3 shrink-0" />
+                  <span className="font-mono truncate">{effectiveMappedPath}</span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {mappingError && (
+        <div
+          role="alert"
+          className="mt-1.5 flex items-start justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive"
+        >
+          <span className="flex items-start gap-1.5 min-w-0">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+            <span className="break-words">{mappingError}</span>
+          </span>
+          <button
+            type="button"
+            aria-label="Dismiss remote folder error"
+            onClick={() => setMappingError(null)}
+            className="shrink-0 opacity-70 hover:opacity-100 cursor-pointer"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+
+      {showRemotePathPicker && selectedWorkerNode && (
+        <RemotePathPickerModal
+          mode="directory"
+          workerNodeId={selectedWorkerNode.id}
+          workerNodeName={selectedWorkerNode.name}
+          initialPath={effectiveMappedPath ?? undefined}
+          title={`Select Remote Folder on ${selectedWorkerNode.name}`}
+          onSelect={(picked) => {
+            void handlePickRemoteFolder(picked);
+          }}
+          onClose={() => setShowRemotePathPicker(false)}
+        />
+      )}
 
       {branchError && (
         <div

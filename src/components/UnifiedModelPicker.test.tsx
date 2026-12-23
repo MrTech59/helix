@@ -326,4 +326,74 @@ describe("UnifiedModelPicker", () => {
     );
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
+
+  it("switches to remote worker probed agents and models with a Worker default fallback", () => {
+    const onSelectAgent = vi.fn();
+    const onChangeConfigOption = vi.fn();
+    const remoteAgents = [
+      {
+        id: "rem-claude",
+        name: "Remote Claude",
+        transport: "stdio",
+        isDefault: true,
+      },
+      {
+        id: "rem-codex",
+        name: "Remote Codex",
+        transport: "stdio",
+        isDefault: false,
+      },
+    ];
+
+    const { container, rerender } = render(
+      <UnifiedModelPicker
+        agents={agents}
+        selectedAgentId=""
+        configOptions={[]}
+        workerNodeName="Build Linux"
+        remoteAgents={remoteAgents}
+        open={true}
+        onOpenChange={vi.fn()}
+        onSelectAgent={onSelectAgent}
+        onChangeConfigOption={onChangeConfigOption}
+        onManageAgents={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelectorAll("select")).toHaveLength(0);
+
+    // Trigger shows "Worker default" fallback instead of "Local only"
+    const trigger = screen.getByRole("button", { name: "Select agent" });
+    expect(trigger).toHaveTextContent("Worker default");
+    expect(screen.queryByRole("button", { name: "Local only" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Worker default" })).toBeInTheDocument();
+
+    // Probed remote agents appear in the left rail (not local agents)
+    expect(screen.queryByRole("button", { name: "Agent Antigravity" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Agent Remote Claude" }));
+    expect(onSelectAgent).toHaveBeenCalledWith("rem-claude");
+
+    // Once a remote agent is selected with probed models, models are selectable
+    rerender(
+      <UnifiedModelPicker
+        agents={agents}
+        selectedAgentId="rem-claude"
+        configOptions={configOptions}
+        workerNodeName="Build Linux"
+        remoteAgents={remoteAgents}
+        open={true}
+        onOpenChange={vi.fn()}
+        onSelectAgent={onSelectAgent}
+        onChangeConfigOption={onChangeConfigOption}
+        onManageAgents={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Opus 5.5" }));
+    expect(onChangeConfigOption).toHaveBeenCalledWith("model", "claude-opus-5-5");
+
+    // Can fall back to Worker default
+    fireEvent.click(screen.getByRole("button", { name: "Worker default" }));
+    expect(onSelectAgent).toHaveBeenCalledWith("");
+  });
 });

@@ -44,6 +44,8 @@ export interface Skill {
   created_at: string;
 }
 
+export type RemoteSyncMode = "existing_path" | "git_bundle" | "none";
+
 export interface Session {
   id: string;
   project_id: string | null;
@@ -56,8 +58,30 @@ export interface Session {
   enabled_mcp_server_ids?: string | null;
   pending_context_mode?: ContextTransferMode | string | null;
   pending_context_payload?: string | null;
+  worker_node_id?: string | null;
+  remote_session_id?: string | null;
+  remote_working_dir?: string | null;
+  remote_sync_mode?: RemoteSyncMode | string | null;
+  remote_agent_connection_id?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface CreateSessionWorkerOptions {
+  workerNodeId?: string | null;
+  remoteWorkingDir?: string | null;
+  remoteSyncMode?: RemoteSyncMode | string | null;
+  saveProjectMapping?: boolean | null;
+}
+
+export interface HandoffSessionWorkerInput {
+  sessionId: string;
+  targetWorkerNodeId?: string | null;
+  remoteWorkingDir?: string | null;
+  remoteSyncMode?: RemoteSyncMode | string | null;
+  agentConnectionId?: string | null;
+  contextMode?: ContextTransferMode | string | null;
+  saveProjectMapping?: boolean | null;
 }
 
 export type ContextTransferMode = "recent" | "full" | "compacted" | "fresh";
@@ -929,6 +953,10 @@ export interface TeamworkRun {
   status: TeamworkRunStatus | string;
   config_json: string;
   error?: string | null;
+  worker_node_id?: string | null;
+  remote_run_id?: string | null;
+  remote_session_id?: string | null;
+  execution_mode?: "local" | "remote_native" | "remote_fallback" | string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1035,6 +1063,9 @@ export interface StartTeamworkRunInput {
   autoMergeWorktrees?: boolean;
   autoRoles?: boolean;
   inheritedConfigOptions?: Record<string, string>;
+  workerNodeId?: string | null;
+  remoteWorkingDir?: string | null;
+  remoteSyncMode?: RemoteSyncMode | string | null;
 }
 
 export interface UpsertTeamworkTaskInput {

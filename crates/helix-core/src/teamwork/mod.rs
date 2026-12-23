@@ -1,6 +1,7 @@
 pub mod engine;
 pub mod executor;
 pub mod mcp;
+pub mod remote_run;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -122,6 +123,12 @@ pub struct TeamworkRun {
     pub status: String,
     pub config_json: String,
     pub error: Option<String>,
+    #[serde(default)]
+    pub worker_node_id: Option<String>,
+    #[serde(default)]
+    pub remote_run_id: Option<String>,
+    #[serde(default)]
+    pub remote_session_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -703,10 +710,12 @@ pub async fn apply_auto_generated_roles(
         return Ok(run);
     }
 
-    let session_agent_id = crate::service::get_session(db, run.session_id.clone())
+    let session = crate::service::get_session(db, run.session_id.clone())
         .await
-        .ok()
-        .and_then(|s| s.agent_connection_id)
+        .ok();
+    let session_agent_id = session
+        .as_ref()
+        .and_then(|s| s.agent_connection_id.clone())
         .or_else(|| {
             cfg.roles
                 .iter()
@@ -714,12 +723,39 @@ pub async fn apply_auto_generated_roles(
                 .and_then(|r| r.agent_connection_id.clone())
         });
 
-    let changed = merge_auto_generated_roles(
+    let mut changed = merge_auto_generated_roles(
         &mut cfg,
         incoming_roles,
         task_assigned_roles,
         session_agent_id,
     );
+
+    // If this local run is a container_profile fallback for a remote-bound session,
+    // default any newly auto-generated non-planner roles to target that container worker node.
+    if let Some(node_id) = session
+        .as_ref()
+        .and_then(|s| s.worker_node_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(node) = crate::worker_nodes::get_worker_node(db, node_id).await {
+            if node.kind == crate::worker_nodes::WORKER_KIND_CONTAINER_PROFILE {
+                for role in &mut cfg.roles {
+                    if role.role != "planner"
+                        && role
+                            .target_node_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .is_none()
+                    {
+                        role.target_node_id = Some(node.id.clone());
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
     if !changed {
         return Ok(run);
     }

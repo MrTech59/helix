@@ -1732,13 +1732,39 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(Value::Null)
         }
         "create_session" => {
-            let res = service::create_session(
+            let worker_node_id = opt_str_arg(args, "workerNodeId");
+            let remote_working_dir = opt_str_arg(args, "remoteWorkingDir");
+            let remote_sync_mode = opt_str_arg(args, "remoteSyncMode");
+            let save_project_mapping = args.get("saveProjectMapping").and_then(|v| v.as_bool());
+            let worker_opts = if worker_node_id.is_some()
+                || remote_working_dir.is_some()
+                || remote_sync_mode.is_some()
+                || save_project_mapping.is_some()
+            {
+                Some(helix_core::worker::CreateSessionWorkerOptions {
+                    worker_node_id,
+                    remote_working_dir,
+                    remote_sync_mode,
+                    save_project_mapping,
+                })
+            } else {
+                None
+            };
+            let res = service::create_session_with_worker(
                 db,
                 opt_str_arg(args, "projectId"),
                 str_arg(args, "title")?,
                 opt_str_arg(args, "agentConnectionId"),
+                worker_opts,
             )
             .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "handoff_session_worker" => {
+            let raw = args.get("input").cloned().unwrap_or_else(|| args.clone());
+            let input: helix_core::worker::HandoffSessionWorkerInput =
+                serde_json::from_value(raw).map_err(|e| e.to_string())?;
+            let res = service::handoff_session_worker(db, acp, input).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "list_sessions_for_project" => {
@@ -2128,22 +2154,30 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(Value::Null)
         }
         "cancel_prompt" => {
-            service::cancel_prompt(sink, acp, str_arg(args, "sessionId")?).await?;
+            service::cancel_prompt_for_session(sink, Some(db), acp, str_arg(args, "sessionId")?)
+                .await?;
             Ok(Value::Null)
         }
         "list_session_workspace_files" => {
-            let res = service::list_session_workspace_files(
+            let res = service::list_session_workspace_files_with_manager(
                 db,
+                acp,
                 str_arg(args, "sessionId")?,
                 opt_str_arg(args, "query"),
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "list_directory_workspace_files" => {
+            let dir = str_arg(args, "dir")?;
+            let q = opt_str_arg(args, "query");
+            let res = service::list_directory_workspace_files(&dir, q.as_deref());
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "list_session_remote_directory" => {
-            let res = service::list_session_remote_directory_with_secrets(
+            let res = service::list_session_remote_directory_with_manager(
                 db,
-                Some(&state.acp_manager.secret_store),
+                acp,
                 str_arg(args, "sessionId")?,
                 opt_str_arg(args, "path"),
             )
@@ -2151,23 +2185,48 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "read_session_workspace_file" => {
-            let res = service::read_session_workspace_file_with_secrets(
+            let res = service::read_session_workspace_file_with_manager(
                 db,
-                Some(&state.acp_manager.secret_store),
+                acp,
                 str_arg(args, "sessionId")?,
                 str_arg(args, "path")?,
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "read_workspace_file_for_dir" => {
+            let res = service::read_workspace_file_for_dir(
+                &str_arg(args, "dir")?,
+                &str_arg(args, "path")?,
+            )?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "read_session_workspace_file_for_download" => {
-            let res = service::read_session_workspace_file_for_download_with_secrets(
+            let res = service::read_session_workspace_file_for_download_with_manager(
                 db,
-                Some(&state.acp_manager.secret_store),
+                acp,
                 str_arg(args, "sessionId")?,
                 str_arg(args, "path")?,
             )
             .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "read_workspace_file_for_download_for_dir" => {
+            let res = service::read_workspace_file_for_download_for_dir(
+                &str_arg(args, "dir")?,
+                &str_arg(args, "path")?,
+            )?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_session_git_diff" => {
+            let res = service::get_session_git_diff(db, acp, str_arg(args, "sessionId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_directory_git_diff" => {
+            let dir = str_arg(args, "dir")?;
+            let res = tokio::task::spawn_blocking(move || service::get_directory_git_diff(&dir))
+                .await
+                .map_err(|e| format!("Git diff task failed: {}", e))??;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "send_prompt" => {
@@ -2340,12 +2399,21 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "commit_session_changes" => {
-            let res = service::commit_session_changes(
+            let res = service::commit_session_changes_with_manager(
                 db,
+                acp,
                 str_arg(args, "sessionId")?,
                 str_arg(args, "message")?,
             )
             .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "commit_directory_changes" => {
+            let dir = str_arg(args, "dir")?;
+            let msg = str_arg(args, "message")?;
+            let res = tokio::task::spawn_blocking(move || service::commit_directory_changes(&dir, &msg))
+                .await
+                .map_err(|e| format!("Commit task failed: {}", e))??;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         // Memory
@@ -2718,15 +2786,17 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "pty_list" => {
-            let res = service::pty_list(&state.acp_manager, opt_str_arg(args, "sessionId"))?;
+            let res = service::pty_list_async(&state.acp_manager, opt_str_arg(args, "sessionId"))
+                .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "pty_write" => {
-            service::pty_write(
+            service::pty_write_async(
                 &state.acp_manager,
                 str_arg(args, "ptyId")?,
                 str_arg(args, "data")?,
-            )?;
+            )
+            .await?;
             Ok(Value::Null)
         }
         "pty_resize" => {
@@ -2736,15 +2806,18 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let rows = opt_usize_arg(args, "rows")?
                 .and_then(|n| u16::try_from(n).ok())
                 .ok_or_else(|| "missing required integer key rows".to_string())?;
-            service::pty_resize(&state.acp_manager, str_arg(args, "ptyId")?, cols, rows)?;
+            service::pty_resize_async(&state.acp_manager, str_arg(args, "ptyId")?, cols, rows)
+                .await?;
             Ok(Value::Null)
         }
         "pty_get_scrollback" => {
-            let res = service::pty_get_scrollback(&state.acp_manager, str_arg(args, "ptyId")?)?;
+            let res =
+                service::pty_get_scrollback_async(&state.acp_manager, str_arg(args, "ptyId")?)
+                    .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "pty_close" => {
-            service::pty_close(&state.acp_manager, str_arg(args, "ptyId")?)?;
+            service::pty_close_async(&state.acp_manager, str_arg(args, "ptyId")?).await?;
             Ok(Value::Null)
         }
         // Session fork, FTS5 search & conversation tags
@@ -3374,12 +3447,12 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let input: helix_core::teamwork::StartTeamworkRunInput =
                 serde_json::from_value(args.get("input").cloned().unwrap_or(Value::Null))
                     .map_err(|e| e.to_string())?;
-            let res = helix_core::teamwork::engine::start_teamwork_run(
+            let res = Box::pin(helix_core::teamwork::engine::start_teamwork_run(
                 Some(state.event_sink.clone()),
                 db.clone(),
                 acp.clone(),
                 input,
-            )
+            ))
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
@@ -3395,17 +3468,25 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "list_teamwork_runs_for_session" => {
-            let res = helix_core::teamwork::list_teamwork_runs_for_session(
-                db,
-                str_arg(args, "sessionId")?,
+            let res = Box::pin(
+                helix_core::teamwork::remote_run::list_teamwork_runs_for_session_live(
+                    Some(state.event_sink.clone()),
+                    db,
+                    acp,
+                    str_arg(args, "sessionId")?,
+                ),
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "get_teamwork_run_snapshot" => {
-            let res =
-                helix_core::teamwork::get_teamwork_run_snapshot(db, str_arg(args, "runId")?)
-                    .await?;
+            let res = Box::pin(helix_core::teamwork::remote_run::get_teamwork_run_snapshot_live(
+                Some(state.event_sink.clone()),
+                db,
+                acp,
+                str_arg(args, "runId")?,
+            ))
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "approve_teamwork_run" => {
@@ -3442,12 +3523,13 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let task: helix_core::teamwork::UpsertTeamworkTaskInput =
                 serde_json::from_value(args.get("task").cloned().unwrap_or(Value::Null))
                     .map_err(|e| e.to_string())?;
-            let res = helix_core::teamwork::upsert_teamwork_tasks(
-                db,
+            let res = Box::pin(helix_core::teamwork::remote_run::upsert_teamwork_task_live(
                 Some(&state.event_sink),
+                db,
+                acp,
                 str_arg(args, "runId")?,
-                vec![task],
-            )
+                task,
+            ))
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
@@ -3455,21 +3537,23 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let patch: helix_core::teamwork::UpdateTeamworkTaskPatch =
                 serde_json::from_value(args.get("patch").cloned().unwrap_or(Value::Null))
                     .map_err(|e| e.to_string())?;
-            let res = helix_core::teamwork::update_teamwork_task(
-                db,
+            let res = Box::pin(helix_core::teamwork::remote_run::update_teamwork_task_live(
                 Some(&state.event_sink),
+                db,
+                acp,
                 str_arg(args, "taskId")?,
                 patch,
-            )
+            ))
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "delete_teamwork_task" => {
-            helix_core::teamwork::delete_teamwork_task(
-                db,
+            Box::pin(helix_core::teamwork::remote_run::delete_teamwork_task_live(
                 Some(&state.event_sink),
+                db,
+                acp,
                 str_arg(args, "taskId")?,
-            )
+            ))
             .await?;
             Ok(Value::Null)
         }
@@ -3523,27 +3607,75 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "add_teamwork_note" => {
-            let res = helix_core::teamwork::add_teamwork_note(
-                db,
+            let res = Box::pin(helix_core::teamwork::remote_run::add_teamwork_note_live(
                 Some(&state.event_sink),
+                db,
+                acp,
                 str_arg(args, "runId")?,
                 opt_str_arg(args, "taskId"),
-                "user".to_string(),
-                "User".to_string(),
                 str_arg(args, "kind")?,
                 str_arg(args, "content")?,
-            )
+            ))
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "merge_teamwork_task_worktree" => {
-            let res = helix_core::teamwork::engine::merge_teamwork_task_worktree(
-                Some(&state.event_sink),
-                db,
-                str_arg(args, "taskId")?,
+            let res = Box::pin(
+                helix_core::teamwork::remote_run::merge_teamwork_task_worktree_live(
+                    Some(&state.event_sink),
+                    db,
+                    acp,
+                    str_arg(args, "taskId")?,
+                ),
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "prepare_remote_workspace_from_bundle" => {
+            let working_dir = str_arg(args, "workingDir")?;
+            let remote_task_id = str_arg(args, "remoteTaskId")?;
+            let bundle_id = opt_str_arg(args, "bundleId");
+            let commit_sha = opt_str_arg(args, "commitSha");
+
+            let bundle_path = state
+                .peer_workers
+                .take_pushed_bundle_path(&remote_task_id, bundle_id.as_deref())
+                .await?;
+
+            let wd = working_dir.clone();
+            let expected_sha = commit_sha.clone();
+            let bp = bundle_path.clone();
+            let resolved_sha = tokio::task::spawn_blocking(move || -> Result<String, String> {
+                std::fs::create_dir_all(&wd)
+                    .map_err(|e| format!("Failed to create remote working dir '{}': {}", wd, e))?;
+                let sha = helix_core::worker::fetch_git_bundle(
+                    &wd,
+                    &bp,
+                    expected_sha.as_deref(),
+                )?;
+                let checkout = std::process::Command::new("git")
+                    .current_dir(&wd)
+                    .env("GIT_TERMINAL_PROMPT", "0")
+                    .args(["checkout", "-B", "helix-remote-workspace", &sha])
+                    .output()
+                    .map_err(|e| format!("Failed to run git checkout: {}", e))?;
+                if !checkout.status.success() {
+                    return Err(format!(
+                        "git checkout failed in '{}': {}",
+                        wd,
+                        String::from_utf8_lossy(&checkout.stderr)
+                    ));
+                }
+                Ok(sha)
+            })
+            .await
+            .map_err(|e| format!("Bundle materialization panicked: {}", e))??;
+            let _ = tokio::fs::remove_file(&bundle_path).await;
+
+            Ok(json!({
+                "workingDir": working_dir,
+                "commitSha": resolved_sha,
+            }))
         }
         "list_source_control_configs" => {
             let res = service::list_source_control_configs(db).await?;
@@ -3827,7 +3959,13 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "get_session_git_branch" => {
-            let res = service::get_session_git_branch(db, str_arg(args, "sessionId")?).await?;
+            let res =
+                service::get_session_git_branch_with_manager(db, acp, str_arg(args, "sessionId")?)
+                    .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_directory_git_branch" => {
+            let res = service::get_directory_git_branch(&str_arg(args, "dir")?);
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "push_session_git_branch" => {
@@ -3868,8 +4006,9 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "revert_diff_file" => {
-            let res = service::revert_diff_file(
+            let res = service::revert_diff_file_with_manager(
                 db,
+                acp,
                 opt_str_arg(args, "sessionId"),
                 opt_str_arg(args, "projectId"),
                 str_arg(args, "filePath")?,
@@ -3878,10 +4017,28 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "revert_diff_hunk" => {
-            let res = service::revert_diff_hunk(
+            let res = service::revert_diff_hunk_with_manager(
                 db,
+                acp,
                 opt_str_arg(args, "sessionId"),
                 opt_str_arg(args, "projectId"),
+                str_arg(args, "filePath")?,
+                str_arg(args, "hunkPatch")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "revert_directory_diff_file" => {
+            let res = service::revert_directory_diff_file(
+                str_arg(args, "dir")?,
+                str_arg(args, "filePath")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "revert_directory_diff_hunk" => {
+            let res = service::revert_directory_diff_hunk(
+                str_arg(args, "dir")?,
                 str_arg(args, "filePath")?,
                 str_arg(args, "hunkPatch")?,
             )
@@ -4310,7 +4467,7 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                     .ok_or_else(|| "Missing input".to_string())?,
             )
             .map_err(|e| e.to_string())?;
-            let res = service::delegate_remote_task(sink, db, acp, input).await?;
+            let res = Box::pin(service::delegate_remote_task(sink, db, acp, input)).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "list_remote_delegations" => {

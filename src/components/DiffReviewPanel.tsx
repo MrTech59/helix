@@ -19,10 +19,12 @@ import {
   MessageSquareText,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Scissors,
   Search,
   Send,
+  Server,
   Sparkles,
   Trash2,
   UnfoldVertical,
@@ -30,6 +32,7 @@ import {
   X,
 } from "lucide-react";
 import type { FileChangeEntry, WorktreeCheckpoint } from "../types";
+import { getWorkerKindStyle } from "./SessionWorkerPill";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { cn } from "../lib/utils";
@@ -310,6 +313,11 @@ interface DiffReviewPanelProps {
   checkpoints?: WorktreeCheckpoint[];
   onRequestRestoreCheckpoint?: (checkpoint: WorktreeCheckpoint) => void;
   onCreateCheckpoint?: () => Promise<void>;
+  remoteWorkerName?: string | null;
+  remoteWorkerKind?: string | null;
+  remoteWorkingDir?: string | null;
+  onRefresh?: () => Promise<void> | void;
+  isRefreshing?: boolean;
 }
 
 interface ActiveLineSelection {
@@ -367,6 +375,11 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   checkpoints,
   onRequestRestoreCheckpoint,
   onCreateCheckpoint,
+  remoteWorkerName = null,
+  remoteWorkerKind = null,
+  remoteWorkingDir = null,
+  onRefresh,
+  isRefreshing = false,
 }) => {
   const [viewedFiles, setViewedFiles] = useState<Record<string, boolean>>(() =>
     loadViewedFiles(reviewScopeKey),
@@ -485,9 +498,59 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   if (changes.length === 0) {
     return (
       <div className="flex h-full flex-col gap-3 p-4 text-xs">
+        {remoteWorkerName && (
+          <div
+            data-testid="diff-remote-worker-banner"
+            className={cn(
+              "flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px]",
+              getWorkerKindStyle(remoteWorkerKind).banner,
+            )}
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Server className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="font-medium truncate">{remoteWorkerName}</span>
+              {remoteWorkingDir && (
+                <span
+                  className="font-mono text-[10px] opacity-80 truncate"
+                  title={remoteWorkingDir}
+                >
+                  · {remoteWorkingDir}
+                </span>
+              )}
+            </div>
+            {onRefresh && (
+              <button
+                type="button"
+                aria-label="Refresh git diff"
+                disabled={isRefreshing}
+                onClick={() => void onRefresh()}
+                className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 disabled:opacity-50 shrink-0"
+              >
+                <RefreshCw
+                  className={cn("h-3 w-3", isRefreshing && "animate-spin")}
+                />
+              </button>
+            )}
+          </div>
+        )}
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-muted-foreground">
           <FileDiff className="h-6 w-6 opacity-50" />
           <p>{emptyMessage}</p>
+          {onRefresh && !remoteWorkerName && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={isRefreshing}
+              onClick={() => void onRefresh()}
+              className="mt-1 gap-1.5"
+            >
+              <RefreshCw
+                className={cn("h-3 w-3", isRefreshing && "animate-spin")}
+              />
+              <span>Refresh diff</span>
+            </Button>
+          )}
         </div>
         {checkpoints && checkpoints.length > 0 && onRequestRestoreCheckpoint && (
           <div
@@ -599,6 +662,41 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
 
   return (
     <div className="flex flex-col gap-2.5 p-2.5 text-xs min-w-0">
+      {remoteWorkerName && (
+        <div
+          data-testid="diff-remote-worker-banner"
+          className={cn(
+            "flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px]",
+            getWorkerKindStyle(remoteWorkerKind).banner,
+          )}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Server className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="font-medium truncate">{remoteWorkerName}</span>
+            {remoteWorkingDir && (
+              <span
+                className="font-mono text-[10px] opacity-80 truncate"
+                title={remoteWorkingDir}
+              >
+                · {remoteWorkingDir}
+              </span>
+            )}
+          </div>
+          {onRefresh && (
+            <button
+              type="button"
+              aria-label="Refresh git diff"
+              disabled={isRefreshing}
+              onClick={() => void onRefresh()}
+              className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 disabled:opacity-50 shrink-0"
+            >
+              <RefreshCw
+                className={cn("h-3 w-3", isRefreshing && "animate-spin")}
+              />
+            </button>
+          )}
+        </div>
+      )}
       {/* Header summary + Viewed progress + Controls */}
       <div className="rounded-md border border-border/70 bg-muted/40 px-2.5 py-2 md:py-1.5 space-y-1.5">
         <div className="flex items-center justify-between gap-2 flex-wrap">

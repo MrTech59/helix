@@ -34,6 +34,7 @@ import type {
   CreatePullRequestInput,
   CreateQueuedTaskFromIssueInput,
   CreateQueuedTaskInput,
+  CreateSessionWorkerOptions,
   CronPreviewResult,
   CrossProjectPullRequestFilter,
   CrossProjectPullRequestPage,
@@ -60,6 +61,7 @@ import type {
   GeneratedPrDraft,
   GenerateTeamPresetInput,
   GeneratedTeamPreset,
+  HandoffSessionWorkerInput,
   HindsightBank,
   ImportExternalSessionItem,
   ImportExternalSessionsResult,
@@ -299,12 +301,33 @@ export const createSession = (
   projectId: string | null,
   title: string,
   agentConnectionId?: string,
+  workerOptions?: CreateSessionWorkerOptions,
 ): Promise<Session> =>
   invoke("create_session", {
     projectId,
     title,
     agentConnectionId: agentConnectionId ?? null,
+    ...(workerOptions?.workerNodeId !== undefined
+      ? { workerNodeId: workerOptions.workerNodeId }
+      : {}),
+    ...(workerOptions?.remoteWorkingDir !== undefined
+      ? { remoteWorkingDir: workerOptions.remoteWorkingDir }
+      : {}),
+    ...(workerOptions?.remoteSyncMode !== undefined
+      ? { remoteSyncMode: workerOptions.remoteSyncMode }
+      : {}),
+    ...(workerOptions?.saveProjectMapping !== undefined
+      ? { saveProjectMapping: workerOptions.saveProjectMapping }
+      : {}),
   });
+
+export const handoffSessionWorker = (
+  input: HandoffSessionWorkerInput,
+): Promise<Session> => invoke("handoff_session_worker", { input });
+
+export const getSessionGitDiff = (
+  sessionId: string,
+): Promise<FileChangeEntry[]> => invoke("get_session_git_diff", { sessionId });
 
 export const listSessionsForProject = (projectId: string): Promise<Session[]> =>
   invoke("list_sessions_for_project", { projectId });

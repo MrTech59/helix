@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowUp,
   Eye,
@@ -16,6 +17,7 @@ import {
 } from "lucide-react";
 import { createDirectory, listFilesystemEntries } from "../api";
 import { getActiveRemoteBackend } from "../backend";
+import { browseRemoteWorkerDirectory } from "../projectSyncApi";
 import type { FilesystemEntry, FilesystemRoot } from "../types";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -24,6 +26,8 @@ export interface RemotePathPickerModalProps {
   mode: "directory" | "file";
   initialPath?: string;
   title?: string;
+  workerNodeId?: string;
+  workerNodeName?: string;
   onSelect: (path: string) => void;
   onClose: () => void;
 }
@@ -32,6 +36,8 @@ export default function RemotePathPickerModal({
   mode,
   initialPath,
   title,
+  workerNodeId,
+  workerNodeName,
   onSelect,
   onClose,
 }: RemotePathPickerModalProps) {
@@ -59,10 +65,12 @@ export default function RemotePathPickerModal({
       setIsLoading(true);
       setError(null);
       try {
-        const res = await listFilesystemEntries(targetPath, {
-          includeFiles,
-          showHidden: hidden,
-        });
+        const res = workerNodeId
+          ? await browseRemoteWorkerDirectory(workerNodeId, targetPath)
+          : await listFilesystemEntries(targetPath, {
+              includeFiles,
+              showHidden: hidden,
+            });
         setCurrentPath(res.currentPath);
         setPathInput(res.currentPath);
         setParentPath(res.parentPath);
@@ -74,10 +82,12 @@ export default function RemotePathPickerModal({
         // If an invalid initialPath was passed on first load, fall back to server home
         if (targetPath && !currentPath) {
           try {
-            const fallback = await listFilesystemEntries(undefined, {
-              includeFiles,
-              showHidden: hidden,
-            });
+            const fallback = workerNodeId
+              ? await browseRemoteWorkerDirectory(workerNodeId, undefined)
+              : await listFilesystemEntries(undefined, {
+                  includeFiles,
+                  showHidden: hidden,
+                });
             setCurrentPath(fallback.currentPath);
             setPathInput(fallback.currentPath);
             setParentPath(fallback.parentPath);
@@ -97,7 +107,7 @@ export default function RemotePathPickerModal({
         setIsLoading(false);
       }
     },
-    [currentPath, includeFiles, showHidden],
+    [currentPath, includeFiles, showHidden, workerNodeId],
   );
 
   useEffect(() => {
@@ -172,7 +182,7 @@ export default function RemotePathPickerModal({
       ? "Browse Remote Folders"
       : "Browse Remote Files");
 
-  return (
+  const modalContent = (
     <div
       className="fixed inset-0 z-[70] bg-black/65 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
       role="dialog"
@@ -194,9 +204,11 @@ export default function RemotePathPickerModal({
                 {modalTitle}
               </h2>
               <p className="text-xs text-muted-foreground mt-0.5 truncate">
-                {remoteBackend
-                  ? `Browsing filesystem on ${remoteBackend.name}`
-                  : "Browsing server filesystem"}
+                {workerNodeId
+                  ? `Browsing filesystem on ${workerNodeName || "remote worker"}`
+                  : remoteBackend
+                    ? `Browsing filesystem on ${remoteBackend.name}`
+                    : "Browsing server filesystem"}
               </p>
             </div>
           </div>
@@ -299,23 +311,25 @@ export default function RemotePathPickerModal({
                   className="h-7 w-32 sm:w-40 pl-6.5 text-xs"
                 />
               </div>
-              <Button
-                type="button"
-                variant={showHidden ? "secondary" : "ghost"}
-                size="sm"
-                aria-label="Toggle hidden files"
-                title={showHidden ? "Hide dotfiles" : "Show dotfiles"}
-                onClick={handleToggleHidden}
-                className="h-7 px-2 text-xs gap-1"
-              >
-                {showHidden ? (
-                  <Eye className="h-3.5 w-3.5" />
-                ) : (
-                  <EyeOff className="h-3.5 w-3.5" />
-                )}
-                <span className="hidden sm:inline">Hidden</span>
-              </Button>
-              {mode === "directory" && (
+              {!workerNodeId && (
+                <Button
+                  type="button"
+                  variant={showHidden ? "secondary" : "ghost"}
+                  size="sm"
+                  aria-label="Toggle hidden files"
+                  title={showHidden ? "Hide dotfiles" : "Show dotfiles"}
+                  onClick={handleToggleHidden}
+                  className="h-7 px-2 text-xs gap-1"
+                >
+                  {showHidden ? (
+                    <Eye className="h-3.5 w-3.5" />
+                  ) : (
+                    <EyeOff className="h-3.5 w-3.5" />
+                  )}
+                  <span className="hidden sm:inline">Hidden</span>
+                </Button>
+              )}
+              {mode === "directory" && !workerNodeId && (
                 <Button
                   type="button"
                   variant="outline"
@@ -474,4 +488,8 @@ export default function RemotePathPickerModal({
       </div>
     </div>
   );
+
+  return typeof document !== "undefined"
+    ? createPortal(modalContent, document.body)
+    : modalContent;
 }

@@ -364,7 +364,7 @@ pub async fn reconcile_interrupted_teamwork_runs(
     sink: Option<&Arc<dyn EventSink>>,
 ) -> Result<TeamworkReconcileSummary, String> {
     let candidates: Vec<TeamworkRun> = query_as(
-        "SELECT * FROM teamwork_runs WHERE status IN ('planning', 'running', 'synthesizing', 'paused') ORDER BY created_at ASC",
+        "SELECT * FROM teamwork_runs WHERE status IN ('planning', 'running', 'synthesizing', 'paused') AND remote_run_id IS NULL ORDER BY created_at ASC",
     )
     .fetch_all(db)
     .await
@@ -860,8 +860,38 @@ pub async fn start_teamwork_run(
     if goal.is_empty() {
         return Err("Goal prompt cannot be empty".to_string());
     }
-    let _ = service::get_session(&db, input.session_id.clone()).await?;
-    let cfg = resolve_run_config(&db, &input).await?;
+    let session = service::get_session(&db, input.session_id.clone()).await?;
+    let mut cfg = resolve_run_config(&db, &input).await?;
+    let mut container_fallback_note: Option<String> = None;
+
+    if let Some(worker_node_id) = session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let node = crate::worker_nodes::get_worker_node(&db, worker_node_id).await?;
+        if super::remote_run::is_remote_native_worker_kind(&node.kind) {
+            return Box::pin(super::remote_run::start_remote_native_teamwork_run(
+                sink,
+                db,
+                acp_manager,
+                &session,
+                &node,
+                &input,
+                &cfg,
+            ))
+            .await;
+        }
+        if node.kind == crate::worker_nodes::WORKER_KIND_CONTAINER_PROFILE {
+            super::remote_run::apply_container_fallback_role_targets(&mut cfg, &node.id);
+            container_fallback_note = Some(format!(
+                "Container worker '{}' does not host a persistent Teamwork coordinator; running Teamwork coordinator locally with worker roles targeting '{}'.",
+                node.name, node.name
+            ));
+        }
+    }
+
     validate_teamwork_agents(&db, &input.session_id, &cfg).await?;
     let cfg_json = serde_json::to_string(&cfg).map_err(|e| e.to_string())?;
 
@@ -883,6 +913,20 @@ pub async fn start_teamwork_run(
 
     let run = get_teamwork_run(&db, &run_id).await?;
     emit_run_updated(sink.as_ref(), &run);
+
+    if let Some(note_content) = container_fallback_note {
+        let _ = add_teamwork_note(
+            &db,
+            sink.as_ref(),
+            run_id.clone(),
+            None,
+            "system".to_string(),
+            "Orchestrator".to_string(),
+            "status".to_string(),
+            note_content,
+        )
+        .await;
+    }
 
     // Bind parent session as Planner and clear stale cached ACP client so helix-teamwork MCP attaches
     acp_manager
@@ -960,7 +1004,7 @@ async fn run_planner_phase(
     .await;
 
     let planner_prompt = build_planner_prompt(&goal, &cfg);
-    if let Err(err) = service::send_prompt(
+    if let Err(err) = service::send_local_prompt(
         sink.clone(),
         &db,
         &acp_manager,
@@ -1064,6 +1108,9 @@ pub async fn resume_teamwork_run(
 ) -> Result<TeamworkRun, String> {
     ensure_teamwork_mcp_attached(&db, sink.as_ref(), &acp_manager).await;
     let run = get_teamwork_run(&db, &run_id).await?;
+    if super::remote_run::is_remote_native_run(&run) {
+        return super::remote_run::proxy_resume_remote_run(sink, db, acp_manager, &run).await;
+    }
     if run.status == "completed" || run.status == "cancelled" {
         return Err(format!(
             "Run cannot be resumed from status '{}'",
@@ -1267,6 +1314,9 @@ pub async fn approve_teamwork_run(
 ) -> Result<TeamworkRun, String> {
     ensure_teamwork_mcp_attached(&db, sink.as_ref(), &acp_manager).await;
     let run = get_teamwork_run(&db, &run_id).await?;
+    if super::remote_run::is_remote_native_run(&run) {
+        return super::remote_run::proxy_approve_remote_run(sink, db, acp_manager, &run).await;
+    }
     if run.status == "paused" {
         return resume_teamwork_run(sink, db, acp_manager, run_id).await;
     }
@@ -1342,6 +1392,16 @@ pub async fn refine_teamwork_plan(
     }
 
     let run = get_teamwork_run(&db, &run_id).await?;
+    if super::remote_run::is_remote_native_run(&run) {
+        return super::remote_run::proxy_refine_remote_plan(
+            sink,
+            db,
+            acp_manager,
+            &run,
+            feedback_trimmed,
+        )
+        .await;
+    }
     if run.status != "awaiting_approval" && run.status != "paused" {
         return Err(format!(
             "Plan cannot be refined from status '{}'",
@@ -1426,7 +1486,7 @@ Instructions:
             roles = roles_desc,
         );
 
-        if let Err(err) = service::send_prompt(
+        if let Err(err) = service::send_local_prompt(
             sink.clone(),
             &db,
             &acp_manager,
@@ -1980,7 +2040,7 @@ Please provide a concise, clear final summary for the user covering what was imp
         run.goal_prompt, task_lines, artifacts_section
     );
 
-    let _ = service::send_prompt(
+    let _ = service::send_local_prompt(
         sink.cloned(),
         db,
         acp_manager,
@@ -2013,6 +2073,11 @@ pub async fn cancel_teamwork_run(
     acp_manager: Arc<AcpSessionManager>,
     run_id: String,
 ) -> Result<TeamworkRun, String> {
+    if let Ok(run) = get_teamwork_run(&db, &run_id).await {
+        if super::remote_run::is_remote_native_run(&run) {
+            return super::remote_run::proxy_cancel_remote_run(sink, db, acp_manager, &run).await;
+        }
+    }
     if let Some(tx) = acp_manager.teamwork_cancel_tokens.lock().await.get(&run_id) {
         let _ = tx.send(true);
     }
@@ -2053,6 +2118,21 @@ pub async fn retry_teamwork_task(
 ) -> Result<TeamworkTask, String> {
     ensure_teamwork_mcp_attached(&db, sink.as_ref(), &acp_manager).await;
     let existing = get_teamwork_task(&db, &task_id).await?;
+    if let Ok(run) = get_teamwork_run(&db, &existing.run_id).await {
+        if super::remote_run::is_remote_native_run(&run) {
+            return super::remote_run::proxy_retry_remote_task(
+                sink,
+                db,
+                acp_manager,
+                &run,
+                task_id,
+                assigned_role,
+                agent_connection_id,
+                config_options,
+            )
+            .await;
+        }
+    }
     let was_in_progress = existing.status == "in_progress";
     let old_worker_session_id = existing.worker_session_id.clone();
 
@@ -2158,6 +2238,19 @@ pub async fn update_teamwork_run_config(
     auto_merge_worktrees: Option<bool>,
 ) -> Result<TeamworkRun, String> {
     let run = get_teamwork_run(&db, &run_id).await?;
+    if super::remote_run::is_remote_native_run(&run) {
+        return super::remote_run::proxy_update_remote_run_config(
+            sink,
+            db,
+            acp_manager,
+            &run,
+            max_retries,
+            max_parallel_workers,
+            roles,
+            auto_merge_worktrees,
+        )
+        .await;
+    }
     let mut cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
     let mut normalized_retries: Option<i64> = None;
 
@@ -2333,6 +2426,12 @@ pub async fn skip_teamwork_task(
     task_id: String,
 ) -> Result<TeamworkTask, String> {
     let existing = get_teamwork_task(&db, &task_id).await?;
+    if let Ok(run) = get_teamwork_run(&db, &existing.run_id).await {
+        if super::remote_run::is_remote_native_run(&run) {
+            return super::remote_run::proxy_skip_remote_task(sink, db, acp_manager, &run, task_id)
+                .await;
+        }
+    }
     let was_in_progress = existing.status == "in_progress";
     let old_worker_session_id = existing.worker_session_id.clone();
 

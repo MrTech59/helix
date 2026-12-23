@@ -1677,4 +1677,92 @@ describe("ProjectSidebar", () => {
     await user.keyboard("{Enter}");
     expect(onCreateTag).toHaveBeenCalledWith("Urgent", expect.any(String));
   });
+
+  it("renders a compact worker badge on remote-bound sessions and strips ad-hoc (Linux) title suffixes", () => {
+    const workerNodes = [
+      {
+        id: "wn-linux",
+        name: "Linux Box",
+        kind: "remote_helix",
+        url: "https://linux.local:8443",
+        hasToken: true,
+        os: "linux",
+        labels: ["linux"],
+        configJson: "{}",
+        enabled: true,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    const sessionsWithRemote: Record<string, Session[]> = {
+      p1: [
+        {
+          id: "s-remote",
+          project_id: "p1",
+          title: "Investigate crash (Linux)",
+          agent_connection_id: null,
+          acp_session_id: null,
+          worker_node_id: "wn-linux",
+          remote_working_dir: "/home/dev/alpha",
+          remote_sync_mode: "existing_path",
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+        {
+          id: "s-local",
+          project_id: "p1",
+          title: "Local refactor (Linux)",
+          agent_connection_id: "a1",
+          acp_session_id: null,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ],
+    };
+
+    localStorage.setItem(
+      "helix_sidebar_expanded_projects",
+      JSON.stringify(["p1"]),
+    );
+
+    render(
+      <ProjectSidebar
+        projects={sampleProjects}
+        sessionsByProject={sessionsWithRemote}
+        standaloneSessions={[]}
+        workerNodes={workerNodes}
+        selectedProjectId="p1"
+        openSessionIds={["s-remote"]}
+        focusedSessionId="s-remote"
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={false}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    // Remote-bound session displays compact worker badge and stripped title
+    expect(screen.getByTestId("sidebar-worker-badge-s-remote")).toHaveTextContent(
+      "Linux Box",
+    );
+    expect(screen.getByText("Investigate crash")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Investigate crash (Linux)"),
+    ).not.toBeInTheDocument();
+
+    // Local session does not render worker badge and keeps title verbatim
+    expect(
+      screen.queryByTestId("sidebar-worker-badge-s-local"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("Local refactor (Linux)")).toBeInTheDocument();
+  });
 });

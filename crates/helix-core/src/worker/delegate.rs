@@ -481,6 +481,8 @@ pub struct WorkerDelegationContext {
         Arc<tokio::sync::Mutex<HashMap<String, ActiveWorkerContainer>>>,
     pub remote_delegations: Arc<RemoteDelegationTracker>,
     pub active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
+    pub remote_session_cancels:
+        Arc<tokio::sync::Mutex<HashMap<String, super::remote_session::RemoteCancelTx>>>,
 }
 
 impl From<&AcpSessionManager> for WorkerDelegationContext {
@@ -491,6 +493,7 @@ impl From<&AcpSessionManager> for WorkerDelegationContext {
             active_worker_containers: Arc::clone(&mgr.active_worker_containers),
             remote_delegations: Arc::clone(&mgr.remote_delegations),
             active_turns: Arc::clone(&mgr.active_turns),
+            remote_session_cancels: Arc::clone(&mgr.remote_session_cancels),
         }
     }
 }
@@ -1001,6 +1004,7 @@ pub async fn delegate_remote_task_with_context(
         db,
         ctx.remote_delegations.clone(),
         ctx.active_turns.clone(),
+        ctx.remote_session_cancels.clone(),
         &parent_session,
         &node,
         &remote_task_id,
@@ -1052,6 +1056,14 @@ async fn stream_remote_delegation_events(
     tracker: Arc<RemoteDelegationTracker>,
     active_turn: ActiveTurnEntry,
     active_turn_guard: RemoteActiveTurnGuard,
+    remote_session_cancels: Arc<
+        tokio::sync::Mutex<HashMap<String, super::remote_session::RemoteCancelTx>>,
+    >,
+    cancel_tx: super::remote_session::RemoteCancelTx,
+    mut cancel_rx: super::remote_session::RemoteCancelRx,
+    peer_url: String,
+    peer_token: String,
+    peer_device_id: Option<String>,
     parent_session_id: String,
     child_session_id: String,
     title: String,
@@ -1074,8 +1086,25 @@ async fn stream_remote_delegation_events(
     let mut remote_working_dir: Option<String> = None;
 
     let (_, mut ws_rx) = ws_stream.split();
-    while let Some(msg_res) = ws_rx.next().await {
-        match msg_res {
+    loop {
+        tokio::select! {
+            biased;
+            Some(reply_tx) = cancel_rx.recv() => {
+                let mut waiters = vec![reply_tx];
+                waiters.extend(super::remote_session::drain_pending_cancel_requests(&mut cancel_rx));
+                let cancel_res = Box::pin(super::remote_session::send_remote_task_cancel_with_retry(
+                    &peer_url,
+                    &peer_token,
+                    peer_device_id.as_deref(),
+                    &node.name,
+                    &remote_task_id,
+                ))
+                .await;
+                super::remote_session::respond_all_cancels(waiters, cancel_res);
+            }
+            msg = ws_rx.next() => {
+                let Some(msg_res) = msg else { break };
+                match msg_res {
             Ok(WsMessage::Text(text)) => {
                 let Ok(envelope) = serde_json::from_str::<Value>(text.as_str()) else {
                     continue;
@@ -1185,6 +1214,20 @@ async fn stream_remote_delegation_events(
                             .filter(|s| !s.trim().is_empty())
                             .map(|s| s.to_string());
 
+                        if keep_alive && (remote_session_id.is_some() || remote_working_dir.is_some())
+                        {
+                            let now = Utc::now();
+                            let _ = query(
+                                "UPDATE sessions SET remote_session_id = COALESCE(?, remote_session_id), remote_working_dir = COALESCE(?, remote_working_dir), updated_at = ? WHERE id = ?",
+                            )
+                            .bind(&remote_session_id)
+                            .bind(&remote_working_dir)
+                            .bind(&now)
+                            .bind(&child_session_id)
+                            .execute(&db)
+                            .await;
+                        }
+
                         if keep_alive && append_keep_alive_note {
                             if let Some(ref rsid) = remote_session_id {
                                 let mut note = format!(
@@ -1218,18 +1261,34 @@ async fn stream_remote_delegation_events(
             }
             Ok(WsMessage::Close(_)) => break,
             Ok(_) => {}
-            Err(e) => {
-                if finished_error.is_none() {
-                    let msg = format!(
-                        "Lost connection to peer '{}' events stream: {}",
-                        node.name, e
-                    );
-                    finished_error = Some(msg);
+                    Err(e) => {
+                        if finished_error.is_none() {
+                            let msg = format!(
+                                "Lost connection to peer '{}' events stream: {}",
+                                node.name, e
+                            );
+                            finished_error = Some(msg);
+                        }
+                        break;
+                    }
                 }
-                break;
             }
         }
     }
+
+    {
+        let mut cancels = remote_session_cancels.lock().await;
+        if cancels
+            .get(&child_session_id)
+            .is_some_and(|existing| existing.same_channel(&cancel_tx))
+        {
+            cancels.remove(&child_session_id);
+        }
+    }
+    super::remote_session::respond_all_cancels(
+        super::remote_session::drain_pending_cancel_requests(&mut cancel_rx),
+        Ok(()),
+    );
 
     let recorded_tool_calls = active_turn
         .tool_calls
@@ -1357,6 +1416,9 @@ async fn execute_remote_delegation(
     db: &Db,
     tracker: Arc<RemoteDelegationTracker>,
     active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
+    remote_session_cancels: Arc<
+        tokio::sync::Mutex<HashMap<String, super::remote_session::RemoteCancelTx>>,
+    >,
     parent_session: &crate::models::Session,
     node: &worker_nodes::WorkerNode,
     remote_task_id: &str,
@@ -1377,12 +1439,22 @@ async fn execute_remote_delegation(
     .await?;
 
     let now = Utc::now();
-    let _ = query("UPDATE sessions SET parent_session_id = ?, updated_at = ? WHERE id = ?")
-        .bind(&parent_session.id)
-        .bind(&now)
-        .bind(&child_session.id)
-        .execute(db)
-        .await;
+    let sync_mode_val = if conn.sync_strategy == SYNC_STRATEGY_NONE {
+        crate::models::REMOTE_SYNC_MODE_EXISTING_PATH
+    } else {
+        crate::models::REMOTE_SYNC_MODE_GIT_BUNDLE
+    };
+    let _ = query(
+        "UPDATE sessions SET parent_session_id = ?, worker_node_id = ?, remote_working_dir = ?, remote_sync_mode = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(&parent_session.id)
+    .bind(&node.id)
+    .bind(&conn.remote_working_dir)
+    .bind(sync_mode_val)
+    .bind(&now)
+    .bind(&child_session.id)
+    .execute(db)
+    .await;
 
     let _ = service::create_message(
         db,
@@ -1640,6 +1712,12 @@ async fn execute_remote_delegation(
         active.insert(child_session.id.clone(), active_turn_entry.clone());
     }
 
+    let (cancel_tx, cancel_rx) = tokio::sync::mpsc::unbounded_channel();
+    remote_session_cancels
+        .lock()
+        .await
+        .insert(child_session.id.clone(), cancel_tx.clone());
+
     if input.detach {
         let session_id_ret = child_session.id.clone();
         let node_id_ret = node.id.clone();
@@ -1652,6 +1730,9 @@ async fn execute_remote_delegation(
         let node_bg = node.clone();
         let remote_task_id_bg = remote_task_id.to_string();
         let parent_session_id_bg = parent_session.id.clone();
+        let peer_url_bg = conn.peer_url.clone();
+        let peer_token_bg = conn.peer_token.clone();
+        let peer_device_id_bg = conn.peer_device_id.clone();
         tokio::spawn(async move {
             let _ = stream_remote_delegation_events(
                 sink,
@@ -1659,6 +1740,12 @@ async fn execute_remote_delegation(
                 tracker,
                 active_turn_entry,
                 active_turn_guard,
+                remote_session_cancels,
+                cancel_tx,
+                cancel_rx,
+                peer_url_bg,
+                peer_token_bg,
+                peer_device_id_bg,
                 parent_session_id_bg,
                 child_session.id,
                 base_title,
@@ -1690,12 +1777,18 @@ async fn execute_remote_delegation(
         });
     }
 
-    Ok(stream_remote_delegation_events(
+    Ok(Box::pin(stream_remote_delegation_events(
         sink,
         db.clone(),
         tracker,
         active_turn_entry,
         active_turn_guard,
+        remote_session_cancels,
+        cancel_tx,
+        cancel_rx,
+        conn.peer_url,
+        conn.peer_token,
+        conn.peer_device_id,
         parent_session.id.clone(),
         child_session.id,
         base_title,
@@ -1708,6 +1801,6 @@ async fn execute_remote_delegation(
         git_cleanup,
         ssh_guard,
         container_guard,
-    )
+    ))
     .await)
 }

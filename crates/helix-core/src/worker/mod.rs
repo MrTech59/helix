@@ -5,6 +5,7 @@ pub mod git_sync;
 pub mod mcp;
 pub mod peer;
 pub mod project_sync;
+pub mod remote_session;
 pub mod ssh;
 pub mod sync;
 pub mod tokens;
@@ -37,6 +38,10 @@ pub use git_sync::{
 pub use peer::{
     resolve_effective_permission_mode, resolve_run_working_dir, PeerWorkerManager, RemoteSyncSpec,
     RemoteTaskAccepted, RemoteTaskSpec,
+};
+pub use remote_session::{
+    handoff_session_worker, send_remote_bound_prompt, CreateSessionWorkerOptions,
+    HandoffSessionWorkerInput, RemotePtyManager, ResolvedPeerEndpoint,
 };
 pub use ssh::{
     allocate_local_loopback_port, build_ssh_launch_args, build_ssh_remote_launch_command,

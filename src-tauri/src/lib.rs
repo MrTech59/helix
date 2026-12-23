@@ -427,6 +427,8 @@ pub fn run() {
             commands::get_agent_skills_catalog_injection_enabled,
             commands::set_agent_skills_catalog_injection_enabled,
             commands::create_session,
+            commands::handoff_session_worker,
+            commands::get_session_git_diff,
             commands::list_sessions_for_project,
             commands::list_standalone_sessions,
             commands::get_session,

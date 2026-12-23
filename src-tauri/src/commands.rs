@@ -225,8 +225,36 @@ pub async fn create_session(
     project_id: Option<String>,
     title: String,
     agent_connection_id: Option<String>,
+    worker_node_id: Option<String>,
+    remote_working_dir: Option<String>,
+    remote_sync_mode: Option<String>,
+    save_project_mapping: Option<bool>,
 ) -> Result<Session, String> {
-    service::create_session(&db, project_id, title, agent_connection_id).await
+    let worker_opts = if worker_node_id.is_some()
+        || remote_working_dir.is_some()
+        || remote_sync_mode.is_some()
+        || save_project_mapping.is_some()
+    {
+        Some(helix_core::worker::CreateSessionWorkerOptions {
+            worker_node_id,
+            remote_working_dir,
+            remote_sync_mode,
+            save_project_mapping,
+        })
+    } else {
+        None
+    };
+    service::create_session_with_worker(&db, project_id, title, agent_connection_id, worker_opts)
+        .await
+}
+
+#[tauri::command]
+pub async fn handoff_session_worker(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    input: helix_core::worker::HandoffSessionWorkerInput,
+) -> Result<Session, String> {
+    service::handoff_session_worker(&db, &acp_manager, input).await
 }
 
 #[tauri::command]
@@ -782,10 +810,11 @@ pub async fn prune_worktree_checkpoints(
 #[tauri::command]
 pub async fn commit_session_changes(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
     message: String,
 ) -> Result<String, String> {
-    service::commit_session_changes(&db, session_id, message).await
+    service::commit_session_changes_with_manager(&db, &acp_manager, session_id, message).await
 }
 
 // Memory
@@ -1369,46 +1398,46 @@ pub async fn pty_create(
 }
 
 #[tauri::command]
-pub fn pty_list(
+pub async fn pty_list(
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: Option<String>,
 ) -> Result<Vec<helix_core::terminal::PtySessionInfo>, String> {
-    service::pty_list(&acp_manager, session_id)
+    service::pty_list_async(&acp_manager, session_id).await
 }
 
 #[tauri::command]
-pub fn pty_write(
+pub async fn pty_write(
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     pty_id: String,
     data: String,
 ) -> Result<(), String> {
-    service::pty_write(&acp_manager, pty_id, data)
+    service::pty_write_async(&acp_manager, pty_id, data).await
 }
 
 #[tauri::command]
-pub fn pty_resize(
+pub async fn pty_resize(
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     pty_id: String,
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
-    service::pty_resize(&acp_manager, pty_id, cols, rows)
+    service::pty_resize_async(&acp_manager, pty_id, cols, rows).await
 }
 
 #[tauri::command]
-pub fn pty_get_scrollback(
+pub async fn pty_get_scrollback(
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     pty_id: String,
 ) -> Result<helix_core::terminal::PtyScrollback, String> {
-    service::pty_get_scrollback(&acp_manager, pty_id)
+    service::pty_get_scrollback_async(&acp_manager, pty_id).await
 }
 
 #[tauri::command]
-pub fn pty_close(
+pub async fn pty_close(
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     pty_id: String,
 ) -> Result<(), String> {
-    service::pty_close(&acp_manager, pty_id)
+    service::pty_close_async(&acp_manager, pty_id).await
 }
 
 // Session fork, FTS5 search & conversation tags
@@ -2348,19 +2377,27 @@ pub async fn respond_permission(
 #[tauri::command]
 pub async fn cancel_prompt(
     app: AppHandle,
+    db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
 ) -> Result<(), String> {
-    service::cancel_prompt(Some(sink_for(&app)), &acp_manager, session_id).await
+    service::cancel_prompt_for_session(
+        Some(sink_for(&app)),
+        Some(&db),
+        &acp_manager,
+        session_id,
+    )
+    .await
 }
 
 #[tauri::command]
 pub async fn list_session_workspace_files(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
     query: Option<String>,
 ) -> Result<Vec<String>, String> {
-    service::list_session_workspace_files(&db, session_id, query).await
+    service::list_session_workspace_files_with_manager(&db, &acp_manager, session_id, query).await
 }
 
 #[tauri::command]
@@ -2370,13 +2407,7 @@ pub async fn list_session_remote_directory(
     session_id: String,
     path: Option<String>,
 ) -> Result<helix_core::service::SessionRemoteDirectoryListing, String> {
-    service::list_session_remote_directory_with_secrets(
-        &db,
-        Some(&acp_manager.secret_store),
-        session_id,
-        path,
-    )
-    .await
+    service::list_session_remote_directory_with_manager(&db, &acp_manager, session_id, path).await
 }
 
 #[tauri::command]
@@ -2386,13 +2417,7 @@ pub async fn read_session_workspace_file(
     session_id: String,
     path: String,
 ) -> Result<helix_core::service::WorkspaceFileContent, String> {
-    service::read_session_workspace_file_with_secrets(
-        &db,
-        Some(&acp_manager.secret_store),
-        session_id,
-        path,
-    )
-    .await
+    service::read_session_workspace_file_with_manager(&db, &acp_manager, session_id, path).await
 }
 
 #[tauri::command]
@@ -2415,13 +2440,22 @@ pub async fn read_session_workspace_file_for_download(
     session_id: String,
     path: String,
 ) -> Result<service::WorkspaceFileDownload, String> {
-    service::read_session_workspace_file_for_download_with_secrets(
+    service::read_session_workspace_file_for_download_with_manager(
         &db,
-        Some(&acp_manager.secret_store),
+        &acp_manager,
         session_id,
         path,
     )
     .await
+}
+
+#[tauri::command]
+pub async fn get_session_git_diff(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<Vec<service::FileChangeEntry>, String> {
+    service::get_session_git_diff(&db, &acp_manager, session_id).await
 }
 
 #[tauri::command]
@@ -2684,18 +2718,34 @@ pub async fn refine_teamwork_plan(
 
 #[tauri::command]
 pub async fn list_teamwork_runs_for_session(
+    app: AppHandle,
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
 ) -> Result<Vec<helix_core::teamwork::TeamworkRun>, String> {
-    helix_core::teamwork::list_teamwork_runs_for_session(&db, session_id).await
+    helix_core::teamwork::remote_run::list_teamwork_runs_for_session_live(
+        Some(sink_for(&app)),
+        &db,
+        acp_manager.inner(),
+        session_id,
+    )
+    .await
 }
 
 #[tauri::command]
 pub async fn get_teamwork_run_snapshot(
+    app: AppHandle,
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     run_id: String,
 ) -> Result<helix_core::teamwork::TeamworkRunSnapshot, String> {
-    helix_core::teamwork::get_teamwork_run_snapshot(&db, run_id).await
+    helix_core::teamwork::remote_run::get_teamwork_run_snapshot_live(
+        Some(sink_for(&app)),
+        &db,
+        acp_manager.inner(),
+        run_id,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2750,32 +2800,55 @@ pub async fn cancel_teamwork_run(
 pub async fn upsert_teamwork_task(
     app: AppHandle,
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     run_id: String,
     task: helix_core::teamwork::UpsertTeamworkTaskInput,
 ) -> Result<Vec<helix_core::teamwork::TeamworkTask>, String> {
     let sink = sink_for(&app);
-    helix_core::teamwork::upsert_teamwork_tasks(&db, Some(&sink), run_id, vec![task]).await
+    helix_core::teamwork::remote_run::upsert_teamwork_task_live(
+        Some(&sink),
+        &db,
+        acp_manager.inner(),
+        run_id,
+        task,
+    )
+    .await
 }
 
 #[tauri::command]
 pub async fn update_teamwork_task(
     app: AppHandle,
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     task_id: String,
     patch: helix_core::teamwork::UpdateTeamworkTaskPatch,
 ) -> Result<helix_core::teamwork::TeamworkTask, String> {
     let sink = sink_for(&app);
-    helix_core::teamwork::update_teamwork_task(&db, Some(&sink), task_id, patch).await
+    helix_core::teamwork::remote_run::update_teamwork_task_live(
+        Some(&sink),
+        &db,
+        acp_manager.inner(),
+        task_id,
+        patch,
+    )
+    .await
 }
 
 #[tauri::command]
 pub async fn delete_teamwork_task(
     app: AppHandle,
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     task_id: String,
 ) -> Result<(), String> {
     let sink = sink_for(&app);
-    helix_core::teamwork::delete_teamwork_task(&db, Some(&sink), task_id).await
+    helix_core::teamwork::remote_run::delete_teamwork_task_live(
+        Some(&sink),
+        &db,
+        acp_manager.inner(),
+        task_id,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2845,19 +2918,19 @@ pub async fn skip_teamwork_task(
 pub async fn add_teamwork_note(
     app: AppHandle,
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     run_id: String,
     task_id: Option<String>,
     kind: String,
     content: String,
 ) -> Result<helix_core::teamwork::TeamworkNote, String> {
     let sink = sink_for(&app);
-    helix_core::teamwork::add_teamwork_note(
-        &db,
+    helix_core::teamwork::remote_run::add_teamwork_note_live(
         Some(&sink),
+        &db,
+        acp_manager.inner(),
         run_id,
         task_id,
-        "user".to_string(),
-        "User".to_string(),
         kind,
         content,
     )
@@ -2868,10 +2941,17 @@ pub async fn add_teamwork_note(
 pub async fn merge_teamwork_task_worktree(
     app: AppHandle,
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     task_id: String,
 ) -> Result<helix_core::teamwork::TeamworkTask, String> {
     let sink = sink_for(&app);
-    helix_core::teamwork::engine::merge_teamwork_task_worktree(Some(&sink), &db, task_id).await
+    helix_core::teamwork::remote_run::merge_teamwork_task_worktree_live(
+        Some(&sink),
+        &db,
+        acp_manager.inner(),
+        task_id,
+    )
+    .await
 }
 
 // ===========================================================================
@@ -3157,9 +3237,10 @@ pub async fn checkout_pull_request_session(
 #[tauri::command]
 pub async fn get_session_git_branch(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
 ) -> Result<Option<String>, String> {
-    service::get_session_git_branch(&db, session_id).await
+    service::get_session_git_branch_with_manager(&db, &acp_manager, session_id).await
 }
 
 #[tauri::command]
@@ -3216,22 +3297,33 @@ pub async fn get_pull_request_review_threads(
 #[tauri::command]
 pub async fn revert_diff_file(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: Option<String>,
     project_id: Option<String>,
     file_path: String,
 ) -> Result<service::RevertDiffResult, String> {
-    service::revert_diff_file(&db, session_id, project_id, file_path).await
+    service::revert_diff_file_with_manager(&db, &acp_manager, session_id, project_id, file_path)
+        .await
 }
 
 #[tauri::command]
 pub async fn revert_diff_hunk(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: Option<String>,
     project_id: Option<String>,
     file_path: String,
     hunk_patch: String,
 ) -> Result<service::RevertDiffResult, String> {
-    service::revert_diff_hunk(&db, session_id, project_id, file_path, hunk_patch).await
+    service::revert_diff_hunk_with_manager(
+        &db,
+        &acp_manager,
+        session_id,
+        project_id,
+        file_path,
+        hunk_patch,
+    )
+    .await
 }
 
 #[tauri::command]

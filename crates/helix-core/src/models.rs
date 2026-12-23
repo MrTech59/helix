@@ -29,6 +29,25 @@ pub struct Skill {
     pub created_at: DateTime<Utc>,
 }
 
+pub const REMOTE_SYNC_MODE_EXISTING_PATH: &str = "existing_path";
+pub const REMOTE_SYNC_MODE_GIT_BUNDLE: &str = "git_bundle";
+pub const REMOTE_SYNC_MODE_NONE: &str = "none";
+
+pub fn normalize_remote_sync_mode(value: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw) = value.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "existing_path" | "existing-path" => Ok(Some(REMOTE_SYNC_MODE_EXISTING_PATH.to_string())),
+        "git_bundle" | "git-bundle" => Ok(Some(REMOTE_SYNC_MODE_GIT_BUNDLE.to_string())),
+        "none" => Ok(Some(REMOTE_SYNC_MODE_NONE.to_string())),
+        other => Err(format!(
+            "Invalid remote_sync_mode '{}'. Expected 'existing_path', 'git_bundle', or 'none'.",
+            other
+        )),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Session {
     pub id: String,
@@ -42,6 +61,11 @@ pub struct Session {
     pub enabled_mcp_server_ids: Option<String>,
     pub pending_context_mode: Option<String>,
     pub pending_context_payload: Option<String>,
+    pub worker_node_id: Option<String>,
+    pub remote_session_id: Option<String>,
+    pub remote_working_dir: Option<String>,
+    pub remote_sync_mode: Option<String>,
+    pub remote_agent_connection_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

@@ -225,6 +225,17 @@ impl EventSink for RemoteWorkerEventSink {
                             );
                         }
                     }
+                    "fileChanges" => {
+                        if let Some(changes) = update.get("changes") {
+                            self.inner.emit(
+                                "worker:file_changes",
+                                json!({
+                                    "remoteTaskId": self.remote_task_id,
+                                    "changes": changes,
+                                }),
+                            );
+                        }
+                    }
                     "usage" => {
                         self.inner.emit(
                             "worker:stats",
@@ -402,6 +413,45 @@ impl PeerWorkerManager {
         }
 
         Ok(bundle_id)
+    }
+
+    /// Look up and remove a previously uploaded git bundle for `remote_task_id`,
+    /// optionally verifying `bundle_id`.
+    pub async fn take_pushed_bundle_path(
+        &self,
+        remote_task_id: &str,
+        bundle_id: Option<&str>,
+    ) -> Result<std::path::PathBuf, String> {
+        let mut bundles = self.pushed_bundles.lock().await;
+        if let Some(expected) = bundle_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(entry) = bundles.get(remote_task_id) {
+                if entry.bundle_id == expected {
+                    let removed = bundles.remove(remote_task_id).unwrap();
+                    return Ok(removed.path);
+                }
+            }
+            if let Some(key) = bundles
+                .iter()
+                .find(|(_, v)| v.bundle_id == expected)
+                .map(|(k, _)| k.clone())
+            {
+                let removed = bundles.remove(&key).unwrap();
+                return Ok(removed.path);
+            }
+            return Err(format!(
+                "No pushed git bundle found for task '{}' (bundleId {})",
+                remote_task_id, expected
+            ));
+        }
+        bundles
+            .remove(remote_task_id)
+            .map(|e| e.path)
+            .ok_or_else(|| {
+                format!(
+                    "No pushed git bundle uploaded for remote task '{}'",
+                    remote_task_id
+                )
+            })
     }
 
     /// Remove any pushed git bundle associated with `remote_task_id` and delete its file.

@@ -11,6 +11,7 @@ import {
   Loader2,
   Plus,
   RotateCw,
+  Server,
   Terminal as TerminalIcon,
   X,
 } from "lucide-react";
@@ -35,11 +36,14 @@ import { applyCtrlModifier, buildXtermTheme } from "../utils/terminalTheme";
 import SearchableConfigSelect, {
   type SelectChoice,
 } from "./SearchableConfigSelect";
+import { getWorkerKindStyle } from "./SessionWorkerPill";
 import { cn } from "../lib/utils";
 
 export interface TerminalPanelProps {
   sessionId: string;
   workingDir?: string;
+  remoteWorkerName?: string | null;
+  remoteWorkerKind?: string | null;
   isVisible: boolean;
   onActiveCountChange?: (runningCount: number) => void;
 }
@@ -57,6 +61,8 @@ interface XtermInstanceEntry {
 export default function TerminalPanel({
   sessionId,
   workingDir,
+  remoteWorkerName = null,
+  remoteWorkerKind = null,
   isVisible,
   onActiveCountChange,
 }: TerminalPanelProps) {
@@ -817,6 +823,19 @@ export default function TerminalPanel({
         className="flex items-center justify-between gap-2 px-2 py-1 border-b border-border/60 bg-muted/15 text-[11px] text-muted-foreground shrink-0 min-w-0"
       >
         <div className="flex items-center gap-2 min-w-0 flex-1">
+          {remoteWorkerName && (
+            <span
+              data-testid="terminal-remote-worker-badge"
+              title={`Remote terminal on ${remoteWorkerName}${workingDir ? ` · ${workingDir}` : ""}`}
+              className={cn(
+                "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium shrink-0 max-w-[140px]",
+                getWorkerKindStyle(remoteWorkerKind).sidebarBadge,
+              )}
+            >
+              <Server className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{remoteWorkerName}</span>
+            </span>
+          )}
           {activeTab && (
             <span
               data-testid="terminal-cwd"

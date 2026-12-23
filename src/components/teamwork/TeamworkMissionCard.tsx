@@ -14,6 +14,7 @@ import {
   Play,
   RotateCcw,
   Send,
+  Server,
   Square,
   Users,
   XCircle,
@@ -225,6 +226,22 @@ export default function TeamworkMissionCard({
           >
             {run.status.replace("_", " ")}
           </span>
+          {(run.remote_run_id || run.worker_node_id) && (
+            <span
+              data-testid="teamwork-remote-badge"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-sky-500/35 bg-sky-500/15 text-sky-600 dark:text-sky-300 text-[10px] font-medium"
+              title={
+                run.remote_run_id
+                  ? `Running natively on remote worker (${run.remote_run_id})`
+                  : "Targeting remote worker node"
+              }
+            >
+              <Server className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              <span>
+                {run.remote_run_id ? "Remote Teamwork" : "Remote Worker"}
+              </span>
+            </span>
+          )}
           {total > 0 && (
             <span className="text-[11px] text-muted-foreground tabular-nums">
               {doneCount}/{total} tasks

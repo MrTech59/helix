@@ -40,7 +40,9 @@ import type {
   Session,
   Tag,
   UiPreferencesUpdatedEvent,
+  WorkerNode,
 } from "../types";
+import { getWorkerKindLabel, getWorkerKindStyle } from "./SessionWorkerPill";
 import { cn } from "../lib/utils";
 import {
   getPinnedSessions,
@@ -60,6 +62,34 @@ import TagManagerModal, { TAG_COLOR_SWATCHES } from "./TagManagerModal";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { OverlayScrollArea } from "./OverlayScrollArea";
+
+export function stripWorkerTitleSuffix(
+  title: string,
+  workerName?: string | null,
+  workerOs?: string | null,
+): string {
+  let result = title;
+  const candidates: string[] = [];
+  if (workerName && workerName.trim()) {
+    candidates.push(workerName.trim());
+  }
+  if (workerOs && workerOs.trim()) {
+    candidates.push(workerOs.trim());
+  }
+  candidates.push("Linux", "macOS", "Windows");
+  for (const label of candidates) {
+    const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`\\s*\\(${escaped}\\)$`, "i");
+    if (re.test(result)) {
+      const stripped = result.replace(re, "").trim();
+      if (stripped.length > 0) {
+        result = stripped;
+        break;
+      }
+    }
+  }
+  return result;
+}
 
 export interface SessionActivity {
   isLoading: boolean;
@@ -136,6 +166,7 @@ interface ProjectSidebarProps {
   sessionsByProject: Record<string, Session[]>;
   standaloneSessions: Session[];
   agentConnections?: AgentConnection[];
+  workerNodes?: WorkerNode[];
   selectedProjectId: string | null;
   openSessionIds: string[];
   focusedSessionId: string | null;
@@ -185,6 +216,7 @@ export default function ProjectSidebar({
   sessionsByProject,
   standaloneSessions,
   agentConnections = [],
+  workerNodes = [],
   selectedProjectId,
   openSessionIds,
   focusedSessionId,
@@ -681,6 +713,10 @@ export default function ProjectSidebar({
     () => new Map(agentConnections.map((a) => [a.id, a])),
     [agentConnections],
   );
+  const workerNodeById = useMemo(
+    () => new Map(workerNodes.map((n) => [n.id, n])),
+    [workerNodes],
+  );
   const defaultAgent = useMemo(
     () => agentConnections.find((a) => a.is_default) ?? null,
     [agentConnections],
@@ -954,6 +990,20 @@ export default function ProjectSidebar({
               ? "Open in workspace"
               : "Idle";
     const agentName = resolveAgentName(session, project);
+    const boundWorkerNode = session.worker_node_id
+      ? workerNodeById.get(session.worker_node_id) ?? null
+      : null;
+    const isRemoteBound = Boolean(session.worker_node_id);
+    const displayTitle = isRemoteBound
+      ? stripWorkerTitleSuffix(
+          session.title,
+          boundWorkerNode?.name,
+          boundWorkerNode?.os,
+        )
+      : session.title;
+    const workerStyle = isRemoteBound
+      ? getWorkerKindStyle(boundWorkerNode?.kind)
+      : null;
     const relativeTime = formatRelativeTime(session.updated_at);
     const scopeBadge = project ? projectMonogram(project.name) : null;
     const isTopLevelSession = !isNestedChild(session);
@@ -1094,7 +1144,7 @@ export default function ProjectSidebar({
                       : "font-medium text-foreground/90",
                   )}
                 >
-                  {session.title}
+                  {displayTitle}
                 </span>
               </button>
 
@@ -1193,8 +1243,9 @@ export default function ProjectSidebar({
               </div>
             </div>
 
-            {/* Row 2: Project Scope / Branch + Agent */}
+            {/* Row 2: Project Scope / Worker / Branch + Agent */}
             {(Boolean(options?.showScopeBadge && project && scopeBadge) ||
+              isRemoteBound ||
               session.worktree_branch ||
               agentName) && (
               <div className="mt-1 pl-3 flex items-center justify-between gap-2 text-[11px] text-muted-foreground/80 min-w-0">
@@ -1213,6 +1264,21 @@ export default function ProjectSidebar({
                         {scopeBadge.initials}
                       </span>
                       <span className="truncate">{project.name}</span>
+                    </span>
+                  )}
+                  {isRemoteBound && workerStyle && (
+                    <span
+                      data-testid={`sidebar-worker-badge-${session.id}`}
+                      title={`Remote worker: ${boundWorkerNode?.name ?? "Remote"} (${getWorkerKindLabel(boundWorkerNode?.kind)})${session.remote_working_dir ? ` · ${session.remote_working_dir}` : ""}`}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded border px-1.5 py-0 text-[10px] font-medium shrink-0 max-w-[110px]",
+                        workerStyle.sidebarBadge,
+                      )}
+                    >
+                      <Server className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate">
+                        {boundWorkerNode?.name ?? "Remote"}
+                      </span>
                     </span>
                   )}
                   {session.worktree_branch && (

@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import RemotePathPickerModal from "./RemotePathPickerModal";
 import * as api from "../api";
 import * as backend from "../backend";
+import * as projectSyncApi from "../projectSyncApi";
 
 vi.mock("../api", () => ({
   listFilesystemEntries: vi.fn(),
@@ -12,6 +13,10 @@ vi.mock("../api", () => ({
 
 vi.mock("../backend", () => ({
   getActiveRemoteBackend: vi.fn(),
+}));
+
+vi.mock("../projectSyncApi", () => ({
+  browseRemoteWorkerDirectory: vi.fn(),
 }));
 
 describe("RemotePathPickerModal", () => {
@@ -161,5 +166,54 @@ describe("RemotePathPickerModal", () => {
     await user.click(screen.getByRole("option", { name: "claude" }));
     await user.click(screen.getByRole("button", { name: "Select File" }));
     expect(onSelect).toHaveBeenCalledWith("/usr/local/bin/claude");
+  });
+
+  it("browses a specific worker node filesystem when workerNodeId is provided", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+
+    vi.mocked(projectSyncApi.browseRemoteWorkerDirectory)
+      .mockResolvedValueOnce({
+        currentPath: "/home/dev",
+        parentPath: "/home",
+        roots: [{ name: "Home", path: "/home/dev" }],
+        entries: [{ name: "repo", path: "/home/dev/repo", isDir: true }],
+      })
+      .mockResolvedValueOnce({
+        currentPath: "/home/dev/repo",
+        parentPath: "/home/dev",
+        roots: [{ name: "Home", path: "/home/dev" }],
+        entries: [],
+      });
+
+    render(
+      <RemotePathPickerModal
+        mode="directory"
+        workerNodeId="node-1"
+        workerNodeName="Build Linux"
+        onSelect={onSelect}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(
+      await screen.findByText("Browsing filesystem on Build Linux"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /New Folder/i }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("option", { name: "repo" }));
+    await waitFor(() => {
+      expect(projectSyncApi.browseRemoteWorkerDirectory).toHaveBeenCalledWith(
+        "node-1",
+        "/home/dev/repo",
+      );
+    });
+
+    await user.click(
+      screen.getByRole("button", { name: "Select This Folder" }),
+    );
+    expect(onSelect).toHaveBeenCalledWith("/home/dev/repo");
   });
 });

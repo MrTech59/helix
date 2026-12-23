@@ -1,0 +1,505 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { listen } from "@tauri-apps/api/event";
+import SessionView from "./SessionView";
+import { clearAllSessionDrafts } from "../utils/sessionDrafts";
+import { clearAllSessionScrollStates } from "../utils/sessionScrollState";
+import { clearAllSessionSidePanelStates } from "../utils/sessionSidePanelState";
+import { DEFAULT_SETTINGS } from "../settings";
+import * as api from "../api";
+import {
+  clearPendingMessages,
+  enqueuePendingMessage,
+} from "../utils/pendingMessages";
+import type { Session, WorkerNode } from "../types";
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(),
+}));
+
+vi.mock("../backend", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../backend")>();
+  return {
+    ...actual,
+    isTauriEnv: vi.fn(() => true),
+    getActiveBackendId: () => "local",
+    getActiveRemoteBackend: () => null,
+  };
+});
+
+vi.mock("../api", () => ({
+  addTeamworkNote: vi.fn(),
+  approveTeamworkRun: vi.fn(),
+  browseRemoteWorkerDirectory: vi.fn().mockResolvedValue({
+    path: "/home/dev",
+    parentPath: "/home",
+    entries: [],
+  }),
+  browserBack: vi.fn(),
+  browserClickAt: vi.fn(),
+  browserClose: vi.fn(),
+  browserForward: vi.fn(),
+  browserGetState: vi.fn().mockResolvedValue({
+    url: "",
+    title: "",
+    screenshotBase64: null,
+    elements: [],
+    logs: [],
+    isOpen: false,
+    headless: true,
+  }),
+  browserManualLogin: vi.fn(),
+  browserOpen: vi.fn(),
+  browserPickElement: vi.fn(),
+  browserPopoutWindow: vi.fn(),
+  browserReload: vi.fn(),
+  browserScreenshot: vi.fn(),
+  browserScroll: vi.fn(),
+  browserSendKey: vi.fn(),
+  cancelPrompt: vi.fn(),
+  cancelTeamworkRun: vi.fn(),
+  checkAgentSupportsMcpHttp: vi.fn().mockResolvedValue(true),
+  checkSessionAgentAuth: vi.fn().mockResolvedValue(false),
+  checkoutProjectGitBranch: vi.fn(),
+  commitSessionChanges: vi.fn(),
+  connectAcpSession: vi.fn().mockResolvedValue([]),
+  createMessage: vi.fn(),
+  createPullRequest: vi.fn(),
+  createSessionWorktree: vi.fn(),
+  createTeamPreset: vi.fn(),
+  createWorktreeCheckpoint: vi.fn(),
+  deleteTeamPreset: vi.fn(),
+  deleteTeamworkTask: vi.fn(),
+  forkSession: vi.fn(),
+  generateCommitMessage: vi.fn(),
+  generateSessionHandoffSummary: vi.fn(),
+  generateTeamPreset: vi.fn(),
+  getAgentProviderQuota: vi.fn().mockResolvedValue(null),
+  getAttachmentData: vi.fn().mockResolvedValue(null),
+  getAttachmentRemoteUrl: vi.fn().mockReturnValue(null),
+  getIssue: vi.fn(),
+  getProject: vi.fn().mockResolvedValue(null),
+  getProjectGitBranches: vi.fn().mockResolvedValue({
+    currentBranch: null,
+    defaultBranch: null,
+    branches: [],
+  }),
+  getProjectSourceControl: vi.fn().mockResolvedValue(null),
+  getPullRequest: vi.fn(),
+  getPullRequestCheckFeedback: vi.fn(),
+  getPullRequestReviewThreads: vi.fn(),
+  getSessionGitDiff: vi.fn().mockResolvedValue([]),
+  getSessionLiveState: vi.fn().mockResolvedValue(null),
+  getSessionStats: vi.fn().mockResolvedValue(null),
+  getTeamworkRunSnapshot: vi.fn(),
+  getWorktreeConfig: vi.fn().mockResolvedValue(null),
+  handoffSessionWorker: vi.fn(),
+  importAcpSession: vi.fn(),
+  linkSessionSourceControlItem: vi.fn(),
+  listAgentAcpSessions: vi.fn().mockResolvedValue([]),
+  listAgentConnections: vi.fn().mockResolvedValue([]),
+  listAgentSkills: vi.fn().mockResolvedValue([]),
+  listChatMacros: vi.fn().mockResolvedValue([]),
+  listIssues: vi.fn().mockResolvedValue({ items: [], hasMore: false }),
+  listMcpServers: vi.fn().mockResolvedValue([]),
+  listMessagesForSession: vi.fn().mockResolvedValue([]),
+  listProjectNodeMappings: vi.fn().mockResolvedValue([]),
+  listPullRequests: vi.fn().mockResolvedValue({ items: [], hasMore: false }),
+  listRemoteDelegations: vi.fn().mockResolvedValue([]),
+  listSessionAvailableCommands: vi.fn().mockResolvedValue([]),
+  listSessionSourceControlLinks: vi.fn().mockResolvedValue([]),
+  listSessionWorkspaceFiles: vi.fn().mockResolvedValue([]),
+  listTeamPresets: vi.fn().mockResolvedValue([]),
+  listTeamworkRunsForSession: vi.fn().mockResolvedValue([]),
+  listWorkerNodes: vi.fn().mockResolvedValue([]),
+  listWorktreeCheckpoints: vi.fn().mockResolvedValue([]),
+  mergeTeamworkTaskWorktree: vi.fn(),
+  nativeBrowserClose: vi.fn().mockResolvedValue(undefined),
+  nativeBrowserGetUrl: vi.fn().mockResolvedValue(null),
+  nativeBrowserHide: vi.fn().mockResolvedValue(undefined),
+  nativeBrowserNav: vi.fn().mockResolvedValue(undefined),
+  nativeBrowserOpen: vi.fn().mockResolvedValue(undefined),
+  nativeBrowserSetBounds: vi.fn().mockResolvedValue(undefined),
+  probeAgentConfigOptions: vi.fn().mockResolvedValue([]),
+  probeWorkerAgentConfigOptions: vi.fn().mockResolvedValue([]),
+  probeWorkerNode: vi.fn(),
+  pushSessionGitBranch: vi.fn(),
+  readSessionWorkspaceFile: vi.fn(),
+  readSwarmMembers: vi.fn().mockResolvedValue([]),
+  refineTeamworkPlan: vi.fn(),
+  respondPermission: vi.fn(),
+  resumeTeamworkRun: vi.fn(),
+  retainMemory: vi.fn(),
+  retryTeamworkTask: vi.fn(),
+  revertDiffFile: vi.fn(),
+  revertDiffHunk: vi.fn(),
+  runWorktreeSetupHooks: vi.fn(),
+  sendPrompt: vi.fn(),
+  sessionSupportsImages: vi.fn().mockResolvedValue(true),
+  setSessionConfigOption: vi.fn(),
+  setWorktreeRepoTrust: vi.fn(),
+  skipTeamworkTask: vi.fn(),
+  startTeamworkRun: vi.fn(),
+  switchSessionContext: vi.fn(),
+  updateSessionAgent: vi.fn(),
+  updateSessionMcpServers: vi.fn(),
+  updateSessionTitle: vi.fn(),
+  updateTeamPreset: vi.fn(),
+  updateTeamworkRunConfig: vi.fn(),
+  updateTeamworkTask: vi.fn(),
+  uploadAttachmentFile: vi.fn(),
+  upsertTeamworkTask: vi.fn(),
+}));
+
+const linuxWorkerNode: WorkerNode = {
+  id: "wn-linux-1",
+  name: "Linux Dev Box",
+  kind: "remote_helix",
+  url: "https://linux.dev.internal:8443",
+  hasToken: true,
+  os: "linux",
+  arch: "x86_64",
+  labels: ["linux", "gpu"],
+  configJson: "{}",
+  enabled: true,
+  createdAt: "2026-01-01T00:00:00Z",
+  updatedAt: "2026-01-01T00:00:00Z",
+};
+
+const remoteBoundSession: Session = {
+  id: "sess-remote-1",
+  project_id: "proj-1",
+  title: "Remote Linux Chat",
+  agent_connection_id: null,
+  acp_session_id: null,
+  worker_node_id: "wn-linux-1",
+  remote_session_id: "remote-sess-999",
+  remote_working_dir: "/home/dev/helix-acp",
+  remote_sync_mode: "existing_path",
+  remote_agent_connection_id: "remote-agent-1",
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z",
+};
+
+describe("SessionView remote-bound worker indicators, handoff, Teamwork, and Stop/Send-now fixes", () => {
+  let eventHandlers: Record<string, Array<(event: { payload: unknown }) => void>>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearAllSessionDrafts();
+    clearAllSessionScrollStates();
+    clearAllSessionSidePanelStates();
+    clearPendingMessages(remoteBoundSession.id);
+    eventHandlers = {};
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      const name = String(eventName);
+      eventHandlers[name] ??= [];
+      eventHandlers[name].push(cb as (event: { payload: unknown }) => void);
+      return () => {
+        eventHandlers[name] = (eventHandlers[name] ?? []).filter(
+          (fn) => fn !== cb,
+        );
+      };
+    });
+    vi.mocked(api.listWorkerNodes).mockResolvedValue([linuxWorkerNode]);
+    vi.mocked(api.probeWorkerNode).mockResolvedValue({
+      node: linuxWorkerNode,
+      online: true,
+      capabilities: {
+        os: "linux",
+        arch: "x86_64",
+        version: "0.9.0",
+        gitAvailable: true,
+        agents: [
+          {
+            id: "remote-agent-1",
+            name: "Claude Code (Linux)",
+            transport: "stdio",
+            isDefault: true,
+          },
+        ],
+      },
+    });
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m1",
+        session_id: remoteBoundSession.id,
+        role: "user",
+        content: "Hello remote worker",
+        created_at: "2026-01-01T00:00:01Z",
+      },
+    ]);
+  });
+
+  const emitEvent = (name: string, payload: unknown) => {
+    for (const cb of eventHandlers[name] ?? []) {
+      cb({ payload });
+    }
+  };
+
+  it("renders header Worker pill, details popover, composer remote banner, and hands off to Local", async () => {
+    const user = userEvent.setup();
+    const onSessionUpdated = vi.fn();
+    vi.mocked(api.handoffSessionWorker).mockResolvedValue({
+      ...remoteBoundSession,
+      worker_node_id: null,
+      remote_session_id: null,
+      remote_working_dir: null,
+      remote_sync_mode: null,
+    });
+
+    render(
+      <SessionView
+        session={remoteBoundSession}
+        settings={DEFAULT_SETTINGS}
+        onSessionUpdated={onSessionUpdated}
+      />,
+    );
+
+    // Header Worker Pill
+    const pill = await screen.findByTestId("session-worker-pill");
+    await waitFor(() => {
+      expect(pill).toHaveTextContent("Linux Dev Box");
+      expect(pill).toHaveTextContent("Remote Helix");
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("session-worker-reachability-dot")).toHaveAttribute(
+        "data-status",
+        "online",
+      );
+    });
+
+    // Composer Remote Banner
+    const banner = screen.getByTestId("composer-remote-worker-banner");
+    expect(banner).toHaveTextContent("Connected to Linux Dev Box");
+    expect(banner).toHaveTextContent("/home/dev/helix-acp");
+
+    // Open popover and verify details
+    await user.click(pill);
+    const popover = await screen.findByTestId("session-worker-popover");
+    expect(popover).toHaveTextContent("https://linux.dev.internal:8443");
+    expect(popover).toHaveTextContent("/home/dev/helix-acp");
+    expect(popover).toHaveTextContent("Existing folder (no sync)");
+    expect(popover).toHaveTextContent("remote-sess-999");
+
+    // Click Hand off to another worker -> modal defaults to Local (only other target)
+    await user.click(screen.getByTestId("handoff-worker-btn"));
+    const modal = await screen.findByTestId("handoff-worker-modal");
+    expect(modal).toHaveTextContent("Hand off to another worker");
+
+    await user.click(screen.getByTestId("confirm-handoff-worker-btn"));
+
+    await waitFor(() => {
+      expect(api.handoffSessionWorker).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: remoteBoundSession.id,
+          targetWorkerNodeId: null,
+          contextMode: "recent",
+        }),
+      );
+    });
+    expect(onSessionUpdated).toHaveBeenCalledWith(
+      expect.objectContaining({ worker_node_id: null }),
+    );
+  });
+
+  it("starts remote-native Teamwork via /team on a remote-bound session and renders Remote Teamwork badge", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.startTeamworkRun).mockResolvedValue({
+      id: "tw-run-1",
+      session_id: remoteBoundSession.id,
+      goal_prompt: "Build remote feature",
+      status: "running",
+      config_json: "{}",
+      worker_node_id: "wn-linux-1",
+      remote_run_id: "peer-run-42",
+      remote_session_id: "remote-sess-999",
+      created_at: "2026-01-01T00:01:00Z",
+      updated_at: "2026-01-01T00:01:00Z",
+    });
+
+    render(
+      <SessionView session={remoteBoundSession} settings={DEFAULT_SETTINGS} />,
+    );
+
+    const textarea = await screen.findByPlaceholderText(/message|ask|type/i);
+    await user.type(textarea, "/team Build remote feature");
+    fireEvent.keyDown(textarea, { key: "Enter", code: "Enter" });
+
+    await waitFor(() => {
+      expect(api.startTeamworkRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: remoteBoundSession.id,
+          goalPrompt: "Build remote feature",
+          workerNodeId: "wn-linux-1",
+          remoteWorkingDir: "/home/dev/helix-acp",
+          remoteSyncMode: "existing_path",
+        }),
+      );
+    });
+
+    expect(await screen.findByTestId("teamwork-remote-badge")).toHaveTextContent(
+      "Remote Teamwork",
+    );
+  });
+
+  it("surfaces remote cancelPrompt error on Stop (#36) and recovers stuck Working state", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.cancelPrompt).mockRejectedValueOnce(
+      new Error("Remote worker unreachable during cancel"),
+    );
+    vi.mocked(api.getSessionLiveState).mockResolvedValue({
+      sessionId: remoteBoundSession.id,
+      startedAtMs: 0,
+      isRunning: false,
+      streamingText: "",
+      streamingThought: "",
+      toolCalls: [],
+      plan: [],
+      subagents: [],
+      compactions: [],
+      pendingPermissions: [],
+    });
+
+    render(
+      <SessionView
+        session={remoteBoundSession}
+        settings={DEFAULT_SETTINGS}
+        initialIsLoading={true}
+      />,
+    );
+
+    const stopBtn = await screen.findByRole("button", { name: /stop/i });
+    await user.click(stopBtn);
+
+    await waitFor(() => {
+      expect(api.cancelPrompt).toHaveBeenCalledWith(remoteBoundSession.id);
+    });
+
+    expect(
+      await screen.findByText(/Remote worker unreachable during cancel/i),
+    ).toBeInTheDocument();
+
+    // Stuck Working/Stop state should recover cleanly when backend reports not running
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /^stop$/i })).not.toBeInTheDocument();
+    });
+  });
+
+  it("drains and sends prioritized pending message on 'Send now' (#34) once remote turn stops", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.cancelPrompt).mockResolvedValue(undefined);
+    vi.mocked(api.getSessionLiveState).mockResolvedValue({
+      sessionId: remoteBoundSession.id,
+      startedAtMs: Date.now(),
+      isRunning: true,
+      streamingText: "Working on remote...",
+      streamingThought: "",
+      toolCalls: [],
+      plan: [],
+      subagents: [],
+      compactions: [],
+      pendingPermissions: [],
+    });
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m2",
+      session_id: remoteBoundSession.id,
+      role: "user",
+      content: "Urgent follow-up",
+      created_at: "2026-01-01T00:02:00Z",
+    });
+    vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+    enqueuePendingMessage(remoteBoundSession.id, {
+      text: "Urgent follow-up",
+      attachments: [],
+      quotedSnippets: [],
+      browserComments: [],
+      diffComments: [],
+    });
+
+    render(
+      <SessionView
+        session={remoteBoundSession}
+        settings={DEFAULT_SETTINGS}
+        initialIsLoading={true}
+      />,
+    );
+
+    const sendNowBtn = await screen.findByTestId("pending-send-now-btn");
+    await user.click(sendNowBtn);
+
+    await waitFor(() => {
+      expect(api.cancelPrompt).toHaveBeenCalledWith(remoteBoundSession.id);
+    });
+    expect(screen.getByText("Sending…")).toBeInTheDocument();
+
+    // Simulate remote turn emitting stop event
+    await act(async () => {
+      emitEvent("prompt-update", {
+        session_id: remoteBoundSession.id,
+        type: "stop",
+      });
+    });
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledWith(
+        remoteBoundSession.id,
+        "Urgent follow-up",
+        undefined,
+      );
+    });
+  });
+
+  it("recovers from failed remote cancelPrompt on 'Send now' (#34) without hanging in Sending...", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.cancelPrompt).mockRejectedValueOnce(
+      new Error("Peer cancel_prompt failed: connection reset"),
+    );
+    vi.mocked(api.getSessionLiveState).mockResolvedValue({
+      sessionId: remoteBoundSession.id,
+      startedAtMs: 0,
+      isRunning: false,
+      streamingText: "",
+      streamingThought: "",
+      toolCalls: [],
+      plan: [],
+      subagents: [],
+      compactions: [],
+      pendingPermissions: [],
+    });
+
+    enqueuePendingMessage(remoteBoundSession.id, {
+      text: "Retry me later",
+      attachments: [],
+      quotedSnippets: [],
+      browserComments: [],
+      diffComments: [],
+    });
+
+    render(
+      <SessionView
+        session={remoteBoundSession}
+        settings={DEFAULT_SETTINGS}
+        initialIsLoading={true}
+      />,
+    );
+
+    const sendNowBtn = await screen.findByTestId("pending-send-now-btn");
+    await user.click(sendNowBtn);
+
+    // Error is surfaced in PendingMessagesBar and button recovers from "Sending…" to "Send now"
+    const pendingError = await screen.findByTestId("pending-cancel-error");
+    expect(pendingError).toHaveTextContent(
+      "Peer cancel_prompt failed: connection reset",
+    );
+    await waitFor(() => {
+      expect(screen.queryByText("Sending…")).not.toBeInTheDocument();
+      expect(screen.getByTestId("pending-send-now-btn")).toHaveTextContent(
+        "Send now",
+      );
+    });
+  });
+});
