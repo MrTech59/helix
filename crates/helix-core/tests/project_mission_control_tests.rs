@@ -167,6 +167,7 @@ async fn lifecycle_gating_non_destructively_skips_paused_and_archived_automation
         permission_policy: "allow-all".to_string(),
         notify_on_completion: false,
         notify_on_failure: false,
+        ..Default::default()
     };
 
     let auto_paused = create_automation(&db, make_auto("Auto Paused", Some(p_paused.id.clone())))
@@ -592,5 +593,72 @@ async fn activity_rollup_health_states_cross_project_queue_and_events() {
     assert_eq!(
         derive_project_health_state("archived", 3, 2, 1, 5, true, false),
         ProjectHealthState::Archived
+    );
+}
+
+#[tokio::test]
+async fn list_active_sessions_includes_running_queued_task_sessions() {
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::default();
+    let project = make_project(&db, "Task Sync Project").await;
+    let session = service::create_session(
+        &db,
+        Some(project.id.clone()),
+        "[Task] #35".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let task = create_queued_task(
+        &db,
+        None,
+        CreateQueuedTaskInput {
+            project_id: project.id.clone(),
+            title: "#35".to_string(),
+            description: String::new(),
+            prompt: "Work on #35".to_string(),
+            priority: 1,
+            execution_mode: EXECUTION_MODE_PROMPT.to_string(),
+            agent_connection_id: None,
+            config_options_json: "{}".to_string(),
+            team_preset_id: None,
+            target_node_id: None,
+            use_worktree: Some(false),
+            max_retries: 1,
+            source_provider: None,
+            source_issue_key: None,
+            source_issue_url: None,
+            source_issue_title: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    query("UPDATE queued_tasks SET status = ?, session_id = ? WHERE id = ?")
+        .bind(TASK_STATUS_RUNNING)
+        .bind(&session.id)
+        .bind(&task.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let active = service::list_active_sessions(&db, &acp).await.unwrap();
+    assert!(
+        active.task_session_ids.contains(&session.id),
+        "running queued task session should be reported in task_session_ids"
+    );
+
+    query("UPDATE queued_tasks SET status = ? WHERE id = ?")
+        .bind(TASK_STATUS_NEEDS_REVIEW)
+        .bind(&task.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let active_after = service::list_active_sessions(&db, &acp).await.unwrap();
+    assert!(
+        !active_after.task_session_ids.contains(&session.id),
+        "completed/needs_review queued task session should no longer be reported in task_session_ids"
     );
 }

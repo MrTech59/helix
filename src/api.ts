@@ -12,6 +12,7 @@ import type {
   AcpListedSession,
   AcpProviderUpdateCheck,
   AcpProviderUpdateResult,
+  ActionNeededItem,
   ActiveSessionsSummary,
   AgentAuthMethodInfo,
   AgentAuthStateEvent,
@@ -19,6 +20,7 @@ import type {
   AgentMemoryStatus,
   AgentSkill,
   AgentTestResult,
+  AnswerSessionQuestionResult,
   AppControlConfig,
   AuthProbeResult,
   AutoRetentionConfig,
@@ -32,11 +34,14 @@ import type {
   ContextTransferMode,
   CreateAutomationInput,
   CreateIssueInput,
+  CreateNotificationInput,
   CreatePullRequestInput,
   CreateQueuedTaskFromIssueInput,
   CreateQueuedTaskInput,
   CreateSessionWorkerOptions,
   CronPreviewResult,
+  CrossProjectIssueFilter,
+  CrossProjectIssuePage,
   CrossProjectPullRequestFilter,
   CrossProjectPullRequestPage,
   CrossProjectQueuedTask,
@@ -69,11 +74,17 @@ import type {
   ImportExternalSessionItem,
   ImportExternalSessionsResult,
   ImportSource,
+  InboxSummary,
+  InboxUpdatedEvent,
   IssueComment,
   IssueDetail,
+  IssueFilterPreset,
+  IssueFilterState,
   IssueListFilter,
   IssuePage,
   IssueSummary,
+  IssueViewState,
+  ListNotificationsFilter,
   LocalOAuthLoopbackResult,
   McpOAuthStartResult,
   McpOAuthStatus,
@@ -85,6 +96,8 @@ import type {
   MemoryReflectResult,
   MemoryScope,
   Message,
+  Notification,
+  PermissionDecision,
   PermissionPolicy,
   ForkSessionResult,
   PtyScrollback,
@@ -107,10 +120,13 @@ import type {
   ProjectTaskQueueConfig,
   QueuedTask,
   TaskDiffDetail,
+  TestWebhookInput,
+  TestWebhookResult,
   UpdateAutomationInput,
   UpdateProjectMetadataInput,
   UpdateProjectTaskQueueConfigInput,
   UpdateQueuedTaskInput,
+  WebhookDelivery,
   AttachmentCleanupStats,
   AttachmentDataResponse,
   AttachmentStorageStats,
@@ -125,7 +141,9 @@ import type {
   PullRequestReviewThreadsResponse,
   PullRequestSummary,
   RateLimitBudgetSnapshot,
+  ReplyToNotificationResult,
   RevertDiffResult,
+  RotateWebhookSecretResult,
   SaveAgentSkillInput,
   SecretMetadata,
   SecretStoreInfo,
@@ -135,6 +153,7 @@ import type {
   Session,
   SessionConfigOption,
   SessionLiveState,
+  SessionSnoozeUpdatedEvent,
   SessionSourceControlLink,
   Skill,
   SkillScope,
@@ -1968,6 +1987,51 @@ export const listIssues = (
     forceRefresh: forceRefresh ?? null,
   });
 
+export const listAllIssues = (
+  filter?: CrossProjectIssueFilter,
+  forceRefresh?: boolean,
+): Promise<CrossProjectIssuePage> =>
+  invoke("list_all_issues", {
+    filter: filter ?? null,
+    forceRefresh: forceRefresh ?? null,
+  });
+
+export const listSessionsForIssue = (
+  projectId: string,
+  issueKey: string,
+): Promise<Session[]> =>
+  invoke("list_sessions_for_issue", { projectId, issueKey });
+
+export const getIssueViewState = (
+  scopeKey: string,
+): Promise<IssueViewState | null> => invoke("get_issue_view_state", { scopeKey });
+
+export const saveIssueViewState = (
+  scopeKey: string,
+  filters: IssueFilterState,
+  activePresetId: string | null = null,
+): Promise<IssueViewState> =>
+  invoke("save_issue_view_state", { scopeKey, filters, activePresetId });
+
+export const listIssueFilterPresets = (): Promise<IssueFilterPreset[]> =>
+  invoke("list_issue_filter_presets");
+
+export const createIssueFilterPreset = (
+  name: string,
+  filters: IssueFilterState,
+): Promise<IssueFilterPreset> =>
+  invoke("create_issue_filter_preset", { name, filters });
+
+export const updateIssueFilterPreset = (
+  id: string,
+  name: string,
+  filters: IssueFilterState,
+): Promise<IssueFilterPreset> =>
+  invoke("update_issue_filter_preset", { id, name, filters });
+
+export const deleteIssueFilterPreset = (id: string): Promise<void> =>
+  invoke("delete_issue_filter_preset", { id });
+
 export const getIssue = (
   projectId: string,
   key: string,
@@ -2502,6 +2566,39 @@ export const previewCronSchedule = (
 ): Promise<CronPreviewResult> =>
   invoke("preview_cron_schedule", { cronExpression, timezone, count });
 
+export const rotateAutomationWebhookSecret = (
+  id: string,
+  customSecret?: string | null,
+): Promise<RotateWebhookSecretResult> =>
+  invoke("rotate_automation_webhook_secret", {
+    id,
+    customSecret: customSecret ?? null,
+  });
+
+export const testAutomationWebhook = (
+  input: TestWebhookInput,
+): Promise<TestWebhookResult> => invoke("test_automation_webhook", { input });
+
+export const listWebhookDeliveries = (
+  automationId: string,
+  limit = 50,
+): Promise<WebhookDelivery[]> =>
+  invoke("list_webhook_deliveries", { automationId, limit });
+
+export const getWebhookDelivery = (id: string): Promise<WebhookDelivery> =>
+  invoke("get_webhook_delivery", { id });
+
+export const WEBHOOK_DELIVERY_RECEIVED_EVENT = "webhook:delivery_received";
+
+export const onWebhookDeliveryReceived = (
+  handler: (delivery: WebhookDelivery) => void,
+): Promise<() => void> =>
+  backendListen<WebhookDelivery>(WEBHOOK_DELIVERY_RECEIVED_EVENT, (event) => {
+    if (event.payload) {
+      handler(event.payload);
+    }
+  });
+
 // Project-Level Unattended Task Queue
 export const getProjectTaskQueueConfig = (
   projectId: string,
@@ -2613,6 +2710,120 @@ export const onGlobalTaskQueueStateUpdated = (
 ): Promise<() => void> =>
   backendListen<GlobalTaskQueueState>(
     TASK_QUEUE_GLOBAL_STATE_UPDATED_EVENT,
+    (event) => {
+      if (event.payload) {
+        handler(event.payload);
+      }
+    },
+  );
+
+// Unified Inbox, Persistent Notifications & Session Snooze (#24 + #15)
+export const NOTIFICATION_CREATED_EVENT = "notification:created";
+export const NOTIFICATION_UPDATED_EVENT = "notification:updated";
+export const INBOX_UPDATED_EVENT = "inbox:updated";
+export const SESSION_SNOOZE_UPDATED_EVENT = "session:snooze_updated";
+
+export const getInboxSummary = (): Promise<InboxSummary> =>
+  invoke("get_inbox_summary");
+
+export const listActionNeededItems = (
+  projectId?: string | null,
+): Promise<ActionNeededItem[]> =>
+  invoke(
+    "list_action_needed_items",
+    projectId ? { projectId } : {},
+  );
+
+export const resolvePermissionAction = (
+  requestId: string,
+  decision: PermissionDecision,
+): Promise<void> =>
+  invoke("resolve_permission_action", { requestId, decision });
+
+export const answerSessionQuestion = (
+  sessionId: string,
+  answer: string,
+): Promise<AnswerSessionQuestionResult> =>
+  invoke("answer_session_question", { sessionId, answer });
+
+export const replyToNotification = (
+  notificationId: string,
+  message: string,
+): Promise<ReplyToNotificationResult> =>
+  invoke("reply_to_notification", { notificationId, message });
+
+export const listNotifications = (
+  filter?: ListNotificationsFilter,
+): Promise<Notification[]> =>
+  invoke("list_notifications", filter ? { filter } : {});
+
+export const createNotification = (
+  input: CreateNotificationInput,
+): Promise<Notification> => invoke("create_notification", { input });
+
+export const markNotificationRead = (id: string): Promise<Notification> =>
+  invoke("mark_notification_read", { id });
+
+export const markAllNotificationsRead = (
+  projectId?: string | null,
+): Promise<number> =>
+  invoke(
+    "mark_all_notifications_read",
+    projectId ? { projectId } : {},
+  );
+
+export const dismissNotification = (id: string): Promise<Notification> =>
+  invoke("dismiss_notification", { id });
+
+export const dismissAllNotifications = (
+  projectId?: string | null,
+): Promise<number> =>
+  invoke(
+    "dismiss_all_notifications",
+    projectId ? { projectId } : {},
+  );
+
+export const snoozeSession = (
+  sessionId: string,
+  snoozedUntil: string,
+): Promise<Session> =>
+  invoke("snooze_session", { sessionId, snoozedUntil });
+
+export const unsnoozeSession = (sessionId: string): Promise<Session> =>
+  invoke("unsnooze_session", { sessionId });
+
+export const onNotificationCreated = (
+  handler: (notification: Notification) => void,
+): Promise<() => void> =>
+  backendListen<Notification>(NOTIFICATION_CREATED_EVENT, (event) => {
+    if (event.payload) {
+      handler(event.payload);
+    }
+  });
+
+export const onNotificationUpdated = (
+  handler: (notification: Notification) => void,
+): Promise<() => void> =>
+  backendListen<Notification>(NOTIFICATION_UPDATED_EVENT, (event) => {
+    if (event.payload) {
+      handler(event.payload);
+    }
+  });
+
+export const onInboxUpdated = (
+  handler: (event: InboxUpdatedEvent) => void,
+): Promise<() => void> =>
+  backendListen<InboxUpdatedEvent>(INBOX_UPDATED_EVENT, (event) => {
+    if (event.payload) {
+      handler(event.payload);
+    }
+  });
+
+export const onSessionSnoozeUpdated = (
+  handler: (event: SessionSnoozeUpdatedEvent) => void,
+): Promise<() => void> =>
+  backendListen<SessionSnoozeUpdatedEvent>(
+    SESSION_SNOOZE_UPDATED_EVENT,
     (event) => {
       if (event.payload) {
         handler(event.payload);

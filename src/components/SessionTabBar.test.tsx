@@ -410,9 +410,9 @@ describe("SessionTabBar", () => {
     }).parentElement!;
 
     expect(focusedTab.className).toContain("md:flex-[0_1_200px]");
-    expect(focusedTab.className).toContain("md:min-w-[50px]");
+    expect(focusedTab.className).toContain("md:min-w-[128px]");
     expect(inactiveTab.className).toContain("md:flex-[0_1_200px]");
-    expect(inactiveTab.className).toContain("md:min-w-[50px]");
+    expect(inactiveTab.className).toContain("md:min-w-[128px]");
   });
 
   it("auto-scrolls the focused tab into view when it is outside the visible strip", () => {

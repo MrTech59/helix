@@ -1105,6 +1105,16 @@ describe("api Tauri invoke wrappers", () => {
       soundAlertVolume: 0.75,
       desktopNotificationsEnabled: true,
       experimentalProjectWorkerSync: false,
+      showSidebarMissionControl: true,
+      showSidebarInbox: true,
+      showSidebarPullRequests: true,
+      showSidebarIssues: true,
+      workspaceShortcuts: {
+        missionControl: "Ctrl+Shift+M",
+        inbox: "Ctrl+Shift+I",
+        pullRequests: "Ctrl+Shift+P",
+        issues: "Ctrl+Shift+U",
+      },
     };
     await api.updateUiSettings(sampleSettings);
     expect(mockedInvoke).toHaveBeenCalledWith("update_ui_settings", {
@@ -1412,6 +1422,111 @@ describe("api Tauri invoke wrappers", () => {
     await api.setGlobalTaskQueuePaused(true);
     expect(mockedInvoke).toHaveBeenCalledWith("set_global_task_queue_paused", {
       paused: true,
+    });
+  });
+
+  it("wraps Phase 2 Unified Inbox, Notifications, and Session Snooze RPCs", async () => {
+    mockedInvoke.mockResolvedValue({} as never);
+
+    await api.getInboxSummary();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_inbox_summary");
+
+    await api.listActionNeededItems("p1");
+    expect(mockedInvoke).toHaveBeenCalledWith("list_action_needed_items", {
+      projectId: "p1",
+    });
+
+    await api.resolvePermissionAction("req-1", "allow_session");
+    expect(mockedInvoke).toHaveBeenCalledWith("resolve_permission_action", {
+      requestId: "req-1",
+      decision: "allow_session",
+    });
+
+    await api.answerSessionQuestion("s1", "Yes, proceed");
+    expect(mockedInvoke).toHaveBeenCalledWith("answer_session_question", {
+      sessionId: "s1",
+      answer: "Yes, proceed",
+    });
+
+    await api.replyToNotification("n1", "Approved");
+    expect(mockedInvoke).toHaveBeenCalledWith("reply_to_notification", {
+      notificationId: "n1",
+      message: "Approved",
+    });
+
+    await api.listNotifications({ unreadOnly: true, projectId: "p1" });
+    expect(mockedInvoke).toHaveBeenCalledWith("list_notifications", {
+      filter: { unreadOnly: true, projectId: "p1" },
+    });
+
+    await api.markNotificationRead("n1");
+    expect(mockedInvoke).toHaveBeenCalledWith("mark_notification_read", {
+      id: "n1",
+    });
+
+    await api.markAllNotificationsRead("p1");
+    expect(mockedInvoke).toHaveBeenCalledWith("mark_all_notifications_read", {
+      projectId: "p1",
+    });
+
+    await api.dismissNotification("n1");
+    expect(mockedInvoke).toHaveBeenCalledWith("dismiss_notification", {
+      id: "n1",
+    });
+
+    await api.dismissAllNotifications();
+    expect(mockedInvoke).toHaveBeenCalledWith("dismiss_all_notifications", {});
+
+    await api.snoozeSession("s1", "2026-12-24T09:00:00Z");
+    expect(mockedInvoke).toHaveBeenCalledWith("snooze_session", {
+      sessionId: "s1",
+      snoozedUntil: "2026-12-24T09:00:00Z",
+    });
+
+    await api.unsnoozeSession("s1");
+    expect(mockedInvoke).toHaveBeenCalledWith("unsnooze_session", {
+      sessionId: "s1",
+    });
+  });
+
+  it("wraps Phase 4 Webhook Automation RPCs", async () => {
+    mockedInvoke.mockResolvedValue({} as never);
+
+    await api.rotateAutomationWebhookSecret("auto-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("rotate_automation_webhook_secret", {
+      id: "auto-1",
+      customSecret: null,
+    });
+
+    await api.rotateAutomationWebhookSecret("auto-1", "custom-sec-123");
+    expect(mockedInvoke).toHaveBeenCalledWith("rotate_automation_webhook_secret", {
+      id: "auto-1",
+      customSecret: "custom-sec-123",
+    });
+
+    const testInput = {
+      automationId: "auto-1",
+      provider: "github" as const,
+      eventType: "pull_request",
+      payloadJson: '{"action":"opened"}',
+      eventFilterJson: '{"eventTypes":["pull_request"]}',
+      promptTemplate: "Review {{event.title}}",
+      projectId: "proj-1",
+    };
+    await api.testAutomationWebhook(testInput);
+    expect(mockedInvoke).toHaveBeenCalledWith("test_automation_webhook", {
+      input: testInput,
+    });
+
+    await api.listWebhookDeliveries("auto-1", 25);
+    expect(mockedInvoke).toHaveBeenCalledWith("list_webhook_deliveries", {
+      automationId: "auto-1",
+      limit: 25,
+    });
+
+    await api.getWebhookDelivery("del-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("get_webhook_delivery", {
+      id: "del-1",
     });
   });
 });

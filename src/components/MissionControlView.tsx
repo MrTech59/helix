@@ -5,7 +5,6 @@ import {
   ArchiveRestore,
   ArrowUpRight,
   Bot,
-  Check,
   CheckCircle2,
   CircleDot,
   FileDiff,
@@ -19,6 +18,7 @@ import {
   ListTodo,
   Loader2,
   MessageSquarePlus,
+  MoreHorizontal,
   Pause,
   PauseCircle,
   Pin,
@@ -41,31 +41,43 @@ import {
   getGlobalTaskQueueState,
   getProjectActivityRollup,
   getQueuedTaskDiff,
+  listActionNeededItems,
   listAllQueuedTasks,
   onGlobalTaskQueueStateUpdated,
+  onInboxUpdated,
   onProjectActivityUpdated,
   pauseAllTaskQueues,
   processTaskQueueNow,
-  respondPermission,
   resumeAllTaskQueues,
   retryQueuedTask,
   updateProjectTaskQueueConfig,
 } from "../api";
 import { backendListen } from "../backend";
 import type {
+  ActionNeededItem,
   AgentConnection,
   CrossProjectQueuedTask,
-  PermissionRequestEvent,
+  PendingPermissionActionPayload,
   Project,
-  ProjectActivityPermissionRef,
   ProjectActivitySummary,
   ProjectHealthState,
   ProjectLifecycleStatus,
   TaskDiffDetail,
+  TaskNeedsReviewActionPayload,
 } from "../types";
 import { cn } from "../lib/utils";
+import ActionNeededCard, {
+  buildActionNeededFallbackFromActivity,
+  loadDismissedActionItemIds,
+  saveDismissedActionItemIds,
+} from "./ActionNeededCard";
 import { formatRelativeTime, projectMonogram } from "./ProjectSidebar";
 import SearchableConfigSelect from "./SearchableConfigSelect";
+import {
+  TaskQueueHelpBanner,
+  TaskQueueHelpButton,
+  useTaskQueueHelpState,
+} from "./TaskQueueHelpGuide";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { OverlayScrollArea } from "./OverlayScrollArea";
@@ -89,6 +101,7 @@ export interface MissionControlViewProps {
   onOpenCommandPalette?: () => void;
   onOpenAgents?: () => void;
   onOpenBackends?: () => void;
+  onOpenInbox?: () => void;
   onOpenPullRequests?: () => void;
   onOpenProjectIssues?: (projectId: string) => void;
   onTogglePinProject?: (project: Project) => Promise<void> | void;
@@ -111,8 +124,8 @@ const HEALTH_PILL_STYLES: Record<
   },
   busy: {
     label: "Busy",
-    className: "border-primary/40 bg-primary/15 text-primary",
-    dotClass: "bg-primary animate-pulse",
+    className: "border-emerald-500/40 bg-emerald-500/15 text-emerald-500",
+    dotClass: "bg-emerald-500 animate-pulse",
   },
   queued_paused: {
     label: "Queued (Paused)",
@@ -121,8 +134,8 @@ const HEALTH_PILL_STYLES: Record<
   },
   idle: {
     label: "Idle",
-    className: "border-emerald-500/35 bg-emerald-500/10 text-emerald-500",
-    dotClass: "bg-emerald-500",
+    className: "border-border bg-muted/60 text-muted-foreground",
+    dotClass: "bg-muted-foreground/60",
   },
   paused: {
     label: "Paused",
@@ -135,22 +148,6 @@ const HEALTH_PILL_STYLES: Record<
     dotClass: "bg-muted-foreground/40",
   },
 };
-
-function resolveAllowOptionId(
-  perm: ProjectActivityPermissionRef,
-): string | null {
-  const payload = perm.eventPayload as Partial<PermissionRequestEvent> | null;
-  const options = Array.isArray(payload?.options) ? payload.options : [];
-  const allowOpt =
-    options.find((o) => o.kind?.toLowerCase().startsWith("allow")) ??
-    options.find(
-      (o) =>
-        o.optionId?.toLowerCase().includes("allow") ||
-        o.name?.toLowerCase().includes("allow"),
-    ) ??
-    options[0];
-  return allowOpt?.optionId ?? "allow_once";
-}
 
 function buildFallbackSummary(project: Project): ProjectActivitySummary {
   const lifecycle = project.lifecycle_status ?? "active";
@@ -206,6 +203,7 @@ export default function MissionControlView({
   onOpenCommandPalette,
   onOpenAgents,
   onOpenBackends,
+  onOpenInbox,
   onOpenPullRequests,
   onOpenProjectIssues,
   onTogglePinProject,
@@ -223,6 +221,9 @@ export default function MissionControlView({
   const [localActivityById, setLocalActivityById] = useState<
     Record<string, ProjectActivitySummary>
   >({});
+  const [actionNeededFromApi, setActionNeededFromApi] = useState<
+    ActionNeededItem[] | null
+  >(null);
   const [allTasks, setAllTasks] = useState<CrossProjectQueuedTask[]>([]);
   const [globalPaused, setGlobalPaused] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -236,6 +237,33 @@ export default function MissionControlView({
   const [expandedDiffTaskId, setExpandedDiffTaskId] = useState<string | null>(
     null,
   );
+  const [openOverflowProjectId, setOpenOverflowProjectId] = useState<
+    string | null
+  >(null);
+  const [dismissedActionIds, setDismissedActionIds] = useState<Set<string>>(
+    () => loadDismissedActionItemIds(),
+  );
+  const queueHelp = useTaskQueueHelpState(false);
+
+  useEffect(() => {
+    if (!openOverflowProjectId) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-mc-card-overflow="true"]')) return;
+      setOpenOverflowProjectId(null);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    return () => window.removeEventListener("mousedown", onPointerDown);
+  }, [openOverflowProjectId]);
+
+  const handleDismissActionItem = useCallback((item: ActionNeededItem) => {
+    setDismissedActionIds((prev) => {
+      const next = new Set(prev);
+      next.add(item.id);
+      saveDismissedActionItemIds(next);
+      return next;
+    });
+  }, []);
   const [diffByTaskId, setDiffByTaskId] = useState<
     Record<string, TaskDiffDetail>
   >({});
@@ -270,7 +298,7 @@ export default function MissionControlView({
   const loadData = useCallback(async () => {
     setError(null);
     try {
-      const [rollup, tasks, globalState] = await Promise.all([
+      const [rollup, tasks, globalState, actionItems] = await Promise.all([
         typeof getProjectActivityRollup === "function"
           ? getProjectActivityRollup().catch(() => [] as ProjectActivitySummary[])
           : Promise.resolve([] as ProjectActivitySummary[]),
@@ -280,6 +308,9 @@ export default function MissionControlView({
         typeof getGlobalTaskQueueState === "function"
           ? getGlobalTaskQueueState().catch(() => ({ globalPaused: false }))
           : Promise.resolve({ globalPaused: false }),
+        typeof listActionNeededItems === "function"
+          ? listActionNeededItems().catch(() => null)
+          : Promise.resolve(null),
       ]);
       if (Array.isArray(rollup)) {
         const nextMap: Record<string, ProjectActivitySummary> = {};
@@ -294,6 +325,9 @@ export default function MissionControlView({
       }
       if (globalState && typeof globalState.globalPaused === "boolean") {
         setGlobalPaused(globalState.globalPaused);
+      }
+      if (Array.isArray(actionItems)) {
+        setActionNeededFromApi(actionItems);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -329,6 +363,24 @@ export default function MissionControlView({
       void onGlobalTaskQueueStateUpdated((state) => {
         if (!active || !state) return;
         setGlobalPaused(Boolean(state.globalPaused));
+      })
+        .then((fn) => {
+          if (active) unlisteners.push(fn);
+          else fn();
+        })
+        .catch(() => {});
+    }
+
+    if (typeof onInboxUpdated === "function") {
+      void onInboxUpdated(() => {
+        if (!active) return;
+        if (typeof listActionNeededItems === "function") {
+          void listActionNeededItems()
+            .then((items) => {
+              if (active && Array.isArray(items)) setActionNeededFromApi(items);
+            })
+            .catch(() => {});
+        }
       })
         .then((fn) => {
           if (active) unlisteners.push(fn);
@@ -375,40 +427,14 @@ export default function MissionControlView({
     });
   }, [projects, activityById]);
 
-  // Needs You items across all projects
-  const needsYouItems = useMemo(() => {
-    const permissions: Array<{
-      project: Project;
-      perm: ProjectActivityPermissionRef;
-    }> = [];
-    const reviews: Array<{
-      project: Project;
-      taskId: string;
-      title: string;
-      sessionId: string | null;
-      worktreeBranch: string | null;
-    }> = [];
-
-    for (const { project, summary } of enrichedProjects) {
-      for (const perm of summary.pendingPermissions) {
-        permissions.push({ project, perm });
-      }
-      for (const task of summary.needsReviewTasks) {
-        reviews.push({
-          project,
-          taskId: task.taskId,
-          title: task.title,
-          sessionId: task.sessionId,
-          worktreeBranch: task.worktreeBranch,
-        });
-      }
-    }
-    return {
-      permissions,
-      reviews,
-      total: permissions.length + reviews.length,
-    };
-  }, [enrichedProjects]);
+  // Shared Action Needed items for the top Needs You strip (same backbone as UnifiedInboxView)
+  const needsYouItems = useMemo<ActionNeededItem[]>(() => {
+    const raw =
+      actionNeededFromApi !== null
+        ? actionNeededFromApi
+        : buildActionNeededFallbackFromActivity(projects, activityById);
+    return raw.filter((item) => !dismissedActionIds.has(item.id));
+  }, [actionNeededFromApi, projects, activityById, dismissedActionIds]);
 
   const groupChoices = useMemo(() => {
     const groups = new Set<string>();
@@ -516,40 +542,6 @@ export default function MissionControlView({
 
   const setItemBusy = (key: string, value: boolean) => {
     setBusyIds((prev) => ({ ...prev, [key]: value }));
-  };
-
-  const handleQuickApprovePermission = async (
-    perm: ProjectActivityPermissionRef,
-  ) => {
-    const key = `perm:${perm.requestId}`;
-    setItemBusy(key, true);
-    try {
-      await respondPermission(
-        perm.requestId,
-        resolveAllowOptionId(perm),
-        "once",
-      );
-      await loadData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setItemBusy(key, false);
-    }
-  };
-
-  const handleQuickDenyPermission = async (
-    perm: ProjectActivityPermissionRef,
-  ) => {
-    const key = `perm:${perm.requestId}`;
-    setItemBusy(key, true);
-    try {
-      await respondPermission(perm.requestId, null);
-      await loadData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setItemBusy(key, false);
-    }
   };
 
   const handleApproveTask = async (taskId: string, mergeWorktree = false) => {
@@ -751,7 +743,15 @@ export default function MissionControlView({
                     {project.group_name}
                   </span>
                 )}
-                <span>{formatRelativeTime(summary.lastActivityAt)}</span>
+                <span
+                  title={
+                    Number.isNaN(Date.parse(summary.lastActivityAt))
+                      ? summary.lastActivityAt
+                      : `Last active: ${new Date(summary.lastActivityAt).toLocaleString()}`
+                  }
+                >
+                  Active {formatRelativeTime(summary.lastActivityAt)} ago
+                </span>
               </div>
             </div>
           </button>
@@ -858,23 +858,32 @@ export default function MissionControlView({
             aria-checked={summary.autoStart}
             aria-label={`Auto-run queue for ${project.name}`}
             disabled={togglingAutoRun}
+            title={
+              summary.autoStart
+                ? "Auto-run is ON — click to pause automatic task claiming"
+                : "Auto-run is OFF — click to enable automatic task claiming"
+            }
             onClick={() =>
               void handleToggleAutoRun(project.id, summary.autoStart)
             }
-            className={cn(
-              "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[10px] font-medium transition-colors cursor-pointer disabled:opacity-50",
-              summary.autoStart
-                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-500"
-                : "border-border bg-muted/50 text-muted-foreground",
-            )}
+            className="inline-flex items-center gap-1.5 text-[10px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
           >
+            <span>Auto-run {summary.autoStart ? "On" : "Off"}</span>
             <span
               className={cn(
-                "h-1.5 w-1.5 rounded-full",
-                summary.autoStart ? "bg-emerald-500" : "bg-muted-foreground/60",
+                "relative inline-flex h-4 w-7 items-center rounded-full border transition-colors",
+                summary.autoStart
+                  ? "border-emerald-500/50 bg-emerald-500/80"
+                  : "border-border bg-muted",
               )}
-            />
-            Auto-run {summary.autoStart ? "On" : "Off"}
+            >
+              <span
+                className={cn(
+                  "inline-block h-2.5 w-2.5 rounded-full bg-background shadow-xs transition-transform",
+                  summary.autoStart ? "translate-x-3.5" : "translate-x-0.5",
+                )}
+              />
+            </span>
           </button>
         </div>
 
@@ -922,10 +931,17 @@ export default function MissionControlView({
               <Button
                 type="button"
                 size="xs"
-                variant="outline"
-                disabled={startingQueue}
+                variant={summary.queuedTasksCount > 0 ? "default" : "outline"}
+                disabled={startingQueue || summary.queuedTasksCount === 0}
                 onClick={() => void handleStartQueue(project.id)}
-                title="Start processing queued tasks now"
+                title={
+                  summary.queuedTasksCount > 0
+                    ? `Start processing ${summary.queuedTasksCount} queued task${summary.queuedTasksCount === 1 ? "" : "s"} now`
+                    : "No queued tasks waiting"
+                }
+                className={cn(
+                  summary.queuedTasksCount === 0 && "opacity-50",
+                )}
               >
                 {startingQueue ? (
                   <Loader2 className="h-3 w-3 animate-spin mr-1" />
@@ -948,7 +964,7 @@ export default function MissionControlView({
             <Button
               type="button"
               size="xs"
-              variant="ghost"
+              variant={summary.healthState === "idle" ? "outline" : "ghost"}
               onClick={() =>
                 onOpenProjectIssues
                   ? onOpenProjectIssues(project.id)
@@ -956,7 +972,9 @@ export default function MissionControlView({
               }
             >
               <CircleDot className="h-3 w-3 mr-1" />
-              Issues / PRs
+              {summary.healthState === "idle"
+                ? "Pick from Issues"
+                : "Issues / PRs"}
             </Button>
           </div>
 
@@ -1000,33 +1018,64 @@ export default function MissionControlView({
                 {isPaused ? (
                   <PlayCircle className="h-3.5 w-3.5 text-emerald-500" />
                 ) : (
-                  <PauseCircle className="h-3.5 w-3.5 text-amber-500" />
+                  <PauseCircle className="h-3.5 w-3.5" />
                 )}
               </button>
             )}
             {onSetProjectLifecycle && (
-              <button
-                type="button"
-                aria-label={
-                  isArchived
-                    ? `Restore ${project.name}`
-                    : `Archive ${project.name}`
-                }
-                title={isArchived ? "Restore project" : "Archive project"}
-                onClick={() =>
-                  void onSetProjectLifecycle(
-                    project,
-                    isArchived ? "active" : "archived",
-                  )
-                }
-                className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
-              >
-                {isArchived ? (
-                  <ArchiveRestore className="h-3.5 w-3.5 text-primary" />
-                ) : (
-                  <Archive className="h-3.5 w-3.5" />
+              <div className="relative" data-mc-card-overflow="true">
+                <button
+                  type="button"
+                  aria-label={`More actions for ${project.name}`}
+                  aria-expanded={openOverflowProjectId === project.id}
+                  title="More actions"
+                  onClick={() =>
+                    setOpenOverflowProjectId((prev) =>
+                      prev === project.id ? null : project.id,
+                    )
+                  }
+                  className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                </button>
+                {openOverflowProjectId === project.id && (
+                  <div
+                    role="menu"
+                    aria-label={`${project.name} actions`}
+                    className="absolute right-0 bottom-full mb-1 z-40 w-40 rounded-lg border border-border bg-popover p-1 shadow-xl text-xs"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-label={
+                        isArchived
+                          ? `Restore ${project.name}`
+                          : `Archive ${project.name}`
+                      }
+                      onClick={() => {
+                        setOpenOverflowProjectId(null);
+                        void onSetProjectLifecycle(
+                          project,
+                          isArchived ? "active" : "archived",
+                        );
+                      }}
+                      className="w-full flex items-center gap-2 px-2 py-1.5 rounded hover:bg-accent text-left text-foreground cursor-pointer"
+                    >
+                      {isArchived ? (
+                        <>
+                          <ArchiveRestore className="h-3.5 w-3.5 text-primary" />
+                          <span>Restore project</span>
+                        </>
+                      ) : (
+                        <>
+                          <Archive className="h-3.5 w-3.5 text-muted-foreground" />
+                          <span>Archive project</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 )}
-              </button>
+              </div>
             )}
           </div>
         </div>
@@ -1315,8 +1364,8 @@ export default function MissionControlView({
         className="flex-1 min-h-0"
         contentClassName="p-5 space-y-5 max-w-7xl mx-auto w-full"
       >
-        {/* Top Needs You Strip */}
-        {needsYouItems.total > 0 && (
+        {/* Top Needs You Strip (shared ActionNeededCard with UnifiedInboxView) */}
+        {needsYouItems.length > 0 && (
           <section
             data-testid="mc-needs-you-strip"
             aria-label="Needs You"
@@ -1326,112 +1375,58 @@ export default function MissionControlView({
               <div className="flex items-center gap-2">
                 <span className="h-2 w-2 rounded-full bg-amber-500 animate-pulse" />
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-amber-500">
-                  Needs You ({needsYouItems.total})
+                  Needs You ({needsYouItems.length})
                 </h2>
               </div>
-              <span className="text-[11px] text-muted-foreground">
-                Pending permissions &amp; tasks awaiting review
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-muted-foreground hidden sm:inline">
+                  Permissions, questions, reviews &amp; alerts
+                </span>
+                {onOpenInbox && (
+                  <button
+                    type="button"
+                    onClick={onOpenInbox}
+                    className="text-[11px] font-medium text-amber-500 hover:underline cursor-pointer"
+                  >
+                    Open Inbox
+                  </button>
+                )}
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-              {needsYouItems.permissions.map(({ project, perm }) => {
-                const isBusy = Boolean(busyIds[`perm:${perm.requestId}`]);
+            <div
+              className={cn(
+                "grid gap-2",
+                needsYouItems.length === 1
+                  ? "grid-cols-1"
+                  : needsYouItems.length === 2
+                    ? "grid-cols-1 md:grid-cols-2"
+                    : "grid-cols-1 md:grid-cols-2 xl:grid-cols-3",
+              )}
+            >
+              {needsYouItems.map((item) => {
+                const cardTestId =
+                  item.kind === "pending_permission"
+                    ? `mc-needs-you-perm-${(item.payload as PendingPermissionActionPayload).requestId}`
+                    : item.kind === "task_needs_review"
+                      ? `mc-needs-you-review-${(item.payload as TaskNeedsReviewActionPayload).taskId}`
+                      : `mc-needs-you-item-${item.id}`;
                 return (
-                  <div
-                    key={perm.requestId}
-                    data-testid={`mc-needs-you-perm-${perm.requestId}`}
-                    className="rounded-lg border border-amber-500/30 bg-card/90 px-3 py-2 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                        <ShieldAlert className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-                        <span className="truncate">{perm.toolName}</span>
-                      </div>
-                      <p className="text-[11px] text-muted-foreground truncate">
-                        {project.name} · Tool permission requested
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        onClick={() => onOpenSession(perm.sessionId, project.id)}
-                      >
-                        Jump
-                      </Button>
-                      <Button
-                        type="button"
-                        size="xs"
-                        disabled={isBusy}
-                        onClick={() => void handleQuickApprovePermission(perm)}
-                      >
-                        <Check className="h-3 w-3 mr-1" />
-                        Quick Approve
-                      </Button>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        disabled={isBusy}
-                        aria-label={`Deny ${perm.toolName}`}
-                        onClick={() => void handleQuickDenyPermission(perm)}
-                      >
-                        <X className="h-3.5 w-3.5 text-destructive" />
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
-
-              {needsYouItems.reviews.map((rev) => {
-                const isBusy = Boolean(busyIds[`task:${rev.taskId}`]);
-                return (
-                  <div
-                    key={rev.taskId}
-                    data-testid={`mc-needs-you-review-${rev.taskId}`}
-                    className="rounded-lg border border-amber-500/30 bg-card/90 px-3 py-2 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                        <FileDiff className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-                        <span className="truncate">{rev.title}</span>
-                      </div>
-                      <p className="text-[11px] text-muted-foreground truncate">
-                        {rev.project.name}
-                        {rev.worktreeBranch ? ` · ${rev.worktreeBranch}` : ""} ·
-                        Needs review
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        onClick={() => {
-                          if (rev.sessionId) {
-                            onOpenSession(rev.sessionId, rev.project.id);
-                          } else {
-                            setActiveTab("task_queue");
-                            setTaskStatusFilter("needs_review");
-                            setTaskProjectFilter(rev.project.id);
-                          }
-                        }}
-                      >
-                        Jump
-                      </Button>
-                      <Button
-                        type="button"
-                        size="xs"
-                        disabled={isBusy}
-                        onClick={() => void handleApproveTask(rev.taskId, false)}
-                      >
-                        <Check className="h-3 w-3 mr-1" />
-                        Quick Approve
-                      </Button>
-                    </div>
-                  </div>
+                  <ActionNeededCard
+                    key={item.id}
+                    item={item}
+                    compact
+                    testId={cardTestId}
+                    onOpenSession={onOpenSession}
+                    onOpenTaskReview={(_taskId, pid) => {
+                      setActiveTab("task_queue");
+                      setTaskStatusFilter("needs_review");
+                      if (pid) setTaskProjectFilter(pid);
+                    }}
+                    onDismissItem={handleDismissActionItem}
+                    onResolved={loadData}
+                    onError={setError}
+                  />
                 );
               })}
             </div>
@@ -1701,26 +1696,43 @@ export default function MissionControlView({
                 </div>
               </div>
 
-              <Button
-                type="button"
-                size="xs"
-                variant={globalPaused ? "default" : "outline"}
-                disabled={Boolean(busyIds["global-pause"])}
-                onClick={() => void handleToggleGlobalPause()}
-              >
-                {globalPaused ? (
-                  <>
-                    <Play className="h-3.5 w-3.5 mr-1" />
-                    Resume All Queues
-                  </>
-                ) : (
-                  <>
-                    <Pause className="h-3.5 w-3.5 mr-1" />
-                    Pause All Queues
-                  </>
-                )}
-              </Button>
+              <div className="flex items-center gap-1.5">
+                <TaskQueueHelpButton
+                  open={queueHelp.open}
+                  onToggle={queueHelp.toggle}
+                  size="xs"
+                />
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={globalPaused ? "default" : "outline"}
+                  title={
+                    globalPaused
+                      ? "Resume automatic task queue claiming across all active projects"
+                      : "Non-destructively pause automatic task queue claiming across all projects (running tasks finish cleanly)"
+                  }
+                  disabled={Boolean(busyIds["global-pause"])}
+                  onClick={() => void handleToggleGlobalPause()}
+                >
+                  {globalPaused ? (
+                    <>
+                      <Play className="h-3.5 w-3.5 mr-1" />
+                      Resume All Queues
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="h-3.5 w-3.5 mr-1" />
+                      Pause All Queues
+                    </>
+                  )}
+                </Button>
+              </div>
             </div>
+
+            <TaskQueueHelpBanner
+              open={queueHelp.open}
+              onDismiss={queueHelp.dismiss}
+            />
 
             {filteredTasks.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border/80 p-10 text-center space-y-1.5">

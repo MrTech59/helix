@@ -58,6 +58,11 @@ import type {
   WorkerNode,
 } from "../types";
 import SearchableConfigSelect from "./SearchableConfigSelect";
+import {
+  TaskQueueHelpBanner,
+  TaskQueueHelpButton,
+  useTaskQueueHelpState,
+} from "./TaskQueueHelpGuide";
 import { CreatePullRequestModal } from "./sourceControl/prUi";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -178,6 +183,7 @@ export default function TaskQueueBoard({
   const [cfgNodeId, setCfgNodeId] = useState("");
   const [cfgUseWorktree, setCfgUseWorktree] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
+  const queueHelp = useTaskQueueHelpState(false);
 
   // Diff Review modal
   const [reviewTask, setReviewTask] = useState<QueuedTask | null>(null);
@@ -781,6 +787,11 @@ export default function TaskQueueBoard({
             <h3 className="text-sm font-semibold text-foreground">Unattended Task Queue</h3>
             <Badge
               variant="outline"
+              title={
+                config?.autoStart
+                  ? "Auto-run is active: queued tasks are claimed automatically while this project is active."
+                  : "Auto-run is paused: queued tasks wait until you click Resume Queue or Run Next."
+              }
               className={cn(
                 "text-[10px] px-1.5 py-0",
                 config?.autoStart
@@ -790,7 +801,11 @@ export default function TaskQueueBoard({
             >
               {config?.autoStart ? "Auto-Run Active" : "Paused"}
             </Badge>
-            <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+            <Badge
+              variant="outline"
+              title="Maximum number of queued tasks that can run in parallel for this project (configure in Queue Settings)."
+              className="text-[10px] px-1.5 py-0"
+            >
               Max Concurrency: {config?.maxConcurrency ?? 1}
             </Badge>
           </div>
@@ -805,6 +820,11 @@ export default function TaskQueueBoard({
             type="button"
             variant="outline"
             size="sm"
+            title={
+              config?.autoStart
+                ? "Stop automatically claiming new queued tasks (running tasks finish cleanly)"
+                : "Resume automatically claiming queued tasks for this project"
+            }
             onClick={() => void handleToggleAutoStart()}
             disabled={!config}
           >
@@ -824,6 +844,7 @@ export default function TaskQueueBoard({
             type="button"
             variant="outline"
             size="sm"
+            title="Manually claim and run the next queued task now (even if Auto-Run is paused)"
             onClick={() => void handleProcessNow()}
             disabled={processing || columns.queued.length === 0}
           >
@@ -834,10 +855,20 @@ export default function TaskQueueBoard({
             )}
             Run Next
           </Button>
-          <Button type="button" variant="outline" size="sm" onClick={openSettingsModal}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            title="Configure max concurrency, default agent, Teamwork preset, Remote Worker, and worktree defaults"
+            onClick={openSettingsModal}
+          >
             <SlidersHorizontal className="h-3.5 w-3.5 mr-1.5" />
             Queue Settings
           </Button>
+          <TaskQueueHelpButton
+            open={queueHelp.open}
+            onToggle={queueHelp.toggle}
+          />
           <Button
             type="button"
             variant="outline"
@@ -854,6 +885,11 @@ export default function TaskQueueBoard({
           </Button>
         </div>
       </div>
+
+      <TaskQueueHelpBanner
+        open={queueHelp.open}
+        onDismiss={queueHelp.dismiss}
+      />
 
       {error && (
         <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive flex items-center gap-2">

@@ -3448,6 +3448,25 @@ pub async fn list_issues(
 }
 
 #[tauri::command]
+pub async fn list_all_issues(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    filter: Option<helix_core::source_control::CrossProjectIssueFilter>,
+    force_refresh: Option<bool>,
+) -> Result<helix_core::source_control::CrossProjectIssuePage, String> {
+    service::list_all_issues(&db, &acp_manager, filter, force_refresh).await
+}
+
+#[tauri::command]
+pub async fn list_sessions_for_issue(
+    db: State<'_, Db>,
+    project_id: String,
+    issue_key: String,
+) -> Result<Vec<helix_core::models::Session>, String> {
+    service::list_sessions_for_issue(&db, project_id, issue_key).await
+}
+
+#[tauri::command]
 pub async fn get_issue(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
@@ -3617,6 +3636,55 @@ pub async fn update_pr_filter_preset(
 #[tauri::command]
 pub async fn delete_pr_filter_preset(db: State<'_, Db>, id: String) -> Result<(), String> {
     service::delete_pr_filter_preset(&db, id).await
+}
+
+#[tauri::command]
+pub async fn get_issue_view_state(
+    db: State<'_, Db>,
+    scope_key: String,
+) -> Result<Option<helix_core::models::IssueViewState>, String> {
+    service::get_issue_view_state(&db, scope_key).await
+}
+
+#[tauri::command]
+pub async fn save_issue_view_state(
+    db: State<'_, Db>,
+    scope_key: String,
+    filters: helix_core::models::IssueFilterState,
+    active_preset_id: Option<String>,
+) -> Result<helix_core::models::IssueViewState, String> {
+    service::save_issue_view_state(&db, scope_key, filters, active_preset_id).await
+}
+
+#[tauri::command]
+pub async fn list_issue_filter_presets(
+    db: State<'_, Db>,
+) -> Result<Vec<helix_core::models::IssueFilterPreset>, String> {
+    service::list_issue_filter_presets(&db).await
+}
+
+#[tauri::command]
+pub async fn create_issue_filter_preset(
+    db: State<'_, Db>,
+    name: String,
+    filters: helix_core::models::IssueFilterState,
+) -> Result<helix_core::models::IssueFilterPreset, String> {
+    service::create_issue_filter_preset(&db, name, filters).await
+}
+
+#[tauri::command]
+pub async fn update_issue_filter_preset(
+    db: State<'_, Db>,
+    id: String,
+    name: String,
+    filters: helix_core::models::IssueFilterState,
+) -> Result<helix_core::models::IssueFilterPreset, String> {
+    service::update_issue_filter_preset(&db, id, name, filters).await
+}
+
+#[tauri::command]
+pub async fn delete_issue_filter_preset(db: State<'_, Db>, id: String) -> Result<(), String> {
+    service::delete_issue_filter_preset(&db, id).await
 }
 
 #[tauri::command]
@@ -4214,18 +4282,31 @@ pub async fn get_automation(
 #[tauri::command]
 pub async fn create_automation(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     input: helix_core::automations::CreateAutomationInput,
 ) -> Result<helix_core::automations::Automation, String> {
-    helix_core::automations::create_automation(&db, input).await
+    helix_core::automations::create_automation_with_secrets(
+        &db,
+        Some(&acp_manager.secret_store),
+        input,
+    )
+    .await
 }
 
 #[tauri::command]
 pub async fn update_automation(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     id: String,
     input: helix_core::automations::UpdateAutomationInput,
 ) -> Result<helix_core::automations::Automation, String> {
-    helix_core::automations::update_automation(&db, &id, input).await
+    helix_core::automations::update_automation_with_secrets(
+        &db,
+        Some(&acp_manager.secret_store),
+        &id,
+        input,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -4278,6 +4359,47 @@ pub async fn preview_cron_schedule(
         &timezone,
         count.unwrap_or(5),
     ))
+}
+
+#[tauri::command]
+pub async fn rotate_automation_webhook_secret(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+    custom_secret: Option<String>,
+) -> Result<helix_core::webhooks::RotateWebhookSecretResult, String> {
+    helix_core::webhooks::rotate_automation_webhook_secret(
+        &db,
+        &acp_manager.secret_store,
+        &id,
+        custom_secret,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn test_automation_webhook(
+    db: State<'_, Db>,
+    input: helix_core::webhooks::TestWebhookInput,
+) -> Result<helix_core::webhooks::TestWebhookResult, String> {
+    helix_core::webhooks::test_automation_webhook(&db, input).await
+}
+
+#[tauri::command]
+pub async fn list_webhook_deliveries(
+    db: State<'_, Db>,
+    automation_id: String,
+    limit: Option<i64>,
+) -> Result<Vec<helix_core::webhooks::WebhookDelivery>, String> {
+    helix_core::webhooks::list_webhook_deliveries(&db, &automation_id, limit).await
+}
+
+#[tauri::command]
+pub async fn get_webhook_delivery(
+    db: State<'_, Db>,
+    id: String,
+) -> Result<helix_core::webhooks::WebhookDelivery, String> {
+    helix_core::webhooks::get_webhook_delivery(&db, &id).await
 }
 
 // Project-Level Unattended Task Queue

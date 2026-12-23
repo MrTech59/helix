@@ -23,6 +23,7 @@ import {
   disconnectSessionAcp,
   focusSessionWindow,
   getCustomThemes,
+  getInboxSummary,
   getProjectActivityRollup,
   getSession,
   getUiPreferences,
@@ -38,7 +39,11 @@ import {
   listWorkerNodes,
   nativeBrowserClose,
   nativeBrowserHide,
+  onInboxUpdated,
+  onNotificationCreated,
+  onNotificationUpdated,
   onProjectActivityUpdated,
+  onSessionSnoozeUpdated,
   openSessionWindow,
   removeTagFromSession,
   respondAppControl,
@@ -48,7 +53,9 @@ import {
   setProjectGroup,
   setProjectLifecycleStatus,
   setProjectPinned,
+  snoozeSession,
   togglePinSession as apiTogglePinSession,
+  unsnoozeSession,
   updateProject,
   updateProjectMcpServers,
   updateProjectMemory,
@@ -75,6 +82,7 @@ import type {
   AppControlChangedEvent,
   AppControlRequestEvent,
   ForkSessionResult,
+  InboxSummary,
   NativeBrowserAgentOpenPayload,
   PermissionRequestEvent,
   Project,
@@ -134,13 +142,20 @@ import ProjectWorkerSyncModal from "./components/ProjectWorkerSyncModal";
 import PullRemoteProjectModal from "./components/PullRemoteProjectModal";
 import ProjectDetail from "./components/ProjectDetail";
 import MissionControlView from "./components/MissionControlView";
+import UnifiedInboxView from "./components/UnifiedInboxView";
 import ProjectSidebar, {
   isTeamworkStatusWorking,
   type SessionActivity,
 } from "./components/ProjectSidebar";
 import SessionTabBar, {
+  type IssueWorkspaceTab,
   type PullRequestWorkspaceTab,
 } from "./components/SessionTabBar";
+import AllIssuesView, {
+  type InitialIssueProjectFilter,
+  type OpenIssueTabTarget,
+} from "./components/sourceControl/AllIssuesView";
+import IssueDetailView from "./components/sourceControl/IssueDetailView";
 import AllPullRequestsView, {
   type OpenPullRequestTabTarget,
 } from "./components/sourceControl/AllPullRequestsView";
@@ -172,12 +187,14 @@ import {
   loadPersistedWorkspace,
   loadPinnedSessions,
   loadSettings,
+  matchesShortcut,
   sanitizePinnedSessionIds,
   sanitizeSettings,
   savePersistedWorkspace,
   savePinnedSessionsToStorage,
   saveSettings,
   type AppSettings,
+  type WorkspaceShortcuts,
 } from "./settings";
 import { Button } from "./components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card";
@@ -266,7 +283,15 @@ function App() {
   const [openPrTabs, setOpenPrTabs] = useState<PullRequestWorkspaceTab[]>([]);
   const [prReviewBadgeCount, setPrReviewBadgeCount] = useState<number>(0);
   const [focusedPrTabId, setFocusedPrTabId] = useState<string | null>(null);
+  const [openIssueTabs, setOpenIssueTabs] = useState<IssueWorkspaceTab[]>([]);
+  const [focusedIssueTabId, setFocusedIssueTabId] = useState<string | null>(
+    null,
+  );
+  const [initialIssueProjectFilter, setInitialIssueProjectFilter] =
+    useState<InitialIssueProjectFilter | null>(null);
   const [showMissionControl, setShowMissionControl] = useState<boolean>(false);
+  const [showInbox, setShowInbox] = useState<boolean>(false);
+  const [inboxSummary, setInboxSummary] = useState<InboxSummary | null>(null);
   const [projectActivityById, setProjectActivityById] = useState<
     Record<string, ProjectActivitySummary>
   >({});
@@ -1103,9 +1128,53 @@ function App() {
   const quickChatShortcutRef = useRef<() => void>(() => {});
   const teamworkShortcutRef = useRef<() => void>(() => {});
   const jumpAttentionShortcutRef = useRef<() => void>(() => {});
+  const workspaceShortcutsRef = useRef<{
+    shortcuts: WorkspaceShortcuts;
+    openMissionControl: () => void;
+    openInbox: () => void;
+    openPullRequests: () => void;
+    openIssues: () => void;
+  }>({
+    shortcuts: settings.workspaceShortcuts,
+    openMissionControl: () => {},
+    openInbox: () => {},
+    openPullRequests: () => {},
+    openIssues: () => {},
+  });
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        typeof document !== "undefined" &&
+        document.querySelector('[data-shortcut-recorder-active="true"]')
+      ) {
+        return;
+      }
+      const ws = workspaceShortcutsRef.current;
+      if (matchesShortcut(e, ws.shortcuts.missionControl)) {
+        e.preventDefault();
+        if (e.repeat) return;
+        ws.openMissionControl();
+        return;
+      }
+      if (matchesShortcut(e, ws.shortcuts.inbox)) {
+        e.preventDefault();
+        if (e.repeat) return;
+        ws.openInbox();
+        return;
+      }
+      if (matchesShortcut(e, ws.shortcuts.pullRequests)) {
+        e.preventDefault();
+        if (e.repeat) return;
+        ws.openPullRequests();
+        return;
+      }
+      if (matchesShortcut(e, ws.shortcuts.issues)) {
+        e.preventDefault();
+        if (e.repeat) return;
+        ws.openIssues();
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setShowPalette((v) => !v);
@@ -1503,6 +1572,7 @@ function App() {
         setSessionActivity((prev) => {
           const existing = prev[sessionId];
           const nextPromptLoading = Boolean(existing?.isPromptLoading);
+          const nextTaskRunning = Boolean(existing?.isTaskRunning);
           const nextCompletionState = working
             ? null
             : completionKind !== null
@@ -1523,7 +1593,8 @@ function App() {
               model: existing?.model,
               isPromptLoading: existing?.isPromptLoading,
               isTeamworkRunning: working,
-              isLoading: nextPromptLoading || working,
+              isTaskRunning: nextTaskRunning,
+              isLoading: nextPromptLoading || working || nextTaskRunning,
               completionState: nextCompletionState,
               completionPulseUntil: nextCompletionPulseUntil,
             },
@@ -1554,6 +1625,7 @@ function App() {
                 isLoading: existing?.isLoading ?? false,
                 isPromptLoading: existing?.isPromptLoading,
                 isTeamworkRunning: existing?.isTeamworkRunning,
+                isTaskRunning: existing?.isTaskRunning,
                 mode: existing?.mode,
                 model: existing?.model,
                 completionState: existing?.completionState ?? null,
@@ -1568,12 +1640,64 @@ function App() {
       ),
     );
 
+    register(
+      backendListen<{
+        projectId?: string;
+        taskId?: string;
+        status?: string;
+        sessionId?: string | null;
+      }>("task-queue-updated", (event) => {
+        const payload = event.payload;
+        const sessionId = payload?.sessionId;
+        const status = payload?.status;
+        if (!sessionId || !status) return;
+        const isRunning = status === "running";
+        setSessionActivity((prev) => {
+          const existing = prev[sessionId];
+          const wasLoading = Boolean(existing?.isLoading);
+          const isPromptLoading = Boolean(existing?.isPromptLoading);
+          const isTeamworkRunning = Boolean(
+            existing?.isTeamworkRunning || activeTeamworkSessions.has(sessionId),
+          );
+          const nextIsLoading = isPromptLoading || isTeamworkRunning || isRunning;
+          let nextCompletionState = existing?.completionState ?? null;
+          let nextCompletionPulseUntil = existing?.completionPulseUntil ?? null;
+          if (nextIsLoading) {
+            nextCompletionState = null;
+            nextCompletionPulseUntil = null;
+          } else if (wasLoading) {
+            if (status === "failed") {
+              nextCompletionState = "error";
+              nextCompletionPulseUntil = Date.now() + 8000;
+            } else if (status === "needs_review" || status === "done") {
+              nextCompletionState = "finished";
+              nextCompletionPulseUntil = Date.now() + 8000;
+            }
+          }
+          return {
+            ...prev,
+            [sessionId]: {
+              ...existing,
+              hasPendingPermission: existing?.hasPendingPermission ?? false,
+              isPromptLoading,
+              isTeamworkRunning,
+              isTaskRunning: isRunning,
+              isLoading: nextIsLoading,
+              completionState: nextCompletionState,
+              completionPulseUntil: nextCompletionPulseUntil,
+            },
+          };
+        });
+      }),
+    );
+
     const syncActiveSessions = async () => {
       try {
         const summary = await listActiveSessions?.();
         if (!active || !summary) return;
         const promptSet = new Set(summary.promptSessionIds ?? []);
         const teamworkSet = new Set(summary.teamworkSessionIds ?? []);
+        const taskSet = new Set(summary.taskSessionIds ?? []);
         const permSet = new Set(summary.pendingPermissionSessionIds ?? []);
         activeTeamworkSessions.clear();
         for (const id of teamworkSet) {
@@ -1585,13 +1709,15 @@ function App() {
             ...Object.keys(prev),
             ...promptSet,
             ...teamworkSet,
+            ...taskSet,
             ...permSet,
           ]);
           for (const id of allIds) {
             const existing = prev[id];
             const isPromptLoading = promptSet.has(id);
             const isTeamworkRunning = teamworkSet.has(id);
-            const isLoading = isPromptLoading || isTeamworkRunning;
+            const isTaskRunning = taskSet.has(id);
+            const isLoading = isPromptLoading || isTeamworkRunning || isTaskRunning;
             const hasPendingPermission = summary.pendingPermissionSessionIds
               ? permSet.has(id)
               : (existing?.hasPendingPermission ?? false);
@@ -1616,6 +1742,7 @@ function App() {
               model: existing?.model,
               isPromptLoading,
               isTeamworkRunning,
+              isTaskRunning,
               isLoading,
               completionState,
               completionPulseUntil,
@@ -1757,7 +1884,9 @@ function App() {
     );
     setFocusedProjectTabId(projectId);
     setFocusedPrTabId(null);
+    setFocusedIssueTabId(null);
     setShowMissionControl(false);
+    setShowInbox(false);
     void refreshProjectSessions(projectId);
     if (isMobile) setSidebarOpen(false);
   };
@@ -2222,8 +2351,10 @@ function App() {
         return next;
       });
       setFocusedPrTabId(null);
+      setFocusedIssueTabId(null);
       setFocusedProjectTabId(null);
       setShowMissionControl(false);
+      setShowInbox(false);
       setFocusedSessionId(session.id);
       if (mode === "focus") {
         requestComposerFocus(session.id);
@@ -2257,7 +2388,7 @@ function App() {
   ) => {
     const existing = allSessions.find((s) => s.id === sessionId);
     if (existing) {
-      openSession(existing, isMobile ? "focus" : "tile");
+      openSession(existing, "focus");
       return;
     }
     try {
@@ -2280,7 +2411,7 @@ function App() {
         }
       }
       if (found) {
-        openSession(found, isMobile ? "focus" : "tile");
+        openSession(found, "focus");
       }
     } catch {
       // Ignore transient fetch errors
@@ -2319,6 +2450,7 @@ function App() {
         return exists ? prev : [...prev, target];
       });
       setFocusedPrTabId(null);
+      setFocusedIssueTabId(null);
       setFocusedProjectTabId(null);
       setFocusedSessionId(target.id);
       requestComposerFocus(target.id);
@@ -2762,19 +2894,40 @@ function App() {
         entry.priority !== null,
     )
     .sort((a, b) => a.priority - b.priority || a.idx - b.idx);
-  const attentionTabCount = attentionCandidates.length;
+  const attentionTabCount =
+    attentionCandidates.length > 0
+      ? attentionCandidates.length
+      : (inboxSummary?.actionNeededCount ?? 0);
 
   const handleJumpToNextAttentionTab = () => {
-    if (attentionCandidates.length === 0) return;
-    const currentIndex = attentionCandidates.findIndex(
-      (entry) => entry.session.id === focusedSessionId,
-    );
-    const target =
-      currentIndex === -1
-        ? attentionCandidates[0].session
-        : attentionCandidates[(currentIndex + 1) % attentionCandidates.length]
-            .session;
-    openSession(target, "focus");
+    if (attentionCandidates.length > 0) {
+      const currentIndex = attentionCandidates.findIndex(
+        (entry) => entry.session.id === focusedSessionId,
+      );
+      const target =
+        currentIndex === -1
+          ? attentionCandidates[0].session
+          : attentionCandidates[(currentIndex + 1) % attentionCandidates.length]
+              .session;
+      openSession(target, "focus");
+      return;
+    }
+    const actionItems = inboxSummary?.actionNeeded ?? [];
+    const nextActionWithSession = actionItems.find((item) => item.sessionId);
+    if (nextActionWithSession?.sessionId) {
+      void handleOpenSessionById(
+        nextActionWithSession.sessionId,
+        nextActionWithSession.projectId,
+      );
+      return;
+    }
+    if ((inboxSummary?.totalBadgeCount ?? 0) > 0 || actionItems.length > 0) {
+      setFocusedPrTabId(null);
+      setFocusedIssueTabId(null);
+      setFocusedProjectTabId(null);
+      setShowMissionControl(false);
+      setShowInbox(true);
+    }
   };
   jumpAttentionShortcutRef.current = handleJumpToNextAttentionTab;
   const activeRemote = getActiveRemoteBackend();
@@ -2846,8 +2999,10 @@ function App() {
         : [{ id: inboxId, kind: "inbox", title: "Pull Requests" }, ...prev],
     );
     setFocusedPrTabId(inboxId);
+    setFocusedIssueTabId(null);
     setFocusedProjectTabId(null);
     setShowMissionControl(false);
+    setShowInbox(false);
     if (isMobile) setSidebarOpen(false);
   }, [isMobile]);
 
@@ -2873,8 +3028,69 @@ function App() {
           : [...prev, nextTab];
       });
       setFocusedPrTabId(tabId);
+      setFocusedIssueTabId(null);
       setFocusedProjectTabId(null);
       setShowMissionControl(false);
+      setShowInbox(false);
+      if (isMobile) setSidebarOpen(false);
+    },
+    [isMobile],
+  );
+
+  const openIssuesInboxTab = useCallback(
+    (preFilterProjectId?: string) => {
+      const inboxId = "issue:inbox";
+      if (preFilterProjectId) {
+        setInitialIssueProjectFilter({
+          projectId: preFilterProjectId,
+          nonce: Date.now(),
+        });
+      }
+      setOpenIssueTabs((prev) =>
+        prev.some((t) => t.id === inboxId)
+          ? prev
+          : [
+              { id: inboxId, kind: "inbox", title: "Issues & Work Items" },
+              ...prev,
+            ],
+      );
+      setFocusedIssueTabId(inboxId);
+      setFocusedPrTabId(null);
+      setFocusedProjectTabId(null);
+      setShowMissionControl(false);
+      setShowInbox(false);
+      if (isMobile) setSidebarOpen(false);
+    },
+    [isMobile],
+  );
+
+  const openIssueDetailTab = useCallback(
+    (target: OpenIssueTabTarget) => {
+      const tabId = `issue:${target.projectId}:${target.issue.key}`;
+      const nextTab: IssueWorkspaceTab = {
+        id: tabId,
+        kind: "detail",
+        title: target.issue.title,
+        projectId: target.projectId,
+        projectName: target.projectName,
+        issueScope: target.issueScope,
+        provider: target.issue.provider,
+        issueKey: target.issue.key,
+        displayKey: target.issue.displayKey,
+        state: target.issue.state,
+        stateCategory: target.issue.stateCategory,
+      };
+      setOpenIssueTabs((prev) => {
+        const exists = prev.some((t) => t.id === tabId);
+        return exists
+          ? prev.map((t) => (t.id === tabId ? nextTab : t))
+          : [...prev, nextTab];
+      });
+      setFocusedIssueTabId(tabId);
+      setFocusedPrTabId(null);
+      setFocusedProjectTabId(null);
+      setShowMissionControl(false);
+      setShowInbox(false);
       if (isMobile) setSidebarOpen(false);
     },
     [isMobile],
@@ -2891,10 +3107,191 @@ function App() {
 
   const openMissionControl = useCallback(() => {
     setFocusedPrTabId(null);
+    setFocusedIssueTabId(null);
     setFocusedProjectTabId(null);
+    setShowInbox(false);
     setShowMissionControl(true);
     if (isMobile) setSidebarOpen(false);
   }, [isMobile]);
+
+  const openInbox = useCallback(() => {
+    setFocusedPrTabId(null);
+    setFocusedIssueTabId(null);
+    setFocusedProjectTabId(null);
+    setShowMissionControl(false);
+    setShowInbox(true);
+    if (isMobile) setSidebarOpen(false);
+  }, [isMobile]);
+
+  workspaceShortcutsRef.current = {
+    shortcuts: settings.workspaceShortcuts,
+    openMissionControl,
+    openInbox,
+    openPullRequests: openPullRequestInboxTab,
+    openIssues: () => openIssuesInboxTab(),
+  };
+
+  const refreshInboxSummary = useCallback(() => {
+    if (needsWebPairing || typeof getInboxSummary !== "function") return;
+    void Promise.resolve(getInboxSummary())
+      .then((next) => {
+        if (next) setInboxSummary(next);
+      })
+      .catch(() => {});
+  }, [needsWebPairing]);
+
+  const handleSnoozeSession = useCallback(
+    async (session: Session, snoozedUntil: string) => {
+      if (typeof snoozeSession !== "function") return;
+      const updated = await snoozeSession(session.id, snoozedUntil);
+      handleSessionUpdated(updated);
+      refreshInboxSummary();
+    },
+    [refreshInboxSummary],
+  );
+
+  const handleUnsnoozeSession = useCallback(
+    async (session: Session) => {
+      if (typeof unsnoozeSession !== "function") return;
+      const updated = await unsnoozeSession(session.id);
+      handleSessionUpdated(updated);
+      refreshInboxSummary();
+    },
+    [refreshInboxSummary],
+  );
+
+  useEffect(() => {
+    if (needsWebPairing) return;
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+
+    const loadSummary = () => {
+      if (typeof getInboxSummary !== "function") return;
+      void Promise.resolve(getInboxSummary())
+        .then((next) => {
+          if (active && next) setInboxSummary(next);
+        })
+        .catch(() => {});
+    };
+
+    loadSummary();
+
+    const register = (promise?: Promise<() => void>) => {
+      if (!promise) return;
+      void Promise.resolve(promise)
+        .then((fn) => {
+          if (active && typeof fn === "function") unlisteners.push(fn);
+          else if (typeof fn === "function") fn();
+        })
+        .catch(() => {});
+    };
+
+    if (typeof onInboxUpdated === "function") {
+      register(
+        onInboxUpdated(() => {
+          if (active) loadSummary();
+        }),
+      );
+    }
+    if (typeof onNotificationCreated === "function") {
+      register(
+        onNotificationCreated((notif) => {
+          if (!active) return;
+          loadSummary();
+          const curSettings = settingsRef.current;
+          const isUnfocused = !isWindowFocusedRef.current;
+          if (
+            notif.urgency === "action_needed" &&
+            curSettings.soundAlertsEnabled &&
+            curSettings.soundAlertOnPermission &&
+            (!curSettings.soundAlertOnlyWhenUnfocused || isUnfocused)
+          ) {
+            playSoundAlert("permission", {
+              preset: curSettings.soundAlertPreset,
+              volume: curSettings.soundAlertVolume,
+            });
+          }
+          if (
+            curSettings.desktopNotificationsEnabled &&
+            (isUnfocused || notif.urgency === "action_needed")
+          ) {
+            showSessionNotification({
+              title: notif.title || "Helix notification",
+              body: notif.body || "",
+              tag: `helix-notif-${notif.id}`,
+              onClick: () => {
+                if (notif.sessionId) {
+                  void handleOpenSessionById(notif.sessionId, notif.projectId);
+                } else {
+                  setFocusedPrTabId(null);
+                  setFocusedIssueTabId(null);
+                  setFocusedProjectTabId(null);
+                  setShowMissionControl(false);
+                  setShowInbox(true);
+                }
+              },
+            });
+          }
+        }),
+      );
+    }
+    if (typeof onNotificationUpdated === "function") {
+      register(
+        onNotificationUpdated(() => {
+          if (active) loadSummary();
+        }),
+      );
+    }
+    if (typeof onSessionSnoozeUpdated === "function") {
+      register(
+        onSessionSnoozeUpdated((evt) => {
+          if (!active) return;
+          const patchSnooze = (list: Session[]) =>
+            list.map((s) =>
+              s.id === evt.sessionId
+                ? { ...s, snoozed_until: evt.snoozedUntil }
+                : s,
+            );
+          setStandaloneSessions((prev) => patchSnooze(prev));
+          setSessionsByProject((prev) => {
+            const next: Record<string, Session[]> = {};
+            for (const [pid, list] of Object.entries(prev)) {
+              next[pid] = patchSnooze(list);
+            }
+            return next;
+          });
+          setOpenSessions((prev) => patchSnooze(prev));
+          loadSummary();
+        }),
+      );
+    }
+
+    return () => {
+      active = false;
+      for (const fn of unlisteners) {
+        try {
+          fn();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [needsWebPairing, activeBackendId]);
+
+  const inboxBadgeCount = inboxSummary?.totalBadgeCount ?? 0;
+
+  useEffect(() => {
+    if (typeof navigator === "undefined") return;
+    const nav = navigator as Navigator & {
+      setAppBadge?: (count?: number) => Promise<void>;
+      clearAppBadge?: () => Promise<void>;
+    };
+    if (inboxBadgeCount > 0 && typeof nav.setAppBadge === "function") {
+      void nav.setAppBadge(inboxBadgeCount).catch(() => {});
+    } else if (inboxBadgeCount === 0 && typeof nav.clearAppBadge === "function") {
+      void nav.clearAppBadge().catch(() => {});
+    }
+  }, [inboxBadgeCount]);
 
   useEffect(() => {
     if (needsWebPairing) return;
@@ -2947,8 +3344,25 @@ function App() {
     });
   }, []);
 
+  const closeIssueTab = useCallback((tabId: string) => {
+    setOpenIssueTabs((prev) => {
+      const idx = prev.findIndex((t) => t.id === tabId);
+      const next = prev.filter((t) => t.id !== tabId);
+      setFocusedIssueTabId((cur) => {
+        if (cur !== tabId) return cur;
+        if (next.length === 0) return null;
+        return next[Math.max(0, idx - 1)]?.id ?? next[0].id;
+      });
+      return next;
+    });
+  }, []);
+
   const focusedPrTab = focusedPrTabId
     ? (openPrTabs.find((t) => t.id === focusedPrTabId) ?? null)
+    : null;
+
+  const focusedIssueTab = focusedIssueTabId
+    ? (openIssueTabs.find((t) => t.id === focusedIssueTabId) ?? null)
     : null;
 
   const openProjectTabs = openProjectTabIds
@@ -2959,7 +3373,8 @@ function App() {
     ? (openProjectTabs.find((p) => p.id === focusedProjectTabId) ?? null)
     : null;
 
-  const showProjectDetail = !focusedPrTab && Boolean(focusedProjectTab);
+  const showProjectDetail =
+    !focusedPrTab && !focusedIssueTab && Boolean(focusedProjectTab);
 
   const sessionControlRegistryRef = useRef<SessionControlRegistry>(
     new SessionControlRegistry(),
@@ -3349,7 +3764,9 @@ function App() {
   );
   const isMissionControlActive =
     showMissionControl ||
-    (!focusedPrTab &&
+    (!showInbox &&
+      !focusedPrTab &&
+      !focusedIssueTab &&
       !(showProjectDetail && focusedProjectTab) &&
       visibleSessions.length === 0);
 
@@ -3363,11 +3780,18 @@ function App() {
       workerNodes={workerNodes}
       projectActivityById={projectActivityById}
       selectedProjectId={
-        focusedProjectTabId ?? (focusedPrTabId || showMissionControl ? null : selectedProjectId)
+        focusedProjectTabId ??
+        (focusedPrTabId || focusedIssueTabId || showMissionControl || showInbox
+          ? null
+          : selectedProjectId)
       }
       openSessionIds={openSessions.map((s) => s.id)}
       focusedSessionId={
-        focusedPrTabId || focusedProjectTabId || showMissionControl
+        focusedPrTabId ||
+        focusedIssueTabId ||
+        focusedProjectTabId ||
+        showMissionControl ||
+        showInbox
           ? null
           : focusedSessionId
       }
@@ -3380,9 +3804,14 @@ function App() {
       onTogglePinProject={handleTogglePinProject}
       onSetProjectLifecycle={handleSetProjectLifecycle}
       onSetProjectGroup={handleSetProjectGroup}
-      onOpenMissionControl={openMissionControl}
+      onOpenMissionControl={
+        settings.showSidebarMissionControl ? openMissionControl : undefined
+      }
       isMissionControlActive={isMissionControlActive}
       missionControlBadgeCount={missionControlAttentionCount}
+      onOpenInbox={settings.showSidebarInbox ? openInbox : undefined}
+      isInboxActive={showInbox}
+      inboxBadgeCount={inboxBadgeCount}
       onCreateProject={handleCreateProject}
       onOpenCreateProject={() => {
         closeSidebarOnMobile();
@@ -3415,6 +3844,8 @@ function App() {
         handleSessionUpdated(updated);
       }}
       onMoveSessionToProject={handleMoveSessionToProject}
+      onSnoozeSession={handleSnoozeSession}
+      onUnsnoozeSession={handleUnsnoozeSession}
       tags={tags}
       sessionTagIds={sessionTagIds}
       onCreateTag={handleCreateTag}
@@ -3441,9 +3872,16 @@ function App() {
         closeSidebarOnMobile();
         setShowUsageReport(true);
       }}
-      onOpenPullRequests={openPullRequestInboxTab}
+      onOpenPullRequests={
+        settings.showSidebarPullRequests ? openPullRequestInboxTab : undefined
+      }
       isPullRequestsActive={focusedPrTab?.kind === "inbox"}
       pullRequestBadgeCount={prReviewBadgeCount}
+      onOpenIssues={
+        settings.showSidebarIssues ? () => openIssuesInboxTab() : undefined
+      }
+      isIssuesActive={focusedIssueTab?.kind === "inbox"}
+      workspaceShortcuts={settings.workspaceShortcuts}
       onOpenSettings={() => {
         closeSidebarOnMobile();
         openSettings("chat");
@@ -3524,6 +3962,8 @@ function App() {
                     setFocusedProjectTabId(null);
                     setOpenPrTabs([]);
                     setFocusedPrTabId(null);
+                    setOpenIssueTabs([]);
+                    setFocusedIssueTabId(null);
                     setFocusedSessionId(null);
                     setSessionActivity({});
                     setBtwDrafts({});
@@ -3657,6 +4097,7 @@ function App() {
 
       <div className="flex-1 flex flex-col min-w-0 min-h-0 h-full overflow-hidden">
         {(openPrTabs.length > 0 ||
+          openIssueTabs.length > 0 ||
           openProjectTabs.length > 0 ||
           visibleSessions.length <= 1 ||
           openSessions.length > visibleSessions.length) && (
@@ -3668,6 +4109,8 @@ function App() {
             focusedProjectTabId={focusedProjectTabId}
             openPrTabs={openPrTabs}
             focusedPrTabId={focusedPrTabId}
+            openIssueTabs={openIssueTabs}
+            focusedIssueTabId={focusedIssueTabId}
             projects={projects}
             agentConnections={agentConnections}
             sessionActivity={sessionActivity}
@@ -3676,8 +4119,10 @@ function App() {
               startTransition(() => {
                 setSelectedProjectId(s.project_id);
                 setFocusedPrTabId(null);
+                setFocusedIssueTabId(null);
                 setFocusedProjectTabId(null);
                 setShowMissionControl(false);
+                setShowInbox(false);
                 setFocusedSessionId(s.id);
                 requestComposerFocus(s.id);
               });
@@ -3687,17 +4132,29 @@ function App() {
               setSelectedProjectId(project.id);
               setFocusedProjectTabId(project.id);
               setFocusedPrTabId(null);
+              setFocusedIssueTabId(null);
               setShowMissionControl(false);
+              setShowInbox(false);
               void refreshProjectSessions(project.id);
             }}
             onCloseProjectTab={closeProjectTab}
             onOpenProjectSettings={openProjectTab}
             onSelectPrTab={(tab) => {
               setFocusedPrTabId(tab.id);
+              setFocusedIssueTabId(null);
               setFocusedProjectTabId(null);
               setShowMissionControl(false);
+              setShowInbox(false);
             }}
             onClosePrTab={closePrTab}
+            onSelectIssueTab={(tab) => {
+              setFocusedIssueTabId(tab.id);
+              setFocusedPrTabId(null);
+              setFocusedProjectTabId(null);
+              setShowMissionControl(false);
+              setShowInbox(false);
+            }}
+            onCloseIssueTab={closeIssueTab}
             onCloseManySessions={closeManySessions}
             onReorderSessions={reorderSessions}
             onDetachSession={detachSessionToWindow}
@@ -3709,7 +4166,17 @@ function App() {
         )}
 
         <main className="flex-1 min-h-0 overflow-hidden">
-          {showMissionControl ? (
+          {showInbox ? (
+            <UnifiedInboxView
+              projects={projects}
+              onOpenSession={(sid, pid) => void handleOpenSessionById(sid, pid)}
+              onOpenMissionControlTaskQueue={() => {
+                setShowInbox(false);
+                setShowMissionControl(true);
+              }}
+              onInboxSummaryChange={setInboxSummary}
+            />
+          ) : showMissionControl ? (
             <MissionControlView
               projects={projects}
               projectActivityById={projectActivityById}
@@ -3726,10 +4193,109 @@ function App() {
               onOpenCommandPalette={() => setShowPalette(true)}
               onOpenAgents={() => openSettings("agents")}
               onOpenBackends={() => setShowBackends(true)}
+              onOpenInbox={openInbox}
               onOpenPullRequests={openPullRequestInboxTab}
+              onOpenProjectIssues={(pid) => openIssuesInboxTab(pid)}
               onTogglePinProject={handleTogglePinProject}
               onSetProjectLifecycle={handleSetProjectLifecycle}
             />
+          ) : focusedIssueTab ? (
+            focusedIssueTab.kind === "inbox" ? (
+              <AllIssuesView
+                projects={projects}
+                initialProjectFilter={initialIssueProjectFilter}
+                onOpenIssueTab={openIssueDetailTab}
+                onOpenPullRequest={(pid, pname, pr, provider) =>
+                  openPullRequestDetailTab({
+                    projectId: pid,
+                    projectName: pname,
+                    pr: {
+                      provider,
+                      number: pr.number,
+                      title: pr.title || `PR #${pr.number}`,
+                      url: pr.url,
+                      state: pr.state || "open",
+                      isDraft: false,
+                      headBranch: "",
+                      baseBranch: "",
+                      labels: [],
+                      createdAt: "",
+                      updatedAt: "",
+                    },
+                  })
+                }
+                onOpenProject={(pid) => openProjectTab(pid)}
+                onOpenSettings={() => openSettings("source_control")}
+                onSessionCreated={async (sid) => {
+                  const found = allSessions.find((s) => s.id === sid);
+                  if (found) {
+                    openSession(found, "focus");
+                    return;
+                  }
+                  for (const proj of projects) {
+                    const list = await listSessionsForProject(proj.id).catch(
+                      () => [],
+                    );
+                    const match = list.find((s) => s.id === sid);
+                    if (match) {
+                      await refreshProjectSessions(proj.id);
+                      openSession(match, "focus");
+                      return;
+                    }
+                  }
+                }}
+              />
+            ) : focusedIssueTab.projectId && focusedIssueTab.issueKey ? (
+              <IssueDetailView
+                fullHeight
+                projectId={focusedIssueTab.projectId}
+                projectName={focusedIssueTab.projectName}
+                issueScope={focusedIssueTab.issueScope}
+                issueKey={focusedIssueTab.issueKey}
+                onOpenProject={(pid) => openProjectTab(pid)}
+                onOpenSettings={() => openSettings("source_control")}
+                onSessionCreated={async (sid) => {
+                  const pid = focusedIssueTab.projectId!;
+                  await refreshProjectSessions(pid);
+                  const list = await listSessionsForProject(pid);
+                  const found = list.find((s) => s.id === sid);
+                  if (found) openSession(found, "focus");
+                }}
+                onOpenLinkedPr={(pr, summary) =>
+                  openPullRequestDetailTab({
+                    projectId: focusedIssueTab.projectId!,
+                    projectName: focusedIssueTab.projectName || "Project",
+                    pr: {
+                      provider: summary.provider,
+                      number: pr.number,
+                      title: pr.title || `PR #${pr.number}`,
+                      url: pr.url,
+                      state: pr.state || "open",
+                      isDraft: false,
+                      headBranch: "",
+                      baseBranch: "",
+                      labels: [],
+                      createdAt: summary.createdAt,
+                      updatedAt: summary.updatedAt,
+                    },
+                  })
+                }
+                onIssueUpdated={(detail) => {
+                  setOpenIssueTabs((prev) =>
+                    prev.map((t) =>
+                      t.id === focusedIssueTab.id
+                        ? {
+                            ...t,
+                            title: detail.summary.title,
+                            state: detail.summary.state,
+                            stateCategory: detail.summary.stateCategory,
+                          }
+                        : t,
+                    ),
+                  );
+                }}
+              />
+            ) : null
           ) : focusedPrTab ? (
             focusedPrTab.kind === "inbox" ? (
               <AllPullRequestsView
@@ -3829,6 +4395,14 @@ function App() {
                   projectName: focusedProjectTab.name,
                   repoPath,
                   pr,
+                })
+              }
+              onOpenIssueTab={(issue, issueScope) =>
+                openIssueDetailTab({
+                  projectId: focusedProjectTab.id,
+                  projectName: focusedProjectTab.name,
+                  issueScope,
+                  issue,
                 })
               }
               onOpenSourceControlSettings={() => openSettings("source_control")}
@@ -3952,6 +4526,47 @@ function App() {
                           }
                         : undefined
                     }
+                    onOpenIssue={
+                      sess.project_id
+                        ? (link) => {
+                            const proj = projects.find(
+                              (p) => p.id === sess.project_id,
+                            );
+                            const provider =
+                              link.provider === "azure_devops"
+                                ? "azure_devops"
+                                : link.provider === "gitlab"
+                                  ? "gitlab"
+                                  : "github";
+                            const displayKey =
+                              provider === "azure_devops"
+                                ? `AB#${link.itemKey}`
+                                : `#${link.itemKey}`;
+                            openIssueDetailTab({
+                              projectId: sess.project_id!,
+                              projectName: proj?.name || "Project",
+                              issueScope: link.scope || undefined,
+                              issue: {
+                                provider,
+                                key: link.itemKey,
+                                displayKey,
+                                title: link.title || displayKey,
+                                url: link.url || "",
+                                state: link.state || "open",
+                                stateCategory:
+                                  (link.state || "").toLowerCase() === "closed"
+                                    ? "closed"
+                                    : "open",
+                                assignees: [],
+                                labels: [],
+                                commentCount: 0,
+                                createdAt: link.createdAt,
+                                updatedAt: link.updatedAt,
+                              },
+                            });
+                          }
+                        : undefined
+                    }
                     onTeamworkStarted={() => {
                       markQuickChatActive(sess.id);
                       setSidebarOpen(false);
@@ -4046,14 +4661,18 @@ function App() {
                         const nextTeamworkRunning =
                           status.isTeamworkRunning ??
                           Boolean(existing?.isTeamworkRunning);
+                        const nextTaskRunning = Boolean(existing?.isTaskRunning);
                         const nextIsLoading =
-                          nextPromptLoading || nextTeamworkRunning;
+                          nextPromptLoading ||
+                          nextTeamworkRunning ||
+                          nextTaskRunning;
                         return {
                           ...prev,
                           [sess.id]: {
                             ...status,
                             isPromptLoading: nextPromptLoading,
                             isTeamworkRunning: nextTeamworkRunning,
+                            isTaskRunning: nextTaskRunning,
                             isLoading: nextIsLoading,
                             completionState: nextIsLoading
                               ? null
@@ -4290,7 +4909,9 @@ function App() {
                 onOpenCommandPalette={() => setShowPalette(true)}
                 onOpenAgents={() => openSettings("agents")}
                 onOpenBackends={() => setShowBackends(true)}
+                onOpenInbox={openInbox}
                 onOpenPullRequests={openPullRequestInboxTab}
+                onOpenProjectIssues={(pid) => openIssuesInboxTab(pid)}
                 onTogglePinProject={handleTogglePinProject}
                 onSetProjectLifecycle={handleSetProjectLifecycle}
               />
@@ -4446,6 +5067,8 @@ function App() {
             setFocusedProjectTabId(null);
             setOpenPrTabs([]);
             setFocusedPrTabId(null);
+            setOpenIssueTabs([]);
+            setFocusedIssueTabId(null);
             setFocusedSessionId(null);
             setSessionActivity({});
             setBtwDrafts({});
@@ -4475,7 +5098,9 @@ function App() {
           onOpenBackends={() => setShowBackends(true)}
           onOpenMemory={() => setShowMemory(true)}
           onOpenMissionControl={openMissionControl}
+          onOpenInbox={openInbox}
           onOpenPullRequests={openPullRequestInboxTab}
+          onOpenIssues={() => openIssuesInboxTab()}
           onTogglePinProject={handleTogglePinProject}
           onSetProjectLifecycle={handleSetProjectLifecycle}
           onSetProjectGroup={handleSetProjectGroup}

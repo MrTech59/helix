@@ -1,0 +1,1126 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Bell,
+  BellOff,
+  Check,
+  CheckCheck,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Inbox,
+  Loader2,
+  MessageSquare,
+  RefreshCw,
+  Send,
+  Trash2,
+  X,
+} from "lucide-react";
+import {
+  dismissAllNotifications,
+  dismissNotification,
+  getInboxSummary,
+  listMessagesForSession,
+  listNotifications,
+  markAllNotificationsRead,
+  markNotificationRead,
+  onInboxUpdated,
+  onNotificationCreated,
+  onNotificationUpdated,
+  onSessionSnoozeUpdated,
+  replyToNotification,
+  unsnoozeSession,
+} from "../api";
+import type {
+  ActionNeededItem,
+  AgentNotificationActionPayload,
+  InboxSummary,
+  Message,
+  Notification,
+  PendingPermissionActionPayload,
+  Project,
+  TaskNeedsReviewActionPayload,
+  TeamworkBlockedActionPayload,
+} from "../types";
+import { cn } from "../lib/utils";
+import ActionNeededCard, {
+  loadDismissedActionItemIds,
+  quickApproveActionNeededItem,
+  runPermissionResolution,
+  saveDismissedActionItemIds,
+} from "./ActionNeededCard";
+import { formatRelativeTime } from "./ProjectSidebar";
+import SearchableConfigSelect from "./SearchableConfigSelect";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+import { OverlayScrollArea } from "./OverlayScrollArea";
+
+export type InboxTab = "action_needed" | "notifications";
+
+export interface UnifiedInboxViewProps {
+  projects: Project[];
+  initialTab?: InboxTab;
+  onOpenSession: (sessionId: string, projectId?: string | null) => void;
+  onOpenMissionControlTaskQueue?: (projectId?: string | null) => void;
+  onInboxSummaryChange?: (summary: InboxSummary) => void;
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    target.isContentEditable
+  );
+}
+
+export function formatSnoozeUntilLabel(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return iso;
+  const date = new Date(ts);
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  const timeStr = date.toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  if (sameDay) return `Until ${timeStr}`;
+  const tomorrow = new Date(now);
+  tomorrow.setDate(now.getDate() + 1);
+  const isTomorrow =
+    date.getFullYear() === tomorrow.getFullYear() &&
+    date.getMonth() === tomorrow.getMonth() &&
+    date.getDate() === tomorrow.getDate();
+  if (isTomorrow) return `Tomorrow ${timeStr}`;
+  return `${date.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${timeStr}`;
+}
+
+export default function UnifiedInboxView({
+  projects,
+  initialTab = "action_needed",
+  onOpenSession,
+  onOpenMissionControlTaskQueue,
+  onInboxSummaryChange,
+}: UnifiedInboxViewProps) {
+  const [activeTab, setActiveTab] = useState<InboxTab>(initialTab);
+  const [summary, setSummary] = useState<InboxSummary | null>(null);
+  const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [projectFilter, setProjectFilter] = useState<string>("__all__");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [snoozedExpanded, setSnoozedExpanded] = useState(false);
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [busyNotifIds, setBusyNotifIds] = useState<Record<string, boolean>>({});
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [dismissedActionIds, setDismissedActionIds] = useState<Set<string>>(
+    () => loadDismissedActionItemIds(),
+  );
+  const [previewMessages, setPreviewMessages] = useState<Message[]>([]);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const previewCacheRef = useRef<Map<string, Message[]>>(new Map());
+
+  const handleDismissActionItem = useCallback((item: ActionNeededItem) => {
+    setDismissedActionIds((prev) => {
+      const next = new Set(prev);
+      next.add(item.id);
+      saveDismissedActionItemIds(next);
+      return next;
+    });
+  }, []);
+
+  const onInboxSummaryChangeRef = useRef(onInboxSummaryChange);
+  onInboxSummaryChangeRef.current = onInboxSummaryChange;
+
+  const projectById = useMemo(
+    () => new Map(projects.map((p) => [p.id, p])),
+    [projects],
+  );
+
+  const projectChoices = useMemo(() => {
+    const choices = [{ value: "__all__", name: "All Projects" }];
+    for (const p of projects) {
+      choices.push({ value: p.id, name: p.name });
+    }
+    return choices;
+  }, [projects]);
+
+  const loadInbox = useCallback(async () => {
+    setError(null);
+    try {
+      const [nextSummary, nextNotifications] = await Promise.all([
+        typeof getInboxSummary === "function"
+          ? getInboxSummary()
+          : Promise.resolve({
+              actionNeededCount: 0,
+              unreadNotificationsCount: 0,
+              totalBadgeCount: 0,
+              snoozedSessionsCount: 0,
+              actionNeeded: [],
+              snoozedSessions: [],
+            } as InboxSummary),
+        typeof listNotifications === "function"
+          ? listNotifications({
+              unreadOnly: unreadOnly || undefined,
+              projectId:
+                projectFilter !== "__all__" ? projectFilter : undefined,
+              limit: 100,
+            })
+          : Promise.resolve([] as Notification[]),
+      ]);
+      setSummary(nextSummary);
+      onInboxSummaryChangeRef.current?.(nextSummary);
+      setNotifications(Array.isArray(nextNotifications) ? nextNotifications : []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [projectFilter, unreadOnly]);
+
+  useEffect(() => {
+    void loadInbox();
+  }, [loadInbox]);
+
+  useEffect(() => {
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+
+    const register = (promise?: Promise<() => void>) => {
+      if (!promise) return;
+      void promise
+        .then((fn) => {
+          if (active) unlisteners.push(fn);
+          else fn();
+        })
+        .catch(() => {});
+    };
+
+    if (typeof onInboxUpdated === "function") {
+      register(
+        onInboxUpdated(() => {
+          if (active) void loadInbox();
+        }),
+      );
+    }
+    if (typeof onNotificationCreated === "function") {
+      register(
+        onNotificationCreated(() => {
+          if (active) void loadInbox();
+        }),
+      );
+    }
+    if (typeof onNotificationUpdated === "function") {
+      register(
+        onNotificationUpdated(() => {
+          if (active) void loadInbox();
+        }),
+      );
+    }
+    if (typeof onSessionSnoozeUpdated === "function") {
+      register(
+        onSessionSnoozeUpdated(() => {
+          if (active) void loadInbox();
+        }),
+      );
+    }
+
+    return () => {
+      active = false;
+      for (const fn of unlisteners) {
+        try {
+          fn();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [loadInbox]);
+
+  const filteredActionItems = useMemo(() => {
+    const raw = summary?.actionNeeded ?? [];
+    const q = searchQuery.trim().toLowerCase();
+    return raw.filter((item) => {
+      if (dismissedActionIds.has(item.id)) return false;
+      if (projectFilter !== "__all__" && item.projectId !== projectFilter) {
+        return false;
+      }
+      if (q) {
+        const hay = [
+          item.title,
+          item.subtitle ?? "",
+          item.projectName ?? "",
+          item.sessionTitle ?? "",
+          item.kind,
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [summary, projectFilter, searchQuery, dismissedActionIds]);
+
+  const filteredNotifications = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return notifications.filter((n) => {
+      if (projectFilter !== "__all__" && n.projectId !== projectFilter) {
+        return false;
+      }
+      if (unreadOnly && n.readAt) return false;
+      if (q) {
+        const projName = n.projectId
+          ? (projectById.get(n.projectId)?.name ?? "")
+          : "";
+        const hay = [n.title, n.body, n.kind, projName].join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [notifications, projectFilter, unreadOnly, searchQuery, projectById]);
+
+  useEffect(() => {
+    if (filteredActionItems.length === 0) {
+      setSelectedIndex(0);
+    } else if (selectedIndex >= filteredActionItems.length) {
+      setSelectedIndex(filteredActionItems.length - 1);
+    }
+  }, [filteredActionItems.length, selectedIndex]);
+
+  const selectedActionItem = filteredActionItems[selectedIndex] ?? null;
+
+  const selectedPreviewSessionId = useMemo(() => {
+    if (!selectedActionItem) return null;
+    if (selectedActionItem.kind === "teamwork_blocked") {
+      const p = selectedActionItem.payload as TeamworkBlockedActionPayload;
+      return p.workerSessionId || p.sessionId || selectedActionItem.sessionId;
+    }
+    if (selectedActionItem.kind === "task_needs_review") {
+      const p = selectedActionItem.payload as TaskNeedsReviewActionPayload;
+      return p.sessionId || selectedActionItem.sessionId;
+    }
+    return selectedActionItem.sessionId;
+  }, [selectedActionItem]);
+
+  const canQuickApproveSelected = Boolean(
+    selectedActionItem &&
+      (selectedActionItem.kind === "pending_permission" ||
+        selectedActionItem.kind === "task_needs_review" ||
+        selectedActionItem.kind === "teamwork_blocked"),
+  );
+
+  const canInlineReplySelected = Boolean(
+    selectedActionItem &&
+      (selectedActionItem.kind === "pending_question" ||
+        (selectedActionItem.kind === "agent_notification" &&
+          Boolean(selectedActionItem.sessionId))),
+  );
+
+  useEffect(() => {
+    if (activeTab !== "action_needed" || !selectedPreviewSessionId) {
+      setPreviewMessages([]);
+      setPreviewLoading(false);
+      return;
+    }
+    const cached = previewCacheRef.current.get(selectedPreviewSessionId);
+    if (cached) {
+      setPreviewMessages(cached);
+      setPreviewLoading(false);
+      return;
+    }
+    if (typeof listMessagesForSession !== "function") {
+      setPreviewMessages([]);
+      return;
+    }
+    let active = true;
+    setPreviewLoading(true);
+    void listMessagesForSession(selectedPreviewSessionId)
+      .then((msgs) => {
+        if (!active) return;
+        const recent = (Array.isArray(msgs) ? msgs : [])
+          .filter((m) => m.role === "user" || m.role === "assistant")
+          .slice(-6);
+        previewCacheRef.current.set(selectedPreviewSessionId, recent);
+        setPreviewMessages(recent);
+      })
+      .catch(() => {
+        if (active) setPreviewMessages([]);
+      })
+      .finally(() => {
+        if (active) setPreviewLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, selectedPreviewSessionId]);
+
+  const jumpToActionItem = useCallback(
+    (item: ActionNeededItem) => {
+      if (item.kind === "teamwork_blocked") {
+        const p = item.payload as TeamworkBlockedActionPayload;
+        const target = p.workerSessionId || p.sessionId || item.sessionId;
+        if (target) {
+          onOpenSession(target, item.projectId);
+        }
+        return;
+      }
+      if (item.kind === "task_needs_review") {
+        const p = item.payload as TaskNeedsReviewActionPayload;
+        if (p.sessionId || item.sessionId) {
+          onOpenSession((p.sessionId || item.sessionId)!, item.projectId);
+        } else {
+          onOpenMissionControlTaskQueue?.(item.projectId);
+        }
+        return;
+      }
+      if (item.sessionId) {
+        onOpenSession(item.sessionId, item.projectId);
+      }
+    },
+    [onOpenSession, onOpenMissionControlTaskQueue],
+  );
+
+  // Keyboard navigation in Action Needed tab
+  useEffect(() => {
+    if (activeTab !== "action_needed") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditableElement(e.target)) return;
+      if (filteredActionItems.length === 0) return;
+
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSelectedIndex((prev) =>
+          Math.min(filteredActionItems.length - 1, prev + 1),
+        );
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSelectedIndex((prev) => Math.max(0, prev - 1));
+      } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const current = filteredActionItems[selectedIndex];
+        if (current) {
+          e.preventDefault();
+          jumpToActionItem(current);
+        }
+      } else if (
+        e.key.toLowerCase() === "a" &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
+        const current = filteredActionItems[selectedIndex];
+        if (current) {
+          e.preventDefault();
+          void quickApproveActionNeededItem(current)
+            .then((handled) => {
+              if (handled) void loadInbox();
+            })
+            .catch((err) => {
+              setError(err instanceof Error ? err.message : String(err));
+            });
+        }
+      } else if (
+        (e.key.toLowerCase() === "r" || e.key === "/") &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
+        const input = document.querySelector<HTMLInputElement>(
+          '[data-selected="true"] [data-action-inline-input="true"]',
+        );
+        if (input) {
+          e.preventDefault();
+          input.focus();
+        }
+      } else if (
+        e.key.toLowerCase() === "d" &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
+        const current = filteredActionItems[selectedIndex];
+        if (!current) return;
+        if (current.kind === "pending_permission") {
+          e.preventDefault();
+          void runPermissionResolution(
+            current.payload as PendingPermissionActionPayload,
+            "deny",
+          )
+            .then(() => void loadInbox())
+            .catch((err) =>
+              setError(err instanceof Error ? err.message : String(err)),
+            );
+        } else if (current.kind === "agent_notification") {
+          e.preventDefault();
+          const p = current.payload as AgentNotificationActionPayload;
+          void dismissNotification(p.notificationId)
+            .then(() => void loadInbox())
+            .catch((err) =>
+              setError(err instanceof Error ? err.message : String(err)),
+            );
+        } else {
+          e.preventDefault();
+          handleDismissActionItem(current);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    activeTab,
+    filteredActionItems,
+    selectedIndex,
+    jumpToActionItem,
+    loadInbox,
+    handleDismissActionItem,
+  ]);
+
+  const handleMarkRead = async (id: string) => {
+    setBusyNotifIds((prev) => ({ ...prev, [id]: true }));
+    try {
+      await markNotificationRead(id);
+      await loadInbox();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyNotifIds((prev) => ({ ...prev, [id]: false }));
+    }
+  };
+
+  const handleDismissNotif = async (id: string) => {
+    setBusyNotifIds((prev) => ({ ...prev, [id]: true }));
+    try {
+      await dismissNotification(id);
+      await loadInbox();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyNotifIds((prev) => ({ ...prev, [id]: false }));
+    }
+  };
+
+  const handleReplyNotif = async (notif: Notification) => {
+    const msg = (replyDrafts[notif.id] ?? "").trim();
+    if (!msg) return;
+    setBusyNotifIds((prev) => ({ ...prev, [notif.id]: true }));
+    try {
+      await replyToNotification(notif.id, msg);
+      setReplyDrafts((prev) => ({ ...prev, [notif.id]: "" }));
+      await loadInbox();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyNotifIds((prev) => ({ ...prev, [notif.id]: false }));
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    setBulkBusy(true);
+    try {
+      await markAllNotificationsRead(
+        projectFilter !== "__all__" ? projectFilter : null,
+      );
+      await loadInbox();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleDismissAll = async () => {
+    setBulkBusy(true);
+    try {
+      await dismissAllNotifications(
+        projectFilter !== "__all__" ? projectFilter : null,
+      );
+      await loadInbox();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleUnsnooze = async (sessionId: string) => {
+    setBusyNotifIds((prev) => ({ ...prev, [`snooze:${sessionId}`]: true }));
+    try {
+      await unsnoozeSession(sessionId);
+      await loadInbox();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyNotifIds((prev) => ({ ...prev, [`snooze:${sessionId}`]: false }));
+    }
+  };
+
+  const actionCount = summary?.actionNeededCount ?? 0;
+  const unreadNotifCount = summary?.unreadNotificationsCount ?? 0;
+  const snoozedSessions = summary?.snoozedSessions ?? [];
+
+  return (
+    <div
+      data-testid="unified-inbox-view"
+      className="h-full flex flex-col bg-background overflow-hidden"
+    >
+      {/* Top Header */}
+      <header className="px-5 py-3 border-b border-border/80 bg-card/40 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2">
+            <Inbox className="h-4 w-4 text-primary shrink-0" />
+            <h1 className="text-base font-semibold text-foreground tracking-tight">
+              Inbox
+            </h1>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Inbox sections"
+            className="inline-flex items-center rounded-lg border border-border/80 bg-muted/40 p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "action_needed"}
+              onClick={() => setActiveTab("action_needed")}
+              className={cn(
+                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer",
+                activeTab === "action_needed"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <span>Action Needed</span>
+              {actionCount > 0 && (
+                <span
+                  data-testid="inbox-tab-action-count"
+                  className="px-1.5 py-0 rounded-full bg-amber-500/20 text-amber-500 text-[10px] font-semibold tabular-nums"
+                >
+                  {actionCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "notifications"}
+              onClick={() => setActiveTab("notifications")}
+              className={cn(
+                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer",
+                activeTab === "notifications"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <span>Notifications</span>
+              {unreadNotifCount > 0 && (
+                <span
+                  data-testid="inbox-tab-notif-count"
+                  className="px-1.5 py-0 rounded-full bg-primary/15 text-primary text-[10px] font-semibold tabular-nums"
+                >
+                  {unreadNotifCount}
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {activeTab === "action_needed" && filteredActionItems.length > 0 && (
+            <span
+              data-testid="inbox-keyboard-hints"
+              className="hidden lg:inline-flex items-center gap-1.5 text-[11px] text-muted-foreground"
+            >
+              <kbd className="px-1 py-0.5 rounded bg-muted/70 font-mono text-[10px]">
+                ↑↓
+              </kbd>
+              <span>Navigate</span>
+              <kbd className="px-1 py-0.5 rounded bg-muted/70 font-mono text-[10px]">
+                Enter
+              </kbd>
+              <span>Jump</span>
+              {canQuickApproveSelected && (
+                <>
+                  <kbd className="px-1 py-0.5 rounded bg-muted/70 font-mono text-[10px] text-foreground">
+                    A
+                  </kbd>
+                  <span className="text-foreground/90">Quick Approve</span>
+                </>
+              )}
+              {canInlineReplySelected && (
+                <>
+                  <kbd className="px-1 py-0.5 rounded bg-muted/70 font-mono text-[10px] text-foreground">
+                    R
+                  </kbd>
+                  <span className="text-foreground/90">Reply</span>
+                </>
+              )}
+            </span>
+          )}
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={loading}
+            onClick={() => void loadInbox()}
+            aria-label="Refresh Inbox"
+          >
+            <RefreshCw
+              className={cn("h-3.5 w-3.5 mr-1", loading && "animate-spin")}
+            />
+            Refresh
+          </Button>
+        </div>
+      </header>
+
+      {/* Filter Toolbar (aligned with main content container) */}
+      <div className="border-b border-border/60 bg-card/20 shrink-0">
+        <div className="px-5 py-2.5 max-w-6xl mx-auto w-full flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Filter inbox..."
+              aria-label="Filter inbox"
+              className="h-7 w-52 text-xs"
+            />
+            <div className="w-44">
+              <SearchableConfigSelect
+                ariaLabel="Filter inbox by project"
+                optionName="Project"
+                choices={projectChoices}
+                value={projectFilter}
+                onChange={setProjectFilter}
+                variant="compact"
+              />
+            </div>
+          </div>
+
+          {activeTab === "notifications" && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-pressed={unreadOnly}
+                onClick={() => setUnreadOnly((v) => !v)}
+                className={cn(
+                  "px-2.5 py-1 rounded-md border text-xs font-medium transition-colors cursor-pointer",
+                  unreadOnly
+                    ? "border-primary/40 bg-primary/15 text-primary"
+                    : "border-border bg-muted/40 text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Unread only
+              </button>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={bulkBusy || notifications.length === 0}
+                onClick={() => void handleMarkAllRead()}
+              >
+                <CheckCheck className="h-3.5 w-3.5 mr-1" />
+                Mark all read
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={bulkBusy || notifications.length === 0}
+                onClick={() => void handleDismissAll()}
+              >
+                <Trash2 className="h-3.5 w-3.5 mr-1" />
+                Dismiss all
+              </Button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="mx-5 mt-3 px-3 py-2 rounded-lg border border-destructive/40 bg-destructive/10 text-destructive text-xs flex items-center justify-between gap-2 shrink-0"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span>{error}</span>
+          </span>
+          <button
+            type="button"
+            aria-label="Dismiss error"
+            onClick={() => setError(null)}
+            className="p-0.5 rounded hover:bg-destructive/20 cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      <OverlayScrollArea
+        className="flex-1 min-h-0"
+        contentClassName="p-5 space-y-4 max-w-6xl mx-auto w-full"
+      >
+        {activeTab === "action_needed" ? (
+          <>
+            {filteredActionItems.length === 0 ? (
+              <div
+                data-testid="inbox-action-empty"
+                className="rounded-xl border border-border/70 bg-card/40 p-10 text-center space-y-2"
+              >
+                <CheckCircle2 className="h-8 w-8 text-emerald-500 mx-auto opacity-85" />
+                <h2 className="text-sm font-semibold text-foreground">
+                  All caught up
+                </h2>
+                <p className="text-xs text-muted-foreground max-w-md mx-auto">
+                  No pending permissions, questions, blocked teamwork tasks, or
+                  reviews need your attention right now.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-4 items-start">
+                <div
+                  data-testid="inbox-action-list"
+                  className="space-y-2.5 min-w-0"
+                >
+                  {filteredActionItems.map((item, idx) => (
+                    <ActionNeededCard
+                      key={item.id}
+                      item={item}
+                      selected={idx === selectedIndex}
+                      onSelect={() => setSelectedIndex(idx)}
+                      onOpenSession={onOpenSession}
+                      onOpenTaskReview={(_taskId, pid) =>
+                        onOpenMissionControlTaskQueue?.(pid)
+                      }
+                      onDismissItem={handleDismissActionItem}
+                      onResolved={loadInbox}
+                      onError={setError}
+                    />
+                  ))}
+                </div>
+
+                {/* Right-hand Context Preview Pane on wide screens */}
+                <aside
+                  data-testid="inbox-context-preview"
+                  aria-label="Conversation context preview"
+                  className="hidden lg:flex flex-col rounded-xl border border-border/70 bg-card/40 overflow-hidden sticky top-0 max-h-[calc(100vh-220px)]"
+                >
+                  <div className="px-3.5 py-2.5 border-b border-border/60 flex items-center justify-between gap-2 bg-card/60">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                        <MessageSquare className="h-3.5 w-3.5 text-primary shrink-0" />
+                        <span className="truncate">
+                          {selectedActionItem?.sessionTitle ||
+                            selectedActionItem?.title ||
+                            "Conversation Context"}
+                        </span>
+                      </div>
+                      {selectedActionItem?.projectName && (
+                        <div className="text-[11px] text-muted-foreground truncate">
+                          {selectedActionItem.projectName}
+                        </div>
+                      )}
+                    </div>
+                    {selectedActionItem && selectedPreviewSessionId && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={() => jumpToActionItem(selectedActionItem)}
+                      >
+                        Jump
+                        <ArrowUpRight className="h-3 w-3 ml-0.5" />
+                      </Button>
+                    )}
+                  </div>
+
+                  <div className="p-3 space-y-2 overflow-y-auto flex-1 min-h-[160px]">
+                    {!selectedPreviewSessionId ? (
+                      <p className="text-xs text-muted-foreground py-6 text-center">
+                        Select an item linked to a chat session to preview recent messages.
+                      </p>
+                    ) : previewLoading ? (
+                      <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>Loading recent messages…</span>
+                      </div>
+                    ) : previewMessages.length === 0 ? (
+                      <p className="text-xs text-muted-foreground py-6 text-center">
+                        No recent messages in this session yet.
+                      </p>
+                    ) : (
+                      previewMessages.map((msg) => (
+                        <div
+                          key={msg.id}
+                          className={cn(
+                            "rounded-lg px-2.5 py-2 text-xs space-y-0.5 border",
+                            msg.role === "user"
+                              ? "bg-primary/10 border-primary/20 ml-4"
+                              : "bg-muted/40 border-border/60 mr-2",
+                          )}
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-muted-foreground">
+                            <span>
+                              {msg.role === "user" ? "You" : "Agent"}
+                            </span>
+                            <span>{formatRelativeTime(msg.created_at)}</span>
+                          </div>
+                          <p className="text-[11px] text-foreground/90 whitespace-pre-wrap line-clamp-5 break-words">
+                            {msg.content}
+                          </p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </aside>
+              </div>
+            )}
+
+            {/* Snoozed Sessions Drawer */}
+            {snoozedSessions.length > 0 && (
+              <section
+                data-testid="inbox-snoozed-section"
+                className="rounded-xl border border-border/70 bg-card/30 overflow-hidden"
+              >
+                <button
+                  type="button"
+                  aria-expanded={snoozedExpanded}
+                  onClick={() => setSnoozedExpanded((v) => !v)}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-accent/40 transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    {snoozedExpanded ? (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    )}
+                    <Clock className="h-3.5 w-3.5" />
+                    <span>Snoozed Sessions ({snoozedSessions.length})</span>
+                  </span>
+                  <span className="text-[11px] opacity-75">
+                    Muted until due (wakes on blocking permission)
+                  </span>
+                </button>
+                {snoozedExpanded && (
+                  <div className="px-3.5 pb-3 space-y-1.5 border-t border-border/50 pt-2">
+                    {snoozedSessions.map((s) => (
+                      <div
+                        key={s.sessionId}
+                        data-testid={`inbox-snoozed-item-${s.sessionId}`}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-card/60 px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium text-foreground truncate">
+                            {s.title}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {s.projectName ? `${s.projectName} · ` : ""}
+                            {formatSnoozeUntilLabel(s.snoozedUntil)}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() =>
+                              onOpenSession(s.sessionId, s.projectId)
+                            }
+                          >
+                            Open
+                          </Button>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="secondary"
+                            disabled={Boolean(
+                              busyNotifIds[`snooze:${s.sessionId}`],
+                            )}
+                            onClick={() => void handleUnsnooze(s.sessionId)}
+                          >
+                            Unsnooze
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+          </>
+        ) : filteredNotifications.length === 0 ? (
+          <div
+            data-testid="inbox-notifications-empty"
+            className="rounded-xl border border-border/70 bg-card/40 p-10 text-center space-y-2"
+          >
+            <BellOff className="h-8 w-8 text-muted-foreground mx-auto opacity-60" />
+            <h2 className="text-sm font-semibold text-foreground">
+              No notifications
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              {unreadOnly
+                ? "You have no unread notifications."
+                : "Agent updates, automation runs, and alerts will appear here."}
+            </p>
+          </div>
+        ) : (
+          <div data-testid="inbox-notifications-list" className="space-y-2">
+            {filteredNotifications.map((notif) => {
+              const isUnread = !notif.readAt;
+              const isAction = notif.urgency === "action_needed";
+              const isBusy = Boolean(busyNotifIds[notif.id]);
+              const projName = notif.projectId
+                ? projectById.get(notif.projectId)?.name
+                : null;
+              const draft = replyDrafts[notif.id] ?? "";
+
+              return (
+                <div
+                  key={notif.id}
+                  data-testid={`inbox-notification-${notif.id}`}
+                  className={cn(
+                    "rounded-lg border p-3.5 space-y-2 transition-colors",
+                    isUnread
+                      ? "border-primary/35 bg-card"
+                      : "border-border/70 bg-card/50 opacity-85",
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {isUnread && (
+                          <span
+                            aria-label="Unread"
+                            className={cn(
+                              "h-2 w-2 rounded-full shrink-0",
+                              isAction ? "bg-amber-500" : "bg-primary",
+                            )}
+                          />
+                        )}
+                        <Bell className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        <span className="text-xs font-semibold text-foreground">
+                          {notif.title}
+                        </span>
+                        <span
+                          className={cn(
+                            "px-1.5 py-0 rounded-full border text-[10px] font-medium",
+                            isAction
+                              ? "border-amber-500/40 bg-amber-500/15 text-amber-500"
+                              : "border-border bg-muted/60 text-muted-foreground",
+                          )}
+                        >
+                          {isAction ? "Action Needed" : "Info"}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                        {projName && (
+                          <span className="font-medium text-foreground/80">
+                            {projName}
+                          </span>
+                        )}
+                        {projName && <span>·</span>}
+                        <span>{formatRelativeTime(notif.createdAt)}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {notif.sessionId && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          onClick={() =>
+                            onOpenSession(notif.sessionId!, notif.projectId)
+                          }
+                        >
+                          Jump
+                          <ArrowUpRight className="h-3 w-3 ml-0.5" />
+                        </Button>
+                      )}
+                      {isUnread && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          disabled={isBusy}
+                          aria-label={`Mark ${notif.title} as read`}
+                          onClick={() => void handleMarkRead(notif.id)}
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={isBusy}
+                        aria-label={`Dismiss ${notif.title}`}
+                        onClick={() => void handleDismissNotif(notif.id)}
+                      >
+                        <X className="h-3.5 w-3.5 text-muted-foreground" />
+                      </Button>
+                    </div>
+                  </div>
+
+                  {notif.body && (
+                    <p className="text-xs text-muted-foreground whitespace-pre-wrap">
+                      {notif.body}
+                    </p>
+                  )}
+
+                  {notif.sessionId && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void handleReplyNotif(notif);
+                      }}
+                      className="flex items-center gap-1.5 pt-1"
+                    >
+                      <Input
+                        value={draft}
+                        onChange={(e) =>
+                          setReplyDrafts((prev) => ({
+                            ...prev,
+                            [notif.id]: e.target.value,
+                          }))
+                        }
+                        placeholder="Quick reply to session..."
+                        aria-label={`Reply to notification ${notif.title}`}
+                        className="h-7 text-xs flex-1"
+                      />
+                      <Button
+                        type="submit"
+                        size="xs"
+                        variant="secondary"
+                        disabled={isBusy || !draft.trim()}
+                      >
+                        {isBusy ? (
+                          <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                        ) : (
+                          <Send className="h-3 w-3 mr-1" />
+                        )}
+                        Reply
+                      </Button>
+                    </form>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </OverlayScrollArea>
+    </div>
+  );
+}

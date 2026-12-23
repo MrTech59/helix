@@ -1380,6 +1380,9 @@ async fn execute_claimed_task(
         .bind(&task.id)
         .execute(&db)
         .await;
+    if let Ok(updated_task) = get_queued_task(&db, &task.id).await {
+        emit_task_updated(sink.as_ref(), &updated_task);
+    }
 
     insert_session_message(&db, &session.id, "user", &task.prompt).await;
     let config_overrides: HashMap<String, String> =

@@ -17,6 +17,14 @@ vi.mock("../api", () => ({
   pauseAllTaskQueues: vi.fn(),
   resumeAllTaskQueues: vi.fn(),
   respondPermission: vi.fn(),
+  resolvePermissionAction: vi.fn(),
+  listActionNeededItems: vi.fn(),
+  answerSessionQuestion: vi.fn(),
+  replyToNotification: vi.fn(),
+  dismissNotification: vi.fn(),
+  snoozeSession: vi.fn(),
+  retryTeamworkTask: vi.fn(),
+  resumeTeamworkRun: vi.fn(),
   approveQueuedTask: vi.fn(),
   cancelQueuedTask: vi.fn(),
   retryQueuedTask: vi.fn(),
@@ -26,6 +34,7 @@ vi.mock("../api", () => ({
   createQueuedTask: vi.fn(),
   onProjectActivityUpdated: vi.fn().mockResolvedValue(() => {}),
   onGlobalTaskQueueStateUpdated: vi.fn().mockResolvedValue(() => {}),
+  onInboxUpdated: vi.fn().mockResolvedValue(() => {}),
 }));
 
 vi.mock("../backend", () => ({
@@ -306,6 +315,8 @@ describe("MissionControlView", () => {
       globalPaused: false,
     });
     vi.mocked(api.respondPermission).mockResolvedValue(undefined);
+    vi.mocked(api.resolvePermissionAction).mockResolvedValue(undefined);
+    vi.mocked(api.listActionNeededItems).mockResolvedValue(null as never);
     vi.mocked(api.approveQueuedTask).mockResolvedValue(sampleTasks[0]);
     vi.mocked(api.getQueuedTaskDiff).mockResolvedValue(sampleDiff);
     vi.mocked(api.updateProjectTaskQueueConfig).mockResolvedValue({
@@ -339,10 +350,10 @@ describe("MissionControlView", () => {
     expect(within(needsYou).getByText("run_command")).toBeInTheDocument();
     expect(within(needsYou).getByText("Add idempotency key")).toBeInTheDocument();
 
-    // Quick approve pending permission
+    // Quick approve pending permission (via shared ActionNeededCard)
     const permCard = screen.getByTestId("mc-needs-you-perm-req-1");
     await user.click(within(permCard).getByRole("button", { name: /Quick Approve/i }));
-    expect(api.respondPermission).toHaveBeenCalledWith("req-1", "allow_once", "once");
+    expect(api.resolvePermissionAction).toHaveBeenCalledWith("req-1", "allow_once");
 
     // Jump to active session from Needs You
     await user.click(within(permCard).getByRole("button", { name: "Jump" }));
@@ -421,5 +432,27 @@ describe("MissionControlView", () => {
     // Approve needs_review task
     await user.click(within(revRow).getByRole("button", { name: /^Approve$/i }));
     expect(api.approveQueuedTask).toHaveBeenCalledWith("t-rev-1", false);
+  });
+
+  it("shows Pick from Issues on idle project cards and calls onOpenProjectIssues", async () => {
+    const user = userEvent.setup();
+    const onOpenProjectIssues = vi.fn();
+
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+        onOpenProjectIssues={onOpenProjectIssues}
+      />,
+    );
+
+    const idleCard = await screen.findByTestId("mc-project-card-p-idle");
+    const pickBtn = within(idleCard).getByRole("button", {
+      name: /Pick from Issues/i,
+    });
+    await user.click(pickBtn);
+    expect(onOpenProjectIssues).toHaveBeenCalledWith("p-idle");
   });
 });

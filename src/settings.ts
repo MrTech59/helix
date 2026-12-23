@@ -43,6 +43,186 @@ function parseSoundAlertVolume(value: unknown): number {
   return DEFAULT_SETTINGS.soundAlertVolume;
 }
 
+export type WorkspaceShortcutId =
+  | "missionControl"
+  | "inbox"
+  | "pullRequests"
+  | "issues";
+
+export interface WorkspaceShortcuts {
+  missionControl: string;
+  inbox: string;
+  pullRequests: string;
+  issues: string;
+}
+
+export const DEFAULT_WORKSPACE_SHORTCUTS: WorkspaceShortcuts = {
+  missionControl: "Ctrl+Shift+M",
+  inbox: "Ctrl+Shift+I",
+  pullRequests: "Ctrl+Shift+P",
+  issues: "Ctrl+Shift+U",
+};
+
+const MODIFIER_KEYS = new Set(["control", "ctrl", "shift", "alt", "meta", "os"]);
+
+function canonicalizeShortcutKey(rawKey: string): string {
+  const trimmed = rawKey.trim();
+  if (!trimmed) return "";
+  const lower = trimmed.toLowerCase();
+  if (lower === " " || lower === "spacebar" || lower === "space") return "Space";
+  if (lower === "arrowup") return "ArrowUp";
+  if (lower === "arrowdown") return "ArrowDown";
+  if (lower === "arrowleft") return "ArrowLeft";
+  if (lower === "arrowright") return "ArrowRight";
+  if (lower === "escape" || lower === "esc") return "Escape";
+  if (lower === "enter") return "Enter";
+  if (lower === "tab") return "Tab";
+  if (lower === "backspace") return "Backspace";
+  if (lower === "delete") return "Delete";
+  if (/^f([1-9]|1[0-2])$/i.test(trimmed)) return trimmed.toUpperCase();
+  if (trimmed.length === 1) return trimmed.toUpperCase();
+  return trimmed[0].toUpperCase() + trimmed.slice(1);
+}
+
+export function normalizeShortcut(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const parts = trimmed
+    .split("+")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return "";
+
+  let hasCtrl = false;
+  let hasAlt = false;
+  let hasShift = false;
+  let mainKey = "";
+
+  for (const part of parts) {
+    const lower = part.toLowerCase();
+    if (lower === "ctrl" || lower === "control" || lower === "cmd" || lower === "meta" || lower === "mod") {
+      hasCtrl = true;
+    } else if (lower === "alt" || lower === "option") {
+      hasAlt = true;
+    } else if (lower === "shift") {
+      hasShift = true;
+    } else {
+      mainKey = canonicalizeShortcutKey(part);
+    }
+  }
+
+  if (!mainKey || MODIFIER_KEYS.has(mainKey.toLowerCase())) return "";
+  // Require at least one modifier (or a function key F1-F12) so plain typing is never hijacked
+  const isFunctionKey = /^F([1-9]|1[0-2])$/.test(mainKey);
+  if (!hasCtrl && !hasAlt && !hasShift && !isFunctionKey) return "";
+
+  const out: string[] = [];
+  if (hasCtrl) out.push("Ctrl");
+  if (hasAlt) out.push("Alt");
+  if (hasShift) out.push("Shift");
+  out.push(mainKey);
+  return out.join("+");
+}
+
+export function formatKeyboardEventAsShortcut(
+  e: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
+): string | null {
+  const lower = (e.key || "").toLowerCase();
+  if (!lower || MODIFIER_KEYS.has(lower) || lower === "dead" || lower === "process") {
+    return null;
+  }
+  if (lower === "escape") return null;
+
+  const hasCtrl = Boolean(e.ctrlKey || e.metaKey);
+  const hasAlt = Boolean(e.altKey);
+  const hasShift = Boolean(e.shiftKey);
+
+  // Prefer Digit/Key code when Shift produces shifted punctuation (e.g. Shift+1 -> "!")
+  let rawKey = e.key;
+  if (e.code && /^Digit[0-9]$/.test(e.code)) {
+    rawKey = e.code.slice(5);
+  } else if (e.code && /^Key[A-Z]$/.test(e.code)) {
+    rawKey = e.code.slice(3);
+  }
+
+  const mainKey = canonicalizeShortcutKey(rawKey);
+  const isFunctionKey = /^F([1-9]|1[0-2])$/.test(mainKey);
+  if (!hasCtrl && !hasAlt && !hasShift && !isFunctionKey) {
+    return null;
+  }
+
+  const parts: string[] = [];
+  if (hasCtrl) parts.push("Ctrl");
+  if (hasAlt) parts.push("Alt");
+  if (hasShift) parts.push("Shift");
+  parts.push(mainKey);
+  return normalizeShortcut(parts.join("+")) || null;
+}
+
+export function matchesShortcut(
+  e: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
+  shortcut: string | null | undefined,
+): boolean {
+  const normalized = normalizeShortcut(shortcut);
+  if (!normalized) return false;
+  const parts = normalized.split("+");
+  const wantCtrl = parts.includes("Ctrl");
+  const wantAlt = parts.includes("Alt");
+  const wantShift = parts.includes("Shift");
+  const wantKey = parts[parts.length - 1];
+
+  const actualCtrl = Boolean(e.ctrlKey || e.metaKey);
+  if (actualCtrl !== wantCtrl) return false;
+  if (Boolean(e.altKey) !== wantAlt) return false;
+  if (Boolean(e.shiftKey) !== wantShift) return false;
+
+  const actualFromKey = canonicalizeShortcutKey(e.key || "");
+  if (actualFromKey.toLowerCase() === wantKey.toLowerCase()) return true;
+
+  if (e.code) {
+    if (/^Digit[0-9]$/.test(e.code) && e.code.slice(5) === wantKey) return true;
+    if (/^Key[A-Z]$/.test(e.code) && e.code.slice(3).toUpperCase() === wantKey.toUpperCase()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function areWorkspaceShortcutsEqual(
+  a: WorkspaceShortcuts | undefined,
+  b: WorkspaceShortcuts | undefined,
+): boolean {
+  if (!a || !b) return a === b;
+  return (
+    a.missionControl === b.missionControl &&
+    a.inbox === b.inbox &&
+    a.pullRequests === b.pullRequests &&
+    a.issues === b.issues
+  );
+}
+
+function parseWorkspaceShortcuts(raw: unknown): WorkspaceShortcuts {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...DEFAULT_WORKSPACE_SHORTCUTS };
+  }
+  const obj = raw as Record<string, unknown>;
+  const parseEntry = (val: unknown, fallback: string): string => {
+    if (val === "") return "";
+    if (typeof val === "string") {
+      const normalized = normalizeShortcut(val);
+      return normalized || fallback;
+    }
+    return fallback;
+  };
+  return {
+    missionControl: parseEntry(obj.missionControl, DEFAULT_WORKSPACE_SHORTCUTS.missionControl),
+    inbox: parseEntry(obj.inbox, DEFAULT_WORKSPACE_SHORTCUTS.inbox),
+    pullRequests: parseEntry(obj.pullRequests, DEFAULT_WORKSPACE_SHORTCUTS.pullRequests),
+    issues: parseEntry(obj.issues, DEFAULT_WORKSPACE_SHORTCUTS.issues),
+  };
+}
+
 export interface AppSettings {
   showThinking: boolean;
   showToolCalls: boolean;
@@ -64,6 +244,11 @@ export interface AppSettings {
   soundAlertVolume: number;
   desktopNotificationsEnabled: boolean;
   experimentalProjectWorkerSync: boolean;
+  showSidebarMissionControl: boolean;
+  showSidebarInbox: boolean;
+  showSidebarPullRequests: boolean;
+  showSidebarIssues: boolean;
+  workspaceShortcuts: WorkspaceShortcuts;
 }
 
 export const SETTINGS_STORAGE_KEY = "helix_settings";
@@ -89,6 +274,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   soundAlertVolume: 0.5,
   desktopNotificationsEnabled: false,
   experimentalProjectWorkerSync: false,
+  showSidebarMissionControl: true,
+  showSidebarInbox: true,
+  showSidebarPullRequests: true,
+  showSidebarIssues: true,
+  workspaceShortcuts: { ...DEFAULT_WORKSPACE_SHORTCUTS },
 };
 
 export function sanitizeSettings(raw: unknown): AppSettings {
@@ -170,6 +360,23 @@ export function sanitizeSettings(raw: unknown): AppSettings {
       typeof parsed.experimentalProjectWorkerSync === "boolean"
         ? parsed.experimentalProjectWorkerSync
         : DEFAULT_SETTINGS.experimentalProjectWorkerSync,
+    showSidebarMissionControl:
+      typeof parsed.showSidebarMissionControl === "boolean"
+        ? parsed.showSidebarMissionControl
+        : DEFAULT_SETTINGS.showSidebarMissionControl,
+    showSidebarInbox:
+      typeof parsed.showSidebarInbox === "boolean"
+        ? parsed.showSidebarInbox
+        : DEFAULT_SETTINGS.showSidebarInbox,
+    showSidebarPullRequests:
+      typeof parsed.showSidebarPullRequests === "boolean"
+        ? parsed.showSidebarPullRequests
+        : DEFAULT_SETTINGS.showSidebarPullRequests,
+    showSidebarIssues:
+      typeof parsed.showSidebarIssues === "boolean"
+        ? parsed.showSidebarIssues
+        : DEFAULT_SETTINGS.showSidebarIssues,
+    workspaceShortcuts: parseWorkspaceShortcuts(parsed.workspaceShortcuts),
   };
 }
 

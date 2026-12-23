@@ -113,6 +113,8 @@ pub struct ActiveSessionsSummary {
     pub prompt_session_ids: Vec<String>,
     pub teamwork_session_ids: Vec<String>,
     #[serde(default)]
+    pub task_session_ids: Vec<String>,
+    #[serde(default)]
     pub pending_permission_session_ids: Vec<String>,
 }
 
@@ -597,6 +599,12 @@ pub async fn list_active_sessions(
         .lock()
         .map(|map| map.keys().cloned().collect())
         .unwrap_or_default();
+    let task_session_ids: Vec<String> = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT session_id FROM queued_tasks WHERE status = 'running' AND session_id IS NOT NULL AND session_id != ''",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
     let teamwork_session_ids: Vec<String> = sqlx::query_scalar::<_, String>(
         "SELECT DISTINCT session_id FROM teamwork_runs WHERE status IN ('planning', 'running', 'synthesizing', 'paused')",
     )
@@ -622,6 +630,7 @@ pub async fn list_active_sessions(
     Ok(ActiveSessionsSummary {
         prompt_session_ids,
         teamwork_session_ids,
+        task_session_ids,
         pending_permission_session_ids,
     })
 }
@@ -16164,6 +16173,32 @@ pub async fn list_issues(
         .map_err(|e| e.message)
 }
 
+pub async fn list_all_issues(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    filter: Option<crate::source_control::CrossProjectIssueFilter>,
+    force_refresh: Option<bool>,
+) -> Result<crate::source_control::CrossProjectIssuePage, String> {
+    acp_manager
+        .source_control
+        .list_all_issues_with_refresh(
+            db,
+            &acp_manager.secret_store,
+            &filter.unwrap_or_default(),
+            force_refresh.unwrap_or(false),
+        )
+        .await
+        .map_err(|e| e.message)
+}
+
+pub async fn list_sessions_for_issue(
+    db: &Db,
+    project_id: String,
+    issue_key: String,
+) -> Result<Vec<crate::models::Session>, String> {
+    crate::source_control::list_sessions_for_issue(db, &project_id, &issue_key).await
+}
+
 pub async fn get_issue(
     db: &Db,
     acp_manager: &AcpSessionManager,
@@ -16515,6 +16550,50 @@ pub async fn update_pr_filter_preset(
 
 pub async fn delete_pr_filter_preset(db: &Db, id: String) -> Result<(), String> {
     crate::db::delete_pr_filter_preset(db, &id).await
+}
+
+// Issue Filter View State & Saved Presets
+pub async fn get_issue_view_state(
+    db: &Db,
+    scope_key: String,
+) -> Result<Option<crate::models::IssueViewState>, String> {
+    crate::db::get_issue_view_state(db, &scope_key).await
+}
+
+pub async fn save_issue_view_state(
+    db: &Db,
+    scope_key: String,
+    filters: crate::models::IssueFilterState,
+    active_preset_id: Option<String>,
+) -> Result<crate::models::IssueViewState, String> {
+    crate::db::save_issue_view_state(db, &scope_key, filters, active_preset_id).await
+}
+
+pub async fn list_issue_filter_presets(
+    db: &Db,
+) -> Result<Vec<crate::models::IssueFilterPreset>, String> {
+    crate::db::list_issue_filter_presets(db).await
+}
+
+pub async fn create_issue_filter_preset(
+    db: &Db,
+    name: String,
+    filters: crate::models::IssueFilterState,
+) -> Result<crate::models::IssueFilterPreset, String> {
+    crate::db::create_issue_filter_preset(db, &name, filters).await
+}
+
+pub async fn update_issue_filter_preset(
+    db: &Db,
+    id: String,
+    name: String,
+    filters: crate::models::IssueFilterState,
+) -> Result<crate::models::IssueFilterPreset, String> {
+    crate::db::update_issue_filter_preset(db, &id, &name, filters).await
+}
+
+pub async fn delete_issue_filter_preset(db: &Db, id: String) -> Result<(), String> {
+    crate::db::delete_issue_filter_preset(db, &id).await
 }
 
 // Voice (Local STT)

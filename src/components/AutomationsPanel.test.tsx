@@ -2,10 +2,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import AutomationsPanel from "./AutomationsPanel";
 import * as api from "../api";
-import type { Automation, AutomationRun } from "../types";
+import type { Automation, AutomationRun, WebhookDelivery } from "../types";
 
 vi.mock("../backend", () => ({
   backendListen: vi.fn().mockResolvedValue(() => {}),
+  getActiveRemoteBackend: vi.fn().mockReturnValue(null),
 }));
 
 vi.mock("../api", () => ({
@@ -14,6 +15,7 @@ vi.mock("../api", () => ({
   listAgentConnections: vi.fn(),
   listTeamPresets: vi.fn(),
   listWorkerNodes: vi.fn(),
+  getEmbeddedServerStatus: vi.fn(),
   createAutomation: vi.fn(),
   updateAutomation: vi.fn(),
   toggleAutomationEnabled: vi.fn(),
@@ -21,6 +23,10 @@ vi.mock("../api", () => ({
   listAutomationRuns: vi.fn(),
   triggerAutomationNow: vi.fn(),
   previewCronSchedule: vi.fn(),
+  rotateAutomationWebhookSecret: vi.fn(),
+  testAutomationWebhook: vi.fn(),
+  listWebhookDeliveries: vi.fn(),
+  onWebhookDeliveryReceived: vi.fn(),
 }));
 
 const SAMPLE_AUTO: Automation = {
@@ -42,11 +48,41 @@ const SAMPLE_AUTO: Automation = {
   permissionPolicy: "allow-all",
   notifyOnCompletion: true,
   notifyOnFailure: true,
+  triggerType: "schedule",
+  webhookTriggerId: null,
+  webhookProvider: "generic",
+  hasWebhookSecret: false,
+  webhookSecretPreview: null,
+  eventFilterJson: "{}",
+  rateLimitPerMinute: 30,
   lastRunAt: "2026-12-21T02:00:00Z",
   nextRunAt: "2026-12-22T02:00:00Z",
   lastStatus: "completed",
   createdAt: "2026-12-20T00:00:00Z",
   updatedAt: "2026-12-21T02:00:00Z",
+};
+
+const SAMPLE_WEBHOOK_AUTO: Automation = {
+  ...SAMPLE_AUTO,
+  id: "auto-wh-1",
+  name: "GitHub PR Auto-Review",
+  description: "Queue PR review tasks on opened PRs",
+  executionMode: "enqueue_task",
+  triggerType: "source_control_event",
+  webhookTriggerId: "whk_abc123",
+  webhookProvider: "github",
+  hasWebhookSecret: true,
+  webhookSecretPreview: "••••f9e1",
+  eventFilterJson: JSON.stringify({
+    eventTypes: ["pull_request"],
+    actions: ["opened"],
+    branches: ["main"],
+    labels: [],
+    rules: [],
+  }),
+  rateLimitPerMinute: 60,
+  cronExpression: "",
+  promptTemplate: "Review PR #{{event.number}}: {{event.title}}",
 };
 
 const SAMPLE_RUN: AutomationRun = {
@@ -57,6 +93,8 @@ const SAMPLE_RUN: AutomationRun = {
   sessionId: "sess-99",
   teamworkRunId: null,
   remoteTaskId: null,
+  queuedTaskId: null,
+  webhookDeliveryId: null,
   resolvedPrompt: "Run tests for Helix on 2026-12-22",
   outputSummary: "All 42 tests passed.",
   error: null,
@@ -65,10 +103,53 @@ const SAMPLE_RUN: AutomationRun = {
   createdAt: "2026-12-22T02:00:00Z",
 };
 
+const SAMPLE_DELIVERIES: WebhookDelivery[] = [
+  {
+    id: "del-1",
+    automationId: "auto-wh-1",
+    triggerId: "whk_abc123",
+    deliveryId: "gh-delivery-001",
+    eventType: "pull_request",
+    provider: "github",
+    status: "accepted",
+    httpStatus: 200,
+    reason: null,
+    requestHeadersJson: '{"x-github-event":"pull_request"}',
+    payloadPreview: '{"action":"opened","number":42}',
+    resolvedPrompt: "Review PR #42: Fix queue race",
+    automationRunId: "run-wh-1",
+    sessionId: "sess-wh-42",
+    queuedTaskId: "task-42",
+    teamworkRunId: null,
+    receivedAt: "2026-12-23T10:00:00Z",
+    processedAt: "2026-12-23T10:00:01Z",
+  },
+  {
+    id: "del-2",
+    automationId: "auto-wh-1",
+    triggerId: "whk_abc123",
+    deliveryId: "gh-delivery-002",
+    eventType: "pull_request",
+    provider: "github",
+    status: "skipped_project_paused",
+    httpStatus: 200,
+    reason: "Project 'Helix' is paused",
+    requestHeadersJson: '{"x-github-event":"pull_request"}',
+    payloadPreview: '{"action":"opened","number":43}',
+    resolvedPrompt: null,
+    automationRunId: null,
+    sessionId: null,
+    queuedTaskId: null,
+    teamworkRunId: null,
+    receivedAt: "2026-12-23T11:00:00Z",
+    processedAt: "2026-12-23T11:00:00Z",
+  },
+];
+
 describe("AutomationsPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(api.listAutomations).mockResolvedValue([SAMPLE_AUTO]);
+    vi.mocked(api.listAutomations).mockResolvedValue([SAMPLE_AUTO, SAMPLE_WEBHOOK_AUTO]);
     vi.mocked(api.listProjects).mockResolvedValue([
       {
         id: "proj-1",
@@ -79,6 +160,7 @@ describe("AutomationsPanel", () => {
         default_agent_connection_id: "agent-1",
         default_config_options: "{}",
         permission_policy: "ask",
+        lifecycle_status: "active",
         created_at: "2026-12-20T00:00:00Z",
         updated_at: "2026-12-20T00:00:00Z",
       },
@@ -96,6 +178,14 @@ describe("AutomationsPanel", () => {
     ]);
     vi.mocked(api.listTeamPresets).mockResolvedValue([]);
     vi.mocked(api.listWorkerNodes).mockResolvedValue([]);
+    vi.mocked(api.getEmbeddedServerStatus).mockResolvedValue({
+      enabled: true,
+      running: true,
+      host: "0.0.0.0",
+      port: 7878,
+      localUrl: "http://127.0.0.1:7878",
+      lanUrl: "http://192.168.1.10:7878",
+    });
     vi.mocked(api.previewCronSchedule).mockResolvedValue({
       valid: true,
       description: "Daily at 09:00",
@@ -108,10 +198,35 @@ describe("AutomationsPanel", () => {
     });
     vi.mocked(api.triggerAutomationNow).mockResolvedValue(SAMPLE_RUN);
     vi.mocked(api.listAutomationRuns).mockResolvedValue([SAMPLE_RUN]);
+    vi.mocked(api.listWebhookDeliveries).mockResolvedValue(SAMPLE_DELIVERIES);
+    vi.mocked(api.onWebhookDeliveryReceived).mockResolvedValue(() => {});
     vi.mocked(api.createAutomation).mockResolvedValue({
       ...SAMPLE_AUTO,
       id: "auto-2",
       name: "Weekly Dependency Check",
+    });
+    vi.mocked(api.rotateAutomationWebhookSecret).mockResolvedValue({
+      automation: {
+        ...SAMPLE_WEBHOOK_AUTO,
+        webhookSecretPreview: "••••99aa",
+      },
+      secret: "whsec_newrotatedsecret99aa",
+    });
+    vi.mocked(api.testAutomationWebhook).mockResolvedValue({
+      validPayload: true,
+      detectedEventType: "pull_request",
+      matchedFilter: true,
+      filterReason: null,
+      projectLifecycleStatus: "paused",
+      wouldSkipPausedProject: true,
+      renderedPrompt: "Review PR #42: Fix race condition in queue worker",
+      extractedVariables: {
+        "event.type": "pull_request",
+        "event.number": "42",
+        "event.title": "Fix race condition in queue worker",
+      },
+      missingVariables: [],
+      error: null,
     });
   });
 
@@ -128,21 +243,23 @@ describe("AutomationsPanel", () => {
       expect(api.toggleAutomationEnabled).toHaveBeenCalledWith("auto-1", false);
     });
 
-    // Trigger Run Now
-    fireEvent.click(screen.getByRole("button", { name: /Run Now/i }));
+    // Trigger Run Now on the first automation
+    const runButtons = screen.getAllByRole("button", { name: /Run Now/i });
+    fireEvent.click(runButtons[0]);
     await waitFor(() => {
       expect(api.triggerAutomationNow).toHaveBeenCalledWith("auto-1");
     });
 
     // Open History modal and click Open Session
-    fireEvent.click(screen.getByRole("button", { name: /History/i }));
+    const historyButtons = screen.getAllByRole("button", { name: /History/i });
+    fireEvent.click(historyButtons[0]);
     expect(await screen.findByText("All 42 tests passed.")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Open Session/i }));
     expect(onOpenSession).toHaveBeenCalledWith("sess-99");
   });
 
-  it("opens portaled modal with visual cron builder, zero native selects, and creates automation", async () => {
+  it("opens portaled modal with visual cron builder, zero native selects, and creates scheduled automation", async () => {
     render(<AutomationsPanel />);
     await screen.findByText("Nightly Test Audit");
 
@@ -168,6 +285,175 @@ describe("AutomationsPanel", () => {
           promptTemplate: "Audit outdated dependencies",
           cronExpression: "0 9 * * 1,2,3,4,5",
           timezone: "UTC",
+          triggerType: "schedule",
+        }),
+      );
+    });
+  });
+
+  it("creates a webhook automation with filter preset, custom rule, Test Webhook dry-run preview, and enqueue_task action", async () => {
+    render(<AutomationsPanel projectId="proj-1" />);
+    await screen.findByText("GitHub PR Auto-Review");
+
+    fireEvent.click(screen.getByRole("button", { name: /Add Automation/i }));
+    expect(await screen.findByText("New Scheduled Automation")).toBeInTheDocument();
+
+    // Switch trigger type to Source Control Event
+    fireEvent.click(screen.getByRole("button", { name: /Source Control Event/i }));
+    expect(await screen.findByText("New Source Control Automation")).toBeInTheDocument();
+
+    // Apply GitHub PR Opened filter preset
+    fireEvent.click(screen.getByRole("button", { name: "GitHub: PR Opened" }));
+    expect(screen.getByLabelText("Filter event types")).toHaveValue("pull_request");
+    expect(screen.getByLabelText("Filter actions")).toHaveValue("opened, reopened");
+    expect(screen.getByLabelText("Filter branches")).toHaveValue("main");
+
+    // Add a custom payload rule and verify zero native <select>
+    fireEvent.click(screen.getByRole("button", { name: /Add Rule/i }));
+    fireEvent.change(screen.getByLabelText("Rule 1 path"), {
+      target: { value: "pull_request.draft" },
+    });
+    fireEvent.change(screen.getByLabelText("Rule 1 value"), {
+      target: { value: "false" },
+    });
+    expect(document.querySelectorAll("select").length).toBe(0);
+
+    // Fill name & prompt
+    fireEvent.change(screen.getByPlaceholderText(/Auto-Review Opened PRs/i), {
+      target: { value: "PR Triage Webhook" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/Review \{\{event\.type\}\}/i), {
+      target: { value: "Review PR #{{event.number}}: {{event.title}}" },
+    });
+
+    // Change Target Action via SearchableConfigSelect to Enqueue Task
+    fireEvent.click(screen.getByRole("button", { name: "Target action" }));
+    fireEvent.click(
+      await screen.findByText("Enqueue Task (Mission Control Queue)"),
+    );
+
+    // Expand and run Test Webhook dry-run preview
+    fireEvent.click(screen.getByRole("button", { name: /Test Webhook/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Run Test Webhook/i }));
+
+    await waitFor(() => {
+      expect(api.testAutomationWebhook).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: "github",
+          eventType: "pull_request",
+          promptTemplate: "Review PR #{{event.number}}: {{event.title}}",
+          projectId: "proj-1",
+        }),
+      );
+    });
+
+    expect(await screen.findByText("Filter Matched")).toBeInTheDocument();
+    expect(
+      screen.getByText("Review PR #42: Fix race condition in queue worker"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/skipped_project_paused/i)).toBeInTheDocument();
+
+    // Save webhook automation
+    fireEvent.click(screen.getByRole("button", { name: /Create Automation/i }));
+    await waitFor(() => {
+      expect(api.createAutomation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "PR Triage Webhook",
+          triggerType: "source_control_event",
+          webhookProvider: "github",
+          executionMode: "enqueue_task",
+          projectId: "proj-1",
+        }),
+      );
+    });
+  });
+
+  it("edits a webhook automation, displays copyable URL, and rotates signing secret", async () => {
+    render(<AutomationsPanel />);
+    await screen.findByText("GitHub PR Auto-Review");
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit GitHub PR Auto-Review" }));
+    expect(await screen.findByText("Edit Automation")).toBeInTheDocument();
+
+    const urlInput = screen.getByLabelText("Webhook endpoint URL") as HTMLInputElement;
+    expect(urlInput.value).toContain("/api/webhooks/whk_abc123");
+    expect(screen.getByText("••••f9e1")).toBeInTheDocument();
+
+    // Rotate secret
+    fireEvent.click(screen.getByRole("button", { name: /Rotate Secret/i }));
+    await waitFor(() => {
+      expect(api.rotateAutomationWebhookSecret).toHaveBeenCalledWith("auto-wh-1", null);
+    });
+    expect(await screen.findByText("whsec_newrotatedsecret99aa")).toBeInTheDocument();
+  });
+
+  it("opens webhook delivery logs viewer showing accepted and skipped_project_paused statuses", async () => {
+    const onOpenSession = vi.fn();
+    render(<AutomationsPanel onOpenSession={onOpenSession} />);
+    await screen.findByText("GitHub PR Auto-Review");
+
+    fireEvent.click(screen.getByRole("button", { name: /Deliveries/i }));
+
+    await waitFor(() => {
+      expect(api.listWebhookDeliveries).toHaveBeenCalledWith("auto-wh-1", 50);
+    });
+
+    expect(await screen.findByText("Accepted")).toBeInTheDocument();
+    expect(screen.getByText("Skipped (Project Paused)")).toBeInTheDocument();
+    expect(screen.getByText("Project 'Helix' is paused")).toBeInTheDocument();
+
+    // Expand first delivery to inspect resolvedPrompt & payloadPreview
+    fireEvent.click(screen.getByRole("button", { name: "Toggle delivery details del-1" }));
+    expect(await screen.findByText("Review PR #42: Fix queue race")).toBeInTheDocument();
+    expect(screen.getByText("gh-delivery-001")).toBeInTheDocument();
+
+    // Click Open Session on delivery
+    fireEvent.click(screen.getByRole("button", { name: /Open Session/i }));
+    expect(onOpenSession).toHaveBeenCalledWith("sess-wh-42");
+  });
+
+  it("lets Enqueue Task automations select Teamwork Mission Preset as the queued task type", async () => {
+    render(<AutomationsPanel projectId="proj-1" />);
+    await screen.findByText("GitHub PR Auto-Review");
+
+    fireEvent.click(screen.getByRole("button", { name: /Add Automation/i }));
+    expect(await screen.findByText("New Scheduled Automation")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(/Nightly Test Suite Audit/i), {
+      target: { value: "Nightly Team Audit" },
+    });
+
+    // Set Target Action -> Enqueue Task
+    fireEvent.click(screen.getByRole("button", { name: "Target action" }));
+    fireEvent.click(
+      await screen.findByText("Enqueue Task (Mission Control Queue)"),
+    );
+
+    // Pick Queued Task Type -> Teamwork Mission Preset
+    fireEvent.click(screen.getByRole("button", { name: "Queued task type" }));
+    fireEvent.click(await screen.findByText("Teamwork Mission Preset"));
+
+    // Teamwork Preset selector should now be visible
+    expect(
+      screen.getByRole("button", { name: "Queued task teamwork preset" }),
+    ).toBeInTheDocument();
+
+    fireEvent.change(
+      screen.getByPlaceholderText(/Run tests for/i),
+      { target: { value: "Audit repo with teamwork" } },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Create Automation/i }));
+    await waitFor(() => {
+      expect(api.createAutomation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Nightly Team Audit",
+          executionMode: "enqueue_task",
+          projectId: "proj-1",
+          agentConnectionId: null,
+          configOptionsJson: JSON.stringify({
+            queuedTaskExecutionMode: "teamwork",
+          }),
         }),
       );
     });

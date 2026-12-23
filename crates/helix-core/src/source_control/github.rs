@@ -688,7 +688,7 @@ pub fn parse_graphql_pr_node(
     })
 }
 
-fn parse_issue_summary(item: &Value) -> Option<IssueSummary> {
+fn parse_issue_summary(item: &Value, viewer_login: Option<&str>) -> Option<IssueSummary> {
     let number = item.get("number")?.as_u64()?;
     let title = item.get("title")?.as_str()?.to_string();
     let url = item
@@ -706,11 +706,23 @@ fn parse_issue_summary(item: &Value) -> Option<IssueSummary> {
     } else {
         "open".to_string()
     };
-    let assignees = item
+    let author = parse_actor(item.get("user"));
+    let assignees: Vec<PullRequestActor> = item
         .get("assignees")
         .and_then(Value::as_array)
         .map(|arr| arr.iter().filter_map(|v| parse_actor(Some(v))).collect())
         .unwrap_or_default();
+    let is_authored_by_viewer = viewer_login.map(|viewer| {
+        author
+            .as_ref()
+            .map(|a| a.login.eq_ignore_ascii_case(viewer))
+            .unwrap_or(false)
+    });
+    let is_assigned_to_viewer = viewer_login.map(|viewer| {
+        assignees
+            .iter()
+            .any(|a| a.login.eq_ignore_ascii_case(viewer))
+    });
     let comment_count = item.get("comments").and_then(Value::as_u64).unwrap_or(0) as usize;
     let created_at = item
         .get("created_at")
@@ -732,10 +744,13 @@ fn parse_issue_summary(item: &Value) -> Option<IssueSummary> {
         state,
         state_category,
         work_item_type: None,
-        author: parse_actor(item.get("user")),
+        author,
         assignees,
         labels: parse_labels(item.get("labels")),
         comment_count,
+        is_assigned_to_viewer,
+        is_authored_by_viewer,
+        linked_session_count: None,
         created_at,
         updated_at,
     })
@@ -2332,11 +2347,13 @@ impl IssueTracker for GitHubClient {
             }
         }
 
+        let viewer_login = self.probe_viewer(&scope.host, cred).await.ok();
+
         if let Some(inv) = filter.involvement.as_deref() {
             if inv == "assigned" || inv == "authored" {
-                if let Ok(viewer) = self.probe_viewer(&scope.host, cred).await {
+                if let Some(viewer) = viewer_login.as_deref() {
                     let param = if inv == "assigned" { "assignee" } else { "creator" };
-                    url.push_str(&format!("&{}={}", param, url_encode_segment(&viewer)));
+                    url.push_str(&format!("&{}={}", param, url_encode_segment(viewer)));
                 }
             }
         }
@@ -2363,7 +2380,7 @@ impl IssueTracker for GitHubClient {
             if raw.get("pull_request").is_some() {
                 continue;
             }
-            let Some(summary) = parse_issue_summary(raw) else {
+            let Some(summary) = parse_issue_summary(raw, viewer_login.as_deref()) else {
                 continue;
             };
             if let Some(q) = &search_lower {
@@ -2418,7 +2435,7 @@ impl IssueTracker for GitHubClient {
             base, owner_enc, repo_enc, number
         );
 
-        let (issue_res, comments_res) = tokio::join!(
+        let (issue_res, comments_res, viewer_res) = tokio::join!(
             self.send_json(
                 self.request(reqwest::Method::GET, &issue_url, cred),
                 "get issue"
@@ -2426,11 +2443,13 @@ impl IssueTracker for GitHubClient {
             self.send_json(
                 self.request(reqwest::Method::GET, &comments_url, cred),
                 "list issue comments"
-            )
+            ),
+            self.probe_viewer(&scope.host, cred),
         );
 
         let issue_val = issue_res?;
-        let summary = parse_issue_summary(&issue_val)
+        let viewer_login = viewer_res.ok();
+        let summary = parse_issue_summary(&issue_val, viewer_login.as_deref())
             .ok_or_else(|| SourceControlError::internal("GitHub issue payload missing fields"))?;
         let body = issue_val
             .get("body")
@@ -2520,8 +2539,11 @@ impl IssueTracker for GitHubClient {
                 "create issue",
             )
             .await?;
-        parse_issue_summary(&val)
-            .ok_or_else(|| SourceControlError::internal("GitHub create issue response missing fields"))
+        let mut summary = parse_issue_summary(&val, None).ok_or_else(|| {
+            SourceControlError::internal("GitHub create issue response missing fields")
+        })?;
+        summary.is_authored_by_viewer = Some(true);
+        Ok(summary)
     }
 
     async fn comment_on_issue(

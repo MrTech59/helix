@@ -5,6 +5,7 @@ import {
   ArchiveRestore,
   ArrowUpDown,
   BarChart3,
+  BellOff,
   Brain,
   Check,
   ChevronDown,
@@ -69,6 +70,7 @@ import {
   loadPinnedSessions,
   sanitizePinnedSessionIds,
   savePinnedSessionsToStorage,
+  type WorkspaceShortcuts,
 } from "../settings";
 import RemotePathPickerModal from "./RemotePathPickerModal";
 import TagManagerModal, { TAG_COLOR_SWATCHES } from "./TagManagerModal";
@@ -109,6 +111,7 @@ export interface SessionActivity {
   hasPendingPermission: boolean;
   isPromptLoading?: boolean;
   isTeamworkRunning?: boolean;
+  isTaskRunning?: boolean;
   mode?: string | null;
   model?: string | null;
   completionState?: "finished" | "error" | null;
@@ -123,6 +126,7 @@ type StatusFilter = "all" | "working" | "approval";
 type SidebarViewMode = "grouped" | "recent";
 export type ProjectSortMode = "activity" | "updated" | "manual" | "name";
 const DEFAULT_SECTION_CAP = 5;
+const QUICK_CHATS_DEFAULT_CAP = 3;
 const EXPANDED_PROJECTS_STORAGE_KEY = "helix_sidebar_expanded_projects";
 const QUICK_CHATS_EXPANDED_STORAGE_KEY = "helix_sidebar_quick_chats_expanded";
 const PROJECT_SORT_STORAGE_KEY = "helix_sidebar_project_sort";
@@ -162,6 +166,57 @@ export function projectMonogram(name: string): {
     initials,
     colorClass: MONOGRAM_PALETTE[hash % MONOGRAM_PALETTE.length],
   };
+}
+
+export function isSessionSnoozed(session: Session, now = Date.now()): boolean {
+  if (!session.snoozed_until) return false;
+  const ts = Date.parse(session.snoozed_until);
+  return Number.isFinite(ts) && ts > now;
+}
+
+export function computeSnoozePresetIso(
+  preset: "15m" | "1h" | "tomorrow",
+  now = new Date(),
+): string {
+  if (preset === "15m") {
+    return new Date(now.getTime() + 15 * 60 * 1000).toISOString();
+  }
+  if (preset === "1h") {
+    return new Date(now.getTime() + 60 * 60 * 1000).toISOString();
+  }
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(9, 0, 0, 0);
+  return tomorrow.toISOString();
+}
+
+function formatSnoozeShort(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return "";
+  const date = new Date(ts);
+  const now = new Date();
+  const timeStr = date.toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (sameDay) return `Until ${timeStr}`;
+  const tomorrow = new Date(now);
+  tomorrow.setDate(now.getDate() + 1);
+  const isTomorrow =
+    date.getFullYear() === tomorrow.getFullYear() &&
+    date.getMonth() === tomorrow.getMonth() &&
+    date.getDate() === tomorrow.getDate();
+  if (isTomorrow) return `Tomorrow ${timeStr}`;
+  return `${date.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${timeStr}`;
+}
+
+function toDatetimeLocalValue(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 export function formatRelativeTime(iso: string, now = Date.now()): string {
@@ -211,6 +266,11 @@ interface ProjectSidebarProps {
     session: Session,
     projectId: string | null,
   ) => Promise<void> | void;
+  onSnoozeSession?: (
+    session: Session,
+    snoozedUntil: string,
+  ) => Promise<void> | void;
+  onUnsnoozeSession?: (session: Session) => Promise<void> | void;
   tags?: Tag[];
   sessionTagIds?: Record<string, string[]>;
   onCreateTag?: (name: string, color: string) => Promise<Tag>;
@@ -233,6 +293,7 @@ interface ProjectSidebarProps {
   pullRequestBadgeCount?: number;
   onOpenIssues?: () => void;
   isIssuesActive?: boolean;
+  workspaceShortcuts?: WorkspaceShortcuts;
   projectActivityById?: Record<string, ProjectActivitySummary>;
   onTogglePinProject?: (project: Project) => Promise<void> | void;
   onSetProjectLifecycle?: (
@@ -276,6 +337,8 @@ export default function ProjectSidebar({
   onOpenSession,
   onRenameSession,
   onMoveSessionToProject,
+  onSnoozeSession,
+  onUnsnoozeSession,
   tags = [],
   sessionTagIds = {},
   onCreateTag,
@@ -297,6 +360,7 @@ export default function ProjectSidebar({
   pullRequestBadgeCount = 0,
   onOpenIssues,
   isIssuesActive = false,
+  workspaceShortcuts,
   projectActivityById = {},
   onTogglePinProject,
   onSetProjectLifecycle,
@@ -493,7 +557,44 @@ export default function ProjectSidebar({
     Record<string, boolean>
   >({});
   const [archivedExpanded, setArchivedExpanded] = useState(false);
+  const [snoozedExpanded, setSnoozedExpanded] = useState(false);
+  const [customSnoozeSession, setCustomSnoozeSession] =
+    useState<Session | null>(null);
+  const [customSnoozeValue, setCustomSnoozeValue] = useState("");
+  const [snoozePopover, setSnoozePopover] = useState<{
+    session: Session;
+    x: number;
+    y: number;
+  } | null>(null);
+  const snoozePopoverRef = useRef<HTMLDivElement | null>(null);
   const [pulseTick, setPulseTick] = useState(0);
+
+  useEffect(() => {
+    if (!snoozePopover) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        snoozePopoverRef.current &&
+        !snoozePopoverRef.current.contains(e.target as Node)
+      ) {
+        setSnoozePopover(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSnoozePopover(null);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [snoozePopover]);
+
+  const openCustomSnoozeModal = (session: Session) => {
+    const defaultDate = new Date(Date.now() + 2 * 60 * 60 * 1000);
+    setCustomSnoozeValue(toDatetimeLocalValue(defaultDate));
+    setCustomSnoozeSession(session);
+  };
 
   useEffect(() => {
     const currentNow = Date.now();
@@ -954,12 +1055,37 @@ export default function ProjectSidebar({
 
   const isNestedChild = (s: Session) => Boolean(s.parent_session_id);
 
-  const visibleStandalone = useMemo(
-    () => standaloneSessions.filter((s) => !isNestedChild(s)),
-    [standaloneSessions],
-  );
+  const visibleStandalone = useMemo(() => {
+    const now = Date.now();
+    return standaloneSessions.filter(
+      (s) => !isNestedChild(s) && !isSessionSnoozed(s, now),
+    );
+  }, [standaloneSessions]);
+
+  const snoozedEntries = useMemo(() => {
+    const now = Date.now();
+    const list: Array<{ session: Session; project?: Project }> = [];
+    for (const s of standaloneSessions) {
+      if (!isNestedChild(s) && isSessionSnoozed(s, now)) {
+        list.push({ session: s });
+      }
+    }
+    for (const project of projects) {
+      for (const s of sessionsByProject[project.id] ?? []) {
+        if (!isNestedChild(s) && isSessionSnoozed(s, now)) {
+          list.push({ session: s, project });
+        }
+      }
+    }
+    return list.sort((a, b) => {
+      const ta = Date.parse(a.session.snoozed_until ?? "") || 0;
+      const tb = Date.parse(b.session.snoozed_until ?? "") || 0;
+      return ta - tb;
+    });
+  }, [standaloneSessions, projects, sessionsByProject, childrenByParentId]);
 
   const visibleProjectSessions = useMemo(() => {
+    const now = Date.now();
     const map: Record<string, Session[]> = {};
     for (const project of projects) {
       const projectSessions = sessionsByProject[project.id] ?? [];
@@ -971,6 +1097,7 @@ export default function ProjectSidebar({
       }
       map[project.id] = projectSessions.filter((s) => {
         if (isNestedChild(s)) return false;
+        if (isSessionSnoozed(s, now)) return false;
         if (
           !s.parent_session_id &&
           /^\[T\d+\]\s/i.test(s.title) &&
@@ -1494,6 +1621,39 @@ export default function ProjectSidebar({
                       className="h-7 w-7 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-black/10 dark:hover:bg-black/25 text-muted-foreground hover:text-foreground transition-colors"
                     >
                       <TagIcon className="h-3.5 w-3.5 md:h-3 md:w-3" />
+                    </button>
+                  )}
+                  {onSnoozeSession && (
+                    <button
+                      type="button"
+                      aria-label={`Snooze ${session.title}`}
+                      title="Snooze chat"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const clampedX = Math.max(
+                          8,
+                          Math.min(
+                            rect.left,
+                            (typeof window !== "undefined"
+                              ? window.innerWidth
+                              : 1024) - 210,
+                          ),
+                        );
+                        const clampedY = Math.max(
+                          8,
+                          Math.min(
+                            rect.bottom + 6,
+                            (typeof window !== "undefined"
+                              ? window.innerHeight
+                              : 768) - 200,
+                          ),
+                        );
+                        setSnoozePopover({ session, x: clampedX, y: clampedY });
+                      }}
+                      className="h-7 w-7 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-black/10 dark:hover:bg-black/25 text-muted-foreground hover:text-foreground transition-colors"
+                    >
+                      <Clock className="h-3.5 w-3.5 md:h-3 md:w-3" />
                     </button>
                   )}
                   <button
@@ -2101,6 +2261,11 @@ export default function ProjectSidebar({
                 type="button"
                 aria-label="Mission Control"
                 aria-current={isMissionControlActive ? "page" : undefined}
+                title={
+                  workspaceShortcuts?.missionControl
+                    ? `Mission Control (${workspaceShortcuts.missionControl})`
+                    : "Mission Control"
+                }
                 onClick={onOpenMissionControl}
                 className={cn(
                   "w-full h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
@@ -2130,6 +2295,11 @@ export default function ProjectSidebar({
                 type="button"
                 aria-label="Inbox"
                 aria-current={isInboxActive ? "page" : undefined}
+                title={
+                  workspaceShortcuts?.inbox
+                    ? `Inbox (${workspaceShortcuts.inbox})`
+                    : "Inbox"
+                }
                 onClick={onOpenInbox}
                 className={cn(
                   "w-full h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
@@ -2159,8 +2329,10 @@ export default function ProjectSidebar({
                 aria-current={isPullRequestsActive ? "page" : undefined}
                 title={
                   pullRequestBadgeCount > 0
-                    ? `Pull Requests (${pullRequestBadgeCount} needing review)`
-                    : "Pull Requests"
+                    ? `Pull Requests (${pullRequestBadgeCount} needing review)${workspaceShortcuts?.pullRequests ? ` — ${workspaceShortcuts.pullRequests}` : ""}`
+                    : workspaceShortcuts?.pullRequests
+                      ? `Pull Requests (${workspaceShortcuts.pullRequests})`
+                      : "Pull Requests"
                 }
                 onClick={onOpenPullRequests}
                 className={cn(
@@ -2189,6 +2361,11 @@ export default function ProjectSidebar({
                 type="button"
                 aria-label="Issues & Work Items"
                 aria-current={isIssuesActive ? "page" : undefined}
+                title={
+                  workspaceShortcuts?.issues
+                    ? `Issues & Work Items (${workspaceShortcuts.issues})`
+                    : "Issues & Work Items"
+                }
                 onClick={onOpenIssues}
                 className={cn(
                   "w-full h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
@@ -2676,7 +2853,7 @@ export default function ProjectSidebar({
                     <div className="pl-3 space-y-1">
                       {(isFiltering || showAllBySection["quick"]
                         ? filteredStandalone
-                        : filteredStandalone.slice(0, DEFAULT_SECTION_CAP)
+                        : filteredStandalone.slice(0, QUICK_CHATS_DEFAULT_CAP)
                       ).map((s) => {
                         const children = childrenByParentId[s.id] ?? [];
                         return (
@@ -2689,7 +2866,7 @@ export default function ProjectSidebar({
                         );
                       })}
                       {!isFiltering &&
-                        filteredStandalone.length > DEFAULT_SECTION_CAP && (
+                        filteredStandalone.length > QUICK_CHATS_DEFAULT_CAP && (
                           <button
                             type="button"
                             onClick={() =>
@@ -2702,7 +2879,7 @@ export default function ProjectSidebar({
                           >
                             {showAllBySection["quick"]
                               ? "Show less"
-                              : `Show ${filteredStandalone.length - DEFAULT_SECTION_CAP} more`}
+                              : `Show ${filteredStandalone.length - QUICK_CHATS_DEFAULT_CAP} more`}
                           </button>
                         )}
                     </div>
@@ -2896,6 +3073,73 @@ export default function ProjectSidebar({
               </div>
             )}
           </>
+        )}
+
+        {/* Collapsible Snoozed Sessions Section */}
+        {snoozedEntries.length > 0 && (
+          <div
+            data-testid="sidebar-snoozed-sessions"
+            className="pt-2 mt-2 border-t border-border/50 space-y-1"
+          >
+            <button
+              type="button"
+              aria-expanded={snoozedExpanded}
+              onClick={() => setSnoozedExpanded((v) => !v)}
+              className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded text-[11px] font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground hover:bg-accent/40 transition-colors cursor-pointer"
+            >
+              {snoozedExpanded ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <BellOff className="h-3 w-3 shrink-0 opacity-75" />
+              <span>Snoozed</span>
+              <span className="ml-auto text-[10px] opacity-75 tabular-nums">
+                {snoozedEntries.length}
+              </span>
+            </button>
+            {snoozedExpanded && (
+              <div className="pl-2 space-y-1">
+                {snoozedEntries.map(({ session, project }) => (
+                  <div
+                    key={`snoozed-${session.id}`}
+                    data-testid={`sidebar-snoozed-row-${session.id}`}
+                    className="group rounded-lg px-2 py-1.5 bg-muted/30 hover:bg-accent/40 transition-colors flex items-center justify-between gap-1.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onOpenSession(session, "focus")}
+                      className="min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <div className="text-xs font-medium text-muted-foreground group-hover:text-foreground truncate">
+                        {session.title}
+                      </div>
+                      <div className="text-[10px] text-muted-foreground/80 truncate flex items-center gap-1">
+                        {project && <span>{project.name} ·</span>}
+                        {session.snoozed_until && (
+                          <span>{formatSnoozeShort(session.snoozed_until)}</span>
+                        )}
+                      </div>
+                    </button>
+                    {onUnsnoozeSession && (
+                      <button
+                        type="button"
+                        aria-label={`Unsnooze ${session.title}`}
+                        title="Wake now"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void onUnsnoozeSession(session);
+                        }}
+                        className="px-1.5 py-0.5 rounded border border-border/70 bg-background/70 hover:bg-accent text-[10px] font-medium text-foreground shrink-0 cursor-pointer"
+                      >
+                        Wake
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         )}
       </OverlayScrollArea>
 
@@ -3213,6 +3457,96 @@ export default function ProjectSidebar({
               <Columns2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
               <span>Open in side-by-side tile</span>
             </button>
+            {(onSnoozeSession || onUnsnoozeSession) && (
+              <>
+                <div className="my-1 border-t border-border/70" />
+                {isSessionSnoozed(contextMenu.session) ? (
+                  onUnsnoozeSession && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const targetSession = contextMenu.session;
+                        setContextMenu(null);
+                        void onUnsnoozeSession(targetSession);
+                      }}
+                      className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+                    >
+                      <Clock className="h-3.5 w-3.5 text-primary shrink-0" />
+                      <span>Unsnooze now</span>
+                    </button>
+                  )
+                ) : (
+                  onSnoozeSession && (
+                    <div className="px-2 py-1 space-y-1">
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+                        <Clock className="h-3 w-3" />
+                        <span>Snooze</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            const targetSession = contextMenu.session;
+                            setContextMenu(null);
+                            void onSnoozeSession(
+                              targetSession,
+                              computeSnoozePresetIso("15m"),
+                            );
+                          }}
+                          className="rounded px-2 py-1 text-left bg-muted/50 hover:bg-accent text-[11px] cursor-pointer"
+                        >
+                          15m
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            const targetSession = contextMenu.session;
+                            setContextMenu(null);
+                            void onSnoozeSession(
+                              targetSession,
+                              computeSnoozePresetIso("1h"),
+                            );
+                          }}
+                          className="rounded px-2 py-1 text-left bg-muted/50 hover:bg-accent text-[11px] cursor-pointer"
+                        >
+                          1h
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            const targetSession = contextMenu.session;
+                            setContextMenu(null);
+                            void onSnoozeSession(
+                              targetSession,
+                              computeSnoozePresetIso("tomorrow"),
+                            );
+                          }}
+                          className="rounded px-2 py-1 text-left bg-muted/50 hover:bg-accent text-[11px] cursor-pointer"
+                        >
+                          Tomorrow
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            const targetSession = contextMenu.session;
+                            setContextMenu(null);
+                            openCustomSnoozeModal(targetSession);
+                          }}
+                          className="rounded px-2 py-1 text-left bg-muted/50 hover:bg-accent text-[11px] cursor-pointer"
+                        >
+                          Custom…
+                        </button>
+                      </div>
+                    </div>
+                  )
+                )}
+              </>
+            )}
             <div className="my-1 border-t border-border/70" />
             <button
               type="button"
@@ -3482,6 +3816,134 @@ export default function ProjectSidebar({
                 </button>
               </>
             )}
+          </div>,
+          document.body,
+        )}
+
+      {snoozePopover &&
+        onSnoozeSession &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={snoozePopoverRef}
+            role="dialog"
+            aria-label={`Snooze ${snoozePopover.session.title}`}
+            style={{ left: snoozePopover.x, top: snoozePopover.y }}
+            className="fixed z-[65] w-48 rounded-lg border border-border bg-popover p-1.5 shadow-xl text-popover-foreground text-xs space-y-1"
+          >
+            <div className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Snooze chat
+            </div>
+            {(
+              [
+                { id: "15m", label: "15 minutes" },
+                { id: "1h", label: "1 hour" },
+                { id: "tomorrow", label: "Tomorrow (9:00 AM)" },
+              ] as const
+            ).map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => {
+                  const target = snoozePopover.session;
+                  setSnoozePopover(null);
+                  void onSnoozeSession(target, computeSnoozePresetIso(preset.id));
+                }}
+                className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+              >
+                <Clock className="h-3 w-3 text-muted-foreground shrink-0" />
+                <span>{preset.label}</span>
+              </button>
+            ))}
+            <div className="my-0.5 border-t border-border/70" />
+            <button
+              type="button"
+              onClick={() => {
+                const target = snoozePopover.session;
+                setSnoozePopover(null);
+                openCustomSnoozeModal(target);
+              }}
+              className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+            >
+              <Clock className="h-3 w-3 text-primary shrink-0" />
+              <span>Custom time…</span>
+            </button>
+          </div>,
+          document.body,
+        )}
+
+      {customSnoozeSession &&
+        onSnoozeSession &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 p-4"
+            onClick={() => setCustomSnoozeSession(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Custom snooze for ${customSnoozeSession.title}`}
+              className="w-full max-w-sm rounded-xl border border-border bg-card p-4 shadow-xl space-y-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-foreground">
+                  Snooze &ldquo;{customSnoozeSession.title}&rdquo;
+                </h3>
+                <button
+                  type="button"
+                  aria-label="Close snooze dialog"
+                  onClick={() => setCustomSnoozeSession(null)}
+                  className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const parsed = Date.parse(customSnoozeValue);
+                  if (!Number.isFinite(parsed)) return;
+                  void onSnoozeSession(
+                    customSnoozeSession,
+                    new Date(parsed).toISOString(),
+                  );
+                  setCustomSnoozeSession(null);
+                }}
+                className="space-y-3"
+              >
+                <div className="space-y-1">
+                  <label
+                    htmlFor="custom-snooze-input"
+                    className="text-xs font-medium text-muted-foreground"
+                  >
+                    Wake up at
+                  </label>
+                  <Input
+                    id="custom-snooze-input"
+                    type="datetime-local"
+                    aria-label="Snooze until"
+                    value={customSnoozeValue}
+                    onChange={(e) => setCustomSnoozeValue(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="flex items-center justify-end gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setCustomSnoozeSession(null)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button type="submit" size="sm">
+                    Snooze
+                  </Button>
+                </div>
+              </form>
+            </div>
           </div>,
           document.body,
         )}

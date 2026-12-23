@@ -251,6 +251,33 @@ vi.mock("./api", () => ({
   nativeBrowserNav: vi.fn().mockResolvedValue(undefined),
   nativeBrowserClose: vi.fn().mockResolvedValue(undefined),
   listAgentConnections: vi.fn(),
+  getInboxSummary: vi.fn().mockResolvedValue({
+    actionNeededCount: 0,
+    unreadNotificationsCount: 0,
+    totalBadgeCount: 0,
+    snoozedSessionsCount: 0,
+    actionNeeded: [],
+    snoozedSessions: [],
+  }),
+  listActionNeededItems: vi.fn().mockResolvedValue([]),
+  listNotifications: vi.fn().mockResolvedValue([]),
+  resolvePermissionAction: vi.fn().mockResolvedValue(undefined),
+  answerSessionQuestion: vi.fn().mockResolvedValue({
+    sessionId: "",
+    messageId: "",
+    answered: true,
+  }),
+  replyToNotification: vi.fn(),
+  markNotificationRead: vi.fn(),
+  markAllNotificationsRead: vi.fn().mockResolvedValue(0),
+  dismissNotification: vi.fn(),
+  dismissAllNotifications: vi.fn().mockResolvedValue(0),
+  snoozeSession: vi.fn(),
+  unsnoozeSession: vi.fn(),
+  onInboxUpdated: vi.fn().mockResolvedValue(() => {}),
+  onNotificationCreated: vi.fn().mockResolvedValue(() => {}),
+  onNotificationUpdated: vi.fn().mockResolvedValue(() => {}),
+  onSessionSnoozeUpdated: vi.fn().mockResolvedValue(() => {}),
   listPermissionRules: vi.fn(),
   createAgentConnection: vi.fn(),
   updateAgentConnection: vi.fn(),
@@ -3714,5 +3741,293 @@ describe("App", () => {
       expect(stored.themes[0].id).toBe("custom-live-1");
     });
     expect(api.saveCustomThemes).not.toHaveBeenCalled();
+  });
+
+  it("displays live Sidebar Inbox badge, opens UnifiedInboxView, and handles Ctrl+Shift+A fallback to Inbox", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      actionNeededCount: 1,
+      unreadNotificationsCount: 1,
+      totalBadgeCount: 2,
+      snoozedSessionsCount: 0,
+      actionNeeded: [
+        {
+          id: "notif:n-1",
+          kind: "agent_notification",
+          projectId: null,
+          projectName: null,
+          projectAccentColor: null,
+          sessionId: null,
+          sessionTitle: null,
+          title: "Review deployment",
+          subtitle: null,
+          createdAt: "2026-12-23T12:00:00Z",
+          payload: {
+            notificationId: "n-1",
+            kind: "agent_notify",
+            urgency: "action_needed",
+            title: "Review deployment",
+            body: "Ready for approval",
+          },
+        },
+      ],
+      snoozedSessions: [],
+    });
+
+    render(<App />);
+
+    const badge = await screen.findByTestId("inbox-unread-badge");
+    expect(badge).toHaveTextContent("2");
+
+    // Ctrl+Shift+A jumps to UnifiedInboxView when action item has no session
+    fireEvent.keyDown(window, { key: "A", ctrlKey: true, shiftKey: true });
+    expect(await screen.findByTestId("unified-inbox-view")).toBeInTheDocument();
+    expect(screen.getByText("Review deployment")).toBeInTheDocument();
+
+    // Clicking Mission Control switches back, then clicking Inbox opens it again
+    await user.click(screen.getByRole("button", { name: "Mission Control" }));
+    expect(
+      await screen.findByTestId("mission-control-view"),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Inbox" }));
+    expect(await screen.findByTestId("unified-inbox-view")).toBeInTheDocument();
+  });
+
+  it("focuses the target session tab without switching to tiled view when clicking Jump in Mission Control", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listProjects).mockResolvedValue([
+      {
+        id: "p1",
+        name: "Alpha",
+        description: "",
+        instructions: "",
+        working_dir: "",
+        default_agent_connection_id: "a1",
+        default_config_options: "{}",
+        permission_policy: "ask" as const,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Hermes",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    const sessionOne = {
+      id: "s1",
+      project_id: "p1",
+      title: "First Chat",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const sessionTwo = {
+      id: "s2",
+      project_id: "p1",
+      title: "Second Chat",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:01Z",
+      updated_at: "2026-01-01T00:00:01Z",
+    };
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([
+      sessionOne,
+      sessionTwo,
+    ]);
+    const jumpActionItem = {
+      id: "notif:n-jump",
+      kind: "agent_notification" as const,
+      projectId: "p1",
+      projectName: "Alpha",
+      projectAccentColor: null,
+      sessionId: "s2",
+      sessionTitle: "Second Chat",
+      title: "Ready for review",
+      subtitle: null,
+      createdAt: "2026-12-23T12:00:00Z",
+      payload: {
+        notificationId: "n-jump",
+        kind: "agent_notify",
+        urgency: "action_needed" as const,
+        title: "Ready for review",
+        body: "Please check this session",
+      },
+    };
+    vi.mocked(api.listActionNeededItems).mockResolvedValue([jumpActionItem]);
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      actionNeededCount: 1,
+      unreadNotificationsCount: 0,
+      totalBadgeCount: 1,
+      snoozedSessionsCount: 0,
+      actionNeeded: [jumpActionItem],
+      snoozedSessions: [],
+    });
+
+    render(<App />);
+
+    // Open First Chat so there is already 1 open tab in single layout mode
+    await user.click(await screen.findByText("First Chat"));
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "First Chat" }),
+    ).toBeInTheDocument();
+
+    // Switch to Mission Control and click Jump on the Needs You card for Second Chat
+    await user.click(screen.getByRole("button", { name: "Mission Control" }));
+    expect(
+      await screen.findByTestId("mission-control-view"),
+    ).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Jump" }));
+
+    // Should focus Second Chat in single view (not tiled alongside First Chat)
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Second Chat" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { level: 2, name: "First Chat" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("syncs session tab Running/Finished state from task-queue-updated events", async () => {
+    const user = userEvent.setup();
+    const listeners = new Map<
+      string,
+      Set<(event: { payload: unknown }) => void>
+    >();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      const fn = cb as (event: { payload: unknown }) => void;
+      if (!listeners.has(eventName)) listeners.set(eventName, new Set());
+      listeners.get(eventName)!.add(fn);
+      return () => {
+        listeners.get(eventName)?.delete(fn);
+      };
+    });
+
+    vi.mocked(api.listProjects).mockResolvedValue([
+      {
+        id: "p1",
+        name: "helix-acp",
+        description: "",
+        instructions: "",
+        working_dir: "",
+        default_agent_connection_id: "a1",
+        default_config_options: "{}",
+        permission_policy: "ask" as const,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Antigravity",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([
+      {
+        id: "s-task-35",
+        project_id: "p1",
+        title: "[Task] #35",
+        agent_connection_id: "a1",
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    render(<App />);
+
+    await user.click(await screen.findByText("[Task] #35"));
+    await waitFor(() => {
+      expect((listeners.get("task-queue-updated")?.size ?? 0) > 0).toBe(true);
+    });
+
+    // Emit task-queue-updated running -> sidebar/tab should show Working/Running
+    act(() => {
+      for (const cb of listeners.get("task-queue-updated") ?? []) {
+        cb({
+          payload: {
+            projectId: "p1",
+            taskId: "t-35",
+            status: "running",
+            sessionId: "s-task-35",
+          },
+        });
+      }
+    });
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Working").length).toBeGreaterThan(0);
+    });
+
+    // Emit task-queue-updated needs_review -> no longer Working
+    act(() => {
+      for (const cb of listeners.get("task-queue-updated") ?? []) {
+        cb({
+          payload: {
+            projectId: "p1",
+            taskId: "t-35",
+            status: "needs_review",
+            sessionId: "s-task-35",
+          },
+        });
+      }
+    });
+
+    await waitFor(() => {
+      expect(screen.queryAllByText("Working")).toHaveLength(0);
+    });
+  });
+
+  it("hides disabled sidebar workspace nav items while keeping them accessible via configurable keyboard shortcuts", async () => {
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        ...DEFAULT_SETTINGS,
+        showSidebarMissionControl: false,
+        showSidebarInbox: false,
+        showSidebarPullRequests: false,
+        showSidebarIssues: false,
+        workspaceShortcuts: {
+          missionControl: "Alt+1",
+          inbox: "Alt+2",
+          pullRequests: "Alt+3",
+          issues: "Alt+4",
+        },
+      }),
+    );
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(api.listProjects).toHaveBeenCalled();
+    });
+
+    // Sidebar workspace nav should be completely hidden when all 4 items are disabled
+    expect(
+      screen.queryByTestId("sidebar-workspace-nav"),
+    ).not.toBeInTheDocument();
+
+    // Custom shortcut Alt+2 still opens UnifiedInboxView
+    fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
+    expect(await screen.findByTestId("unified-inbox-view")).toBeInTheDocument();
+
+    // Custom shortcut Alt+1 still opens MissionControlView
+    fireEvent.keyDown(window, { key: "1", code: "Digit1", altKey: true });
+    expect(
+      await screen.findByTestId("mission-control-view"),
+    ).toBeInTheDocument();
   });
 });

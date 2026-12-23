@@ -507,6 +507,7 @@ interface SessionViewProps {
   onOpenSettingsTab?: (tab: "macros" | "skills") => void;
   onOpenSession?: (sessionId: string) => void;
   onOpenPullRequest?: (link: import("../types").SessionSourceControlLink) => void;
+  onOpenIssue?: (link: import("../types").SessionSourceControlLink) => void;
   onTeamworkStarted?: () => void;
   onDraftActivity?: () => void;
   onRegisterControlHandle?: (
@@ -791,6 +792,7 @@ export default function SessionView({
   onOpenSettingsTab,
   onOpenSession,
   onOpenPullRequest,
+  onOpenIssue,
   onTeamworkStarted,
   onDraftActivity,
   onRegisterControlHandle,
@@ -6214,6 +6216,7 @@ export default function SessionView({
           <SessionSourceControlChips
             sessionId={session.id}
             onOpenPullRequest={onOpenPullRequest}
+            onOpenIssue={onOpenIssue}
             onFixFailingChecks={
               session.project_id
                 ? (prNum) => {

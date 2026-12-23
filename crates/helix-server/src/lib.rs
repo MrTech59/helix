@@ -158,6 +158,7 @@ pub struct ServerState {
     pub update_manifest_url: Option<String>,
     pub restart_tx: Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
     pub local_admin_token: Option<String>,
+    pub webhook_rate_limiter: Arc<helix_core::webhooks::WebhookRateLimiter>,
 }
 
 impl ServerState {
@@ -191,6 +192,7 @@ impl ServerState {
             update_manifest_url: None,
             restart_tx: Arc::new(tokio::sync::Mutex::new(None)),
             local_admin_token: None,
+            webhook_rate_limiter: Arc::new(helix_core::webhooks::WebhookRateLimiter::new()),
         })
     }
 
@@ -235,6 +237,7 @@ impl ServerState {
             update_manifest_url,
             restart_tx: Arc::new(tokio::sync::Mutex::new(restart_tx)),
             local_admin_token,
+            webhook_rate_limiter: Arc::new(helix_core::webhooks::WebhookRateLimiter::new()),
         })
     }
 }
@@ -251,6 +254,7 @@ fn build_api_router(state: Arc<ServerState>) -> Router {
         .route("/api/devices", get(get_devices))
         .route("/api/devices/{id}", delete(remove_device))
         .route("/api/rpc/{command}", post(rpc_dispatch))
+        .route("/api/webhooks/{trigger_id}", post(inbound_webhook_handler))
         .route("/api/attachments", post(upload_attachment_http))
         .route("/api/attachments/{id}", get(get_attachment_http))
         .route(
@@ -370,6 +374,34 @@ async fn health(State(state): State<Arc<ServerState>>) -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "selfUpdateSupported": state.self_update_supported,
     }))
+}
+
+async fn inbound_webhook_handler(
+    State(state): State<Arc<ServerState>>,
+    Path(trigger_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let mut header_map = HashMap::new();
+    for (name, value) in headers.iter() {
+        if let Ok(val_str) = value.to_str() {
+            header_map.insert(name.as_str().to_ascii_lowercase(), val_str.to_string());
+        }
+    }
+
+    let outcome = helix_core::webhooks::process_inbound_webhook(
+        state.db.clone(),
+        state.acp_manager.clone(),
+        Some(state.event_sink.clone()),
+        &state.webhook_rate_limiter,
+        &trigger_id,
+        header_map,
+        &body,
+    )
+    .await;
+
+    let status = StatusCode::from_u16(outcome.http_status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(outcome)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -1587,17 +1619,232 @@ async fn rpc_dispatch(
     require_auth(&headers, &state).await?;
     let args = body.map(|b| b.0).unwrap_or(Value::Object(Default::default()));
 
-    let res = dispatch_command(&state, &command, &args).await;
+    let res = Box::pin(dispatch_command(&state, &command, &args)).await;
     match res {
         Ok(val) => Ok(Json(val)),
         Err(err) => Err((StatusCode::BAD_REQUEST, Json(json!({ "error": err })))),
     }
 }
 
+async fn try_dispatch_issue_and_filter_rpc(
+    state: &ServerState,
+    command: &str,
+    args: &Value,
+) -> Option<Result<Value, String>> {
+    let db = &state.db;
+    let acp = &state.acp_manager;
+    match command {
+        "list_all_issues" => Some(
+            async {
+                let filter: Option<helix_core::source_control::CrossProjectIssueFilter> = args
+                    .get("filter")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
+                let force_refresh = args.get("forceRefresh").and_then(|v| v.as_bool());
+                let res =
+                    Box::pin(service::list_all_issues(db, acp, filter, force_refresh)).await?;
+                serde_json::to_value(res).map_err(|e| e.to_string())
+            }
+            .await,
+        ),
+        "list_sessions_for_issue" => Some(
+            async {
+                let res = service::list_sessions_for_issue(
+                    db,
+                    str_arg(args, "projectId")?,
+                    str_arg(args, "issueKey")?,
+                )
+                .await?;
+                serde_json::to_value(res).map_err(|e| e.to_string())
+            }
+            .await,
+        ),
+        "get_issue_view_state" => Some(
+            async {
+                let res = service::get_issue_view_state(db, str_arg(args, "scopeKey")?).await?;
+                serde_json::to_value(res).map_err(|e| e.to_string())
+            }
+            .await,
+        ),
+        "save_issue_view_state" => Some(
+            async {
+                let filters_val = args
+                    .get("filters")
+                    .ok_or_else(|| "Missing 'filters'".to_string())?;
+                let filters: helix_core::models::IssueFilterState =
+                    serde_json::from_value(filters_val.clone())
+                        .map_err(|e| format!("Invalid 'filters': {}", e))?;
+                let res = service::save_issue_view_state(
+                    db,
+                    str_arg(args, "scopeKey")?,
+                    filters,
+                    opt_str_arg(args, "activePresetId"),
+                )
+                .await?;
+                serde_json::to_value(res).map_err(|e| e.to_string())
+            }
+            .await,
+        ),
+        "list_issue_filter_presets" => Some(
+            async {
+                let res = service::list_issue_filter_presets(db).await?;
+                serde_json::to_value(res).map_err(|e| e.to_string())
+            }
+            .await,
+        ),
+        "create_issue_filter_preset" => Some(
+            async {
+                let filters_val = args
+                    .get("filters")
+                    .ok_or_else(|| "Missing 'filters'".to_string())?;
+                let filters: helix_core::models::IssueFilterState =
+                    serde_json::from_value(filters_val.clone())
+                        .map_err(|e| format!("Invalid 'filters': {}", e))?;
+                let res =
+                    service::create_issue_filter_preset(db, str_arg(args, "name")?, filters)
+                        .await?;
+                serde_json::to_value(res).map_err(|e| e.to_string())
+            }
+            .await,
+        ),
+        "update_issue_filter_preset" => Some(
+            async {
+                let filters_val = args
+                    .get("filters")
+                    .ok_or_else(|| "Missing 'filters'".to_string())?;
+                let filters: helix_core::models::IssueFilterState =
+                    serde_json::from_value(filters_val.clone())
+                        .map_err(|e| format!("Invalid 'filters': {}", e))?;
+                let res = service::update_issue_filter_preset(
+                    db,
+                    str_arg(args, "id")?,
+                    str_arg(args, "name")?,
+                    filters,
+                )
+                .await?;
+                serde_json::to_value(res).map_err(|e| e.to_string())
+            }
+            .await,
+        ),
+        "delete_issue_filter_preset" => Some(
+            async {
+                service::delete_issue_filter_preset(db, str_arg(args, "id")?).await?;
+                Ok(Value::Null)
+            }
+            .await,
+        ),
+        "get_pr_view_state" => Some(
+            async {
+                let res = service::get_pr_view_state(db, str_arg(args, "scopeKey")?).await?;
+                serde_json::to_value(res).map_err(|e| e.to_string())
+            }
+            .await,
+        ),
+        "save_pr_view_state" => Some(
+            async {
+                let filters_val = args
+                    .get("filters")
+                    .ok_or_else(|| "Missing 'filters'".to_string())?;
+                let filters: helix_core::models::PrFilterState =
+                    serde_json::from_value(filters_val.clone())
+                        .map_err(|e| format!("Invalid 'filters': {}", e))?;
+                let res = service::save_pr_view_state(
+                    db,
+                    str_arg(args, "scopeKey")?,
+                    filters,
+                    opt_str_arg(args, "activePresetId"),
+                )
+                .await?;
+                serde_json::to_value(res).map_err(|e| e.to_string())
+            }
+            .await,
+        ),
+        "list_pr_filter_presets" => Some(
+            async {
+                let res = service::list_pr_filter_presets(db).await?;
+                serde_json::to_value(res).map_err(|e| e.to_string())
+            }
+            .await,
+        ),
+        "create_pr_filter_preset" => Some(
+            async {
+                let filters_val = args
+                    .get("filters")
+                    .ok_or_else(|| "Missing 'filters'".to_string())?;
+                let filters: helix_core::models::PrFilterState =
+                    serde_json::from_value(filters_val.clone())
+                        .map_err(|e| format!("Invalid 'filters': {}", e))?;
+                let res =
+                    service::create_pr_filter_preset(db, str_arg(args, "name")?, filters).await?;
+                serde_json::to_value(res).map_err(|e| e.to_string())
+            }
+            .await,
+        ),
+        "update_pr_filter_preset" => Some(
+            async {
+                let filters_val = args
+                    .get("filters")
+                    .ok_or_else(|| "Missing 'filters'".to_string())?;
+                let filters: helix_core::models::PrFilterState =
+                    serde_json::from_value(filters_val.clone())
+                        .map_err(|e| format!("Invalid 'filters': {}", e))?;
+                let res = service::update_pr_filter_preset(
+                    db,
+                    str_arg(args, "id")?,
+                    str_arg(args, "name")?,
+                    filters,
+                )
+                .await?;
+                serde_json::to_value(res).map_err(|e| e.to_string())
+            }
+            .await,
+        ),
+        "delete_pr_filter_preset" => Some(
+            async {
+                service::delete_pr_filter_preset(db, str_arg(args, "id")?).await?;
+                Ok(Value::Null)
+            }
+            .await,
+        ),
+        _ => None,
+    }
+}
+
+enum DispatchError {
+    Err(String),
+    Unhandled,
+}
+
+impl From<String> for DispatchError {
+    fn from(s: String) -> Self {
+        DispatchError::Err(s)
+    }
+}
+
 async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> Result<Value, String> {
-    if let Some(res) = project_sync::try_dispatch_rpc(state, command, args).await {
+    if let Some(res) = Box::pin(project_sync::try_dispatch_rpc(state, command, args)).await {
         return res;
     }
+    if let Some(res) = Box::pin(try_dispatch_issue_and_filter_rpc(state, command, args)).await {
+        return res;
+    }
+    match Box::pin(dispatch_command_core(state, command, args)).await {
+        Ok(val) => return Ok(val),
+        Err(DispatchError::Err(err)) => return Err(err),
+        Err(DispatchError::Unhandled) => {}
+    }
+    match Box::pin(dispatch_command_extended(state, command, args)).await {
+        Ok(val) => return Ok(val),
+        Err(DispatchError::Err(err)) => return Err(err),
+        Err(DispatchError::Unhandled) => {}
+    }
+    Box::pin(dispatch_command_tail(state, command, args)).await
+}
+
+async fn dispatch_command_core(
+    state: &ServerState,
+    command: &str,
+    args: &Value,
+) -> Result<Value, DispatchError> {
     let db = &state.db;
     let acp = &state.acp_manager;
     let sink = Some(state.event_sink.clone());
@@ -2195,18 +2442,18 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "generate_session_handoff_summary" => {
-            let res = service::generate_session_handoff_summary(
+            let res = Box::pin(service::generate_session_handoff_summary(
                 sink,
                 db,
                 acp,
                 str_arg(args, "sessionId")?,
-            )
+            ))
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "switch_session_context" => {
             let mode: helix_core::models::ContextTransferMode = json_arg(args, "mode")?;
-            let res = service::switch_session_context(
+            let res = Box::pin(service::switch_session_context(
                 sink,
                 db,
                 acp,
@@ -2216,7 +2463,7 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 opt_str_arg(args, "targetModelValue"),
                 mode,
                 opt_str_arg(args, "summaryOverride"),
-            )
+            ))
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
@@ -2669,6 +2916,20 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        _ => Err(DispatchError::Unhandled),
+    }
+}
+
+async fn dispatch_command_extended(
+    state: &ServerState,
+    command: &str,
+    args: &Value,
+) -> Result<Value, DispatchError> {
+    let db = &state.db;
+    let acp = &state.acp_manager;
+    let sink = Some(state.event_sink.clone());
+
+    match command {
         // MCP servers
         "create_mcp_server" => {
             let res = service::create_mcp_server(
@@ -3178,13 +3439,24 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         }
         "create_automation" => {
             let input: helix_core::automations::CreateAutomationInput = json_arg(args, "input")?;
-            let res = helix_core::automations::create_automation(db, input).await?;
+            let res = helix_core::automations::create_automation_with_secrets(
+                db,
+                Some(&state.acp_manager.secret_store),
+                input,
+            )
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "update_automation" => {
             let id = str_arg(args, "id")?;
             let input: helix_core::automations::UpdateAutomationInput = json_arg(args, "input")?;
-            let res = helix_core::automations::update_automation(db, &id, input).await?;
+            let res = helix_core::automations::update_automation_with_secrets(
+                db,
+                Some(&state.acp_manager.secret_store),
+                &id,
+                input,
+            )
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "toggle_automation_enabled" => {
@@ -3224,6 +3496,35 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 &timezone,
                 count,
             );
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "rotate_automation_webhook_secret" => {
+            let id = str_arg(args, "id")?;
+            let custom_secret = opt_str_arg(args, "customSecret");
+            let res = helix_core::webhooks::rotate_automation_webhook_secret(
+                db,
+                &state.acp_manager.secret_store,
+                &id,
+                custom_secret,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "test_automation_webhook" => {
+            let input: helix_core::webhooks::TestWebhookInput = json_arg(args, "input")?;
+            let res = helix_core::webhooks::test_automation_webhook(db, input).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_webhook_deliveries" => {
+            let automation_id = str_arg(args, "automationId")?;
+            let limit = opt_usize_arg(args, "limit")?.map(|n| n as i64);
+            let res =
+                helix_core::webhooks::list_webhook_deliveries(db, &automation_id, limit).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_webhook_delivery" => {
+            let id = str_arg(args, "id")?;
+            let res = helix_core::webhooks::get_webhook_delivery(db, &id).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         // Project-Level Unattended Task Queue
@@ -3768,9 +4069,9 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         | "reveal_session_workspace_file"
         | "open_file_in_default_app"
         | "download_session_workspace_file"
-        | "browser_popout_window" => {
-            Err("This action is only available in the desktop app".to_string())
-        }
+        | "browser_popout_window" => Err(DispatchError::Err(
+            "This action is only available in the desktop app".to_string(),
+        )),
         "pick_executable_file" | "pick_directory" => Ok(Value::Null),
         "list_filesystem_entries" => {
             let path = opt_str_arg(args, "path");
@@ -3823,6 +4124,20 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             helix_core::teamwork::delete_team_preset(db, str_arg(args, "id")?).await?;
             Ok(Value::Null)
         }
+        _ => Err(DispatchError::Unhandled),
+    }
+}
+
+async fn dispatch_command_tail(
+    state: &ServerState,
+    command: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let db = &state.db;
+    let acp = &state.acp_manager;
+    let sink = Some(state.event_sink.clone());
+
+    match command {
         "generate_team_preset" => {
             let input: helix_core::teamwork::GenerateTeamPresetInput =
                 serde_json::from_value(args.get("input").cloned().unwrap_or(Value::Null))
@@ -4168,7 +4483,13 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 .get("filter")
                 .and_then(|v| serde_json::from_value(v.clone()).ok());
             let force_refresh = args.get("forceRefresh").and_then(|v| v.as_bool());
-            let res = service::list_all_pull_requests(db, acp, filter, force_refresh).await?;
+            let res = Box::pin(service::list_all_pull_requests(
+                db,
+                acp,
+                filter,
+                force_refresh,
+            ))
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "get_pull_request" => {
@@ -4561,61 +4882,6 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         }
         "delete_chat_macro" => {
             service::delete_chat_macro(db, str_arg(args, "id")?).await?;
-            Ok(Value::Null)
-        }
-        "get_pr_view_state" => {
-            let res = service::get_pr_view_state(db, str_arg(args, "scopeKey")?).await?;
-            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
-        }
-        "save_pr_view_state" => {
-            let filters_val = args
-                .get("filters")
-                .ok_or_else(|| "Missing 'filters'".to_string())?;
-            let filters: helix_core::models::PrFilterState =
-                serde_json::from_value(filters_val.clone())
-                    .map_err(|e| format!("Invalid 'filters': {}", e))?;
-            let res = service::save_pr_view_state(
-                db,
-                str_arg(args, "scopeKey")?,
-                filters,
-                opt_str_arg(args, "activePresetId"),
-            )
-            .await?;
-            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
-        }
-        "list_pr_filter_presets" => {
-            let res = service::list_pr_filter_presets(db).await?;
-            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
-        }
-        "create_pr_filter_preset" => {
-            let filters_val = args
-                .get("filters")
-                .ok_or_else(|| "Missing 'filters'".to_string())?;
-            let filters: helix_core::models::PrFilterState =
-                serde_json::from_value(filters_val.clone())
-                    .map_err(|e| format!("Invalid 'filters': {}", e))?;
-            let res =
-                service::create_pr_filter_preset(db, str_arg(args, "name")?, filters).await?;
-            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
-        }
-        "update_pr_filter_preset" => {
-            let filters_val = args
-                .get("filters")
-                .ok_or_else(|| "Missing 'filters'".to_string())?;
-            let filters: helix_core::models::PrFilterState =
-                serde_json::from_value(filters_val.clone())
-                    .map_err(|e| format!("Invalid 'filters': {}", e))?;
-            let res = service::update_pr_filter_preset(
-                db,
-                str_arg(args, "id")?,
-                str_arg(args, "name")?,
-                filters,
-            )
-            .await?;
-            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
-        }
-        "delete_pr_filter_preset" => {
-            service::delete_pr_filter_preset(db, str_arg(args, "id")?).await?;
             Ok(Value::Null)
         }
         "voice_get_status" => {

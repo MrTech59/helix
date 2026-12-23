@@ -53,7 +53,9 @@ interface CommandPaletteProps {
   onOpenBackends: () => void;
   onOpenMemory?: () => void;
   onOpenMissionControl?: () => void;
+  onOpenInbox?: () => void;
   onOpenPullRequests?: () => void;
+  onOpenIssues?: () => void;
   onTogglePinProject?: (project: Project) => Promise<void> | void;
   onSetProjectLifecycle?: (
     project: Project,
@@ -129,7 +131,9 @@ export default function CommandPalette({
   onOpenBackends,
   onOpenMemory,
   onOpenMissionControl,
+  onOpenInbox,
   onOpenPullRequests,
+  onOpenIssues,
   onTogglePinProject,
   onSetProjectLifecycle,
   onSetProjectGroup,
@@ -395,6 +399,22 @@ export default function CommandPalette({
             },
           ]
         : []),
+      ...(onOpenInbox
+        ? [
+            {
+              id: "action-inbox",
+              group: "Actions" as const,
+              label: "Open Inbox",
+              subtitle: "Action Needed items, notifications, and snoozed sessions",
+              icon: "attention" as const,
+              keywords: ["inbox", "notifications", "action", "needed", "alerts", "snooze"],
+              onSelect: () => {
+                onOpenInbox();
+                onClose();
+              },
+            },
+          ]
+        : []),
       ...(onOpenPullRequests
         ? [
             {
@@ -406,6 +426,22 @@ export default function CommandPalette({
               keywords: ["pr", "prs", "pull", "request", "review", "github", "devops", "ado"],
               onSelect: () => {
                 onOpenPullRequests();
+                onClose();
+              },
+            },
+          ]
+        : []),
+      ...(onOpenIssues
+        ? [
+            {
+              id: "action-issues",
+              group: "Actions" as const,
+              label: "Open Issues & Work Items",
+              subtitle: "Browse and triage issues across all projects",
+              icon: "action" as const,
+              keywords: ["issue", "issues", "work", "item", "bug", "ticket", "triage", "github", "devops", "ado", "gitlab"],
+              onSelect: () => {
+                onOpenIssues();
                 onClose();
               },
             },
@@ -797,7 +833,9 @@ export default function CommandPalette({
     onOpenMcpServers,
     onOpenMemory,
     onOpenMissionControl,
+    onOpenInbox,
     onOpenPullRequests,
+  onOpenIssues,
     onTogglePinProject,
     onSetProjectLifecycle,
     onSetProjectGroup,

@@ -1279,4 +1279,104 @@ describe("SettingsModal", () => {
       defaultUseWorktree: false,
     });
   });
+
+  it("makes the desktop settings navigation rail vertically scrollable instead of overflowing behind the footer", () => {
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const nav = screen.getByRole("tablist", { name: "Settings sections" });
+    expect(nav.className).toContain("sm:overflow-y-auto");
+    expect(nav.className).toContain("sm:min-h-0");
+    expect(nav.className).not.toContain("sm:overflow-visible");
+  });
+
+  it("toggles sidebar workspace navigation visibility and records/clears/resets workspace shortcuts", async () => {
+    const user = userEvent.setup();
+    const onUpdateSettings = vi.fn();
+    const { rerender } = render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const mcToggle = screen.getByRole("switch", { name: "Show Mission Control" });
+    expect(mcToggle).toHaveAttribute("aria-checked", "true");
+    await user.click(mcToggle);
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      showSidebarMissionControl: false,
+    });
+
+    await user.click(screen.getByRole("tab", { name: "Shortcuts" }));
+    const inboxRecorder = screen.getByRole("button", {
+      name: "Configure Inbox shortcut",
+    });
+    expect(inboxRecorder).toHaveTextContent("Ctrl+Shift+I");
+
+    await user.click(inboxRecorder);
+    expect(inboxRecorder).toHaveTextContent("Press keys…");
+    expect(inboxRecorder).toHaveAttribute("data-shortcut-recorder-active", "true");
+
+    fireEvent.keyDown(window, {
+      key: "2",
+      code: "Digit2",
+      altKey: true,
+    });
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      workspaceShortcuts: {
+        ...DEFAULT_SETTINGS.workspaceShortcuts,
+        inbox: "Alt+2",
+      },
+    });
+
+    // Rerender with updated shortcut and verify Reset shortcuts button works
+    rerender(
+      <SettingsModal
+        settings={{
+          ...DEFAULT_SETTINGS,
+          workspaceShortcuts: {
+            ...DEFAULT_SETTINGS.workspaceShortcuts,
+            inbox: "Alt+2",
+          },
+        }}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="shortcuts"
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Clear Inbox shortcut" }));
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      workspaceShortcuts: {
+        ...DEFAULT_SETTINGS.workspaceShortcuts,
+        inbox: "",
+      },
+    });
+
+    await user.click(screen.getByRole("button", { name: "Reset shortcuts" }));
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      workspaceShortcuts: DEFAULT_SETTINGS.workspaceShortcuts,
+    });
+  });
 });

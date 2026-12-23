@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  CircleDot,
   Cpu,
   FolderOpen,
   GitBranch,
@@ -36,6 +37,20 @@ export interface PullRequestWorkspaceTab {
   isDraft?: boolean;
 }
 
+export interface IssueWorkspaceTab {
+  id: string;
+  kind: "inbox" | "detail";
+  title: string;
+  projectId?: string;
+  projectName?: string;
+  issueScope?: string;
+  provider?: SourceControlProviderKind;
+  issueKey?: string;
+  displayKey?: string;
+  state?: string;
+  stateCategory?: string;
+}
+
 interface SessionTabBarProps {
   openSessions: Session[];
   focusedSessionId: string | null;
@@ -44,6 +59,8 @@ interface SessionTabBarProps {
   focusedProjectTabId?: string | null;
   openPrTabs?: PullRequestWorkspaceTab[];
   focusedPrTabId?: string | null;
+  openIssueTabs?: IssueWorkspaceTab[];
+  focusedIssueTabId?: string | null;
   projects: Project[];
   agentConnections: AgentConnection[];
   sessionActivity: Record<string, SessionActivity>;
@@ -54,6 +71,8 @@ interface SessionTabBarProps {
   onOpenProjectSettings?: (projectId: string) => void;
   onSelectPrTab?: (tab: PullRequestWorkspaceTab) => void;
   onClosePrTab?: (tabId: string) => void;
+  onSelectIssueTab?: (tab: IssueWorkspaceTab) => void;
+  onCloseIssueTab?: (tabId: string) => void;
   onCloseManySessions?: (sessionIds: string[]) => void;
   onReorderSessions?: (fromIndex: number, toIndex: number) => void;
   onDetachSession?: (session: Session) => void;
@@ -91,6 +110,7 @@ function parseDefaultModel(raw?: string | null): string | null {
 const EMPTY_STRING_ARRAY: string[] = [];
 const EMPTY_PROJECT_TABS: Project[] = [];
 const EMPTY_PR_TABS: PullRequestWorkspaceTab[] = [];
+const EMPTY_ISSUE_TABS: IssueWorkspaceTab[] = [];
 
 export default function SessionTabBar({
   openSessions,
@@ -100,6 +120,8 @@ export default function SessionTabBar({
   focusedProjectTabId = null,
   openPrTabs = EMPTY_PR_TABS,
   focusedPrTabId = null,
+  openIssueTabs = EMPTY_ISSUE_TABS,
+  focusedIssueTabId = null,
   projects,
   agentConnections,
   sessionActivity,
@@ -110,6 +132,8 @@ export default function SessionTabBar({
   onOpenProjectSettings,
   onSelectPrTab,
   onClosePrTab,
+  onSelectIssueTab,
+  onCloseIssueTab,
   onCloseManySessions,
   onReorderSessions,
   onDetachSession,
@@ -177,11 +201,19 @@ export default function SessionTabBar({
     const availableWidth = header?.clientWidth || strip.clientWidth;
     setIsCompactTabs(
       availableWidth > 0 &&
-        (openSessions.length + openProjectTabs.length + openPrTabs.length) *
+        (openSessions.length +
+          openProjectTabs.length +
+          openPrTabs.length +
+          openIssueTabs.length) *
           110 >
           availableWidth,
     );
-  }, [openSessions.length, openProjectTabs.length, openPrTabs.length]);
+  }, [
+    openSessions.length,
+    openProjectTabs.length,
+    openPrTabs.length,
+    openIssueTabs.length,
+  ]);
 
   useEffect(() => {
     updateScrollState();
@@ -190,9 +222,11 @@ export default function SessionTabBar({
     openSessions,
     openProjectTabs,
     openPrTabs,
+    openIssueTabs,
     focusedSessionId,
     focusedProjectTabId,
     focusedPrTabId,
+    focusedIssueTabId,
   ]);
 
   useEffect(() => {
@@ -837,7 +871,7 @@ export default function SessionTabBar({
                   onSelectSession(s);
                 }}
                 className={cn(
-                  "group relative flex items-center h-full text-xs transition-colors shrink-0 cursor-pointer min-w-[110px] max-w-[220px] md:flex-[0_1_200px] md:min-w-[50px] border-r border-border/50 border-t-2 border-b",
+                  "group relative flex items-center h-full text-xs transition-colors shrink-0 cursor-pointer min-w-[128px] max-w-[220px] md:flex-[0_1_200px] md:min-w-[128px] border-r border-border/50 border-t-2 border-b",
                   isCompactTabs
                     ? "gap-2 pl-3 pr-2 md:gap-1 md:px-1.5"
                     : "gap-2 pl-3 pr-2",
@@ -1129,6 +1163,91 @@ export default function SessionTabBar({
               </div>
             );
           })}
+
+          {openIssueTabs.map((tab) => {
+            const isFocused = focusedIssueTabId === tab.id;
+            const iconTone =
+              tab.kind === "inbox"
+                ? "text-primary"
+                : tab.stateCategory === "closed"
+                  ? "text-violet-500"
+                  : tab.stateCategory === "in_progress"
+                    ? "text-amber-500"
+                    : "text-emerald-500";
+            const label =
+              tab.kind === "inbox"
+                ? "Issues & Work Items"
+                : `${tab.displayKey || `#${tab.issueKey}`} ${tab.title}`;
+            const tooltipTitle =
+              tab.kind === "inbox"
+                ? "All Issues & Work Items"
+                : `${tab.projectName ? `${tab.projectName} · ` : ""}${label}`;
+            return (
+              <div
+                key={tab.id}
+                data-issue-tab-id={tab.id}
+                title={tooltipTitle}
+                onMouseDown={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                  }
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1 && onCloseIssueTab) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onCloseIssueTab(tab.id);
+                  }
+                }}
+                onClick={(e) => {
+                  const target = e.target as HTMLElement | null;
+                  if (target?.closest('button[aria-label^="Close tab"]')) {
+                    return;
+                  }
+                  onSelectIssueTab?.(tab);
+                }}
+                className={cn(
+                  "group relative flex items-center h-full text-xs transition-colors shrink-0 cursor-pointer min-w-[110px] max-w-[240px] md:flex-[0_1_210px] md:min-w-[60px] border-r border-border/50 border-t-2 border-b",
+                  isCompactTabs
+                    ? "gap-1.5 pl-2.5 pr-1.5"
+                    : "gap-2 pl-3 pr-2",
+                  isFocused
+                    ? "bg-background helix-glass-tab-active text-foreground font-medium border-t-primary border-b-transparent z-10"
+                    : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-background/40 border-t-transparent border-b-border",
+                )}
+              >
+                <CircleDot className={cn("h-3.5 w-3.5 shrink-0", iconTone)} />
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectIssueTab?.(tab);
+                  }}
+                  className="h-full flex items-center flex-1 min-w-0 text-left cursor-pointer"
+                >
+                  <span className="truncate">{label}</span>
+                </button>
+                {onCloseIssueTab && (
+                  <button
+                    type="button"
+                    aria-label={`Close tab ${label}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCloseIssueTab(tab.id);
+                    }}
+                    className={cn(
+                      "h-7 w-7 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
+                      isFocused
+                        ? "opacity-80 md:opacity-70 hover:opacity-100"
+                        : "opacity-70 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100",
+                    )}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
         </div>
 
         {canScrollRight && (
@@ -1156,7 +1275,7 @@ export default function SessionTabBar({
           </button>
         )}
 
-        {isOverflowing && (
+        {(isOverflowing || totalOpenTabCount >= 6) && (
           <button
             ref={allTabsButtonRef}
             type="button"
@@ -1198,7 +1317,7 @@ export default function SessionTabBar({
               />
             )}
             <span className="tabular-nums font-medium">
-              {totalOpenTabCount}
+              » {totalOpenTabCount}
             </span>
             <ChevronDown className="h-3 w-3 shrink-0" />
           </button>
@@ -1448,6 +1567,7 @@ export default function SessionTabBar({
                 {filteredOpenSessions.map((s) => {
                   const isFocused =
                     !focusedPrTabId &&
+                    !focusedIssueTabId &&
                     !focusedProjectTabId &&
                     focusedSessionId === s.id;
                 const act = sessionActivity[s.id];
@@ -1535,7 +1655,9 @@ export default function SessionTabBar({
               })}
                 {filteredOpenProjectTabs.map((project) => {
                   const isFocused =
-                    !focusedPrTabId && focusedProjectTabId === project.id;
+                    !focusedPrTabId &&
+                    !focusedIssueTabId &&
+                    focusedProjectTabId === project.id;
                   return (
                     <div
                       key={`overflow-project:${project.id}`}

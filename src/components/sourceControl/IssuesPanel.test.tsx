@@ -9,6 +9,10 @@ vi.mock("../../api", async () => {
     ...actual,
     listIssues: vi.fn(),
     getIssue: vi.fn(),
+    listSessionsForIssue: vi.fn(),
+    getIssueViewState: vi.fn(),
+    saveIssueViewState: vi.fn(),
+    listIssueFilterPresets: vi.fn(),
     updateIssueState: vi.fn(),
     commentIssue: vi.fn(),
     startSessionFromIssue: vi.fn(),
@@ -29,6 +33,15 @@ describe("IssuesPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(api.listSourceControlRateLimits).mockResolvedValue([]);
+    vi.mocked(api.getIssueViewState).mockResolvedValue(null);
+    vi.mocked(api.saveIssueViewState).mockResolvedValue({
+      scopeKey: "project:proj-1",
+      filters: {} as never,
+      activePresetId: null,
+      updatedAt: "",
+    });
+    vi.mocked(api.listIssueFilterPresets).mockResolvedValue([]);
+    vi.mocked(api.listSessionsForIssue).mockResolvedValue([]);
     vi.mocked(api.listIssues).mockResolvedValue({
       items: [
         {
@@ -116,9 +129,9 @@ describe("IssuesPanel", () => {
     fireEvent.click(screen.getByText("Fix billing timeout"));
     expect(await screen.findByText("Repro steps for timeout")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Work on this in Session/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Start Chat/i }));
     await waitFor(() => {
-      expect(api.startSessionFromIssue).toHaveBeenCalledWith("proj-1", "1001", true);
+      expect(api.startSessionFromIssue).toHaveBeenCalledWith("proj-1", "1001", false);
       expect(onSessionCreated).toHaveBeenCalledWith("sess-99");
     });
   });

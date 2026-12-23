@@ -420,6 +420,232 @@ pub async fn delete_pr_filter_preset(db: &Db, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn parse_issue_filter_state_json(raw: &str) -> crate::models::IssueFilterState {
+    serde_json::from_str::<crate::models::IssueFilterState>(raw)
+        .unwrap_or_default()
+        .sanitized()
+}
+
+pub async fn get_issue_view_state(
+    db: &Db,
+    scope_key: &str,
+) -> Result<Option<crate::models::IssueViewState>, String> {
+    let scope_key = validate_pr_view_scope(scope_key)?;
+    let row: Option<(String, String, Option<String>, chrono::DateTime<chrono::Utc>)> =
+        sqlx::query_as(
+            "SELECT scope_key, filters_json, active_preset_id, updated_at
+             FROM issue_view_states
+             WHERE scope_key = ?",
+        )
+        .bind(&scope_key)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(row.map(|(scope_key, filters_json, active_preset_id, updated_at)| {
+        crate::models::IssueViewState {
+            scope_key,
+            filters: parse_issue_filter_state_json(&filters_json),
+            active_preset_id,
+            updated_at,
+        }
+    }))
+}
+
+pub async fn save_issue_view_state(
+    db: &Db,
+    scope_key: &str,
+    filters: crate::models::IssueFilterState,
+    active_preset_id: Option<String>,
+) -> Result<crate::models::IssueViewState, String> {
+    let scope_key = validate_pr_view_scope(scope_key)?;
+    let filters = filters.sanitized();
+    let filters_json = serde_json::to_string(&filters).map_err(|e| e.to_string())?;
+
+    let normalized_preset_id = match active_preset_id {
+        Some(raw_id) => {
+            let trimmed = raw_id.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                let exists: Option<(String,)> =
+                    sqlx::query_as("SELECT id FROM issue_filter_presets WHERE id = ?")
+                        .bind(trimmed)
+                        .fetch_optional(db)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                exists.map(|(id,)| id)
+            }
+        }
+        None => None,
+    };
+
+    let now = chrono::Utc::now();
+    sqlx::query(
+        "INSERT INTO issue_view_states (scope_key, filters_json, active_preset_id, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(scope_key) DO UPDATE SET
+             filters_json = excluded.filters_json,
+             active_preset_id = excluded.active_preset_id,
+             updated_at = excluded.updated_at",
+    )
+    .bind(&scope_key)
+    .bind(&filters_json)
+    .bind(&normalized_preset_id)
+    .bind(now)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(crate::models::IssueViewState {
+        scope_key,
+        filters,
+        active_preset_id: normalized_preset_id,
+        updated_at: now,
+    })
+}
+
+pub async fn list_issue_filter_presets(
+    db: &Db,
+) -> Result<Vec<crate::models::IssueFilterPreset>, String> {
+    let rows: Vec<(
+        String,
+        String,
+        String,
+        chrono::DateTime<chrono::Utc>,
+        chrono::DateTime<chrono::Utc>,
+    )> = sqlx::query_as(
+        "SELECT id, name, filters_json, created_at, updated_at
+         FROM issue_filter_presets
+         ORDER BY name COLLATE NOCASE ASC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(rows
+        .into_iter()
+        .map(|(id, name, filters_json, created_at, updated_at)| {
+            crate::models::IssueFilterPreset {
+                id,
+                name,
+                filters: parse_issue_filter_state_json(&filters_json),
+                created_at,
+                updated_at,
+            }
+        })
+        .collect())
+}
+
+pub async fn create_issue_filter_preset(
+    db: &Db,
+    name: &str,
+    filters: crate::models::IssueFilterState,
+) -> Result<crate::models::IssueFilterPreset, String> {
+    let name = validate_pr_preset_name(name)?;
+    let filters = filters.sanitized();
+    let filters_json = serde_json::to_string(&filters).map_err(|e| e.to_string())?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now();
+
+    sqlx::query(
+        "INSERT INTO issue_filter_presets (id, name, filters_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&name)
+    .bind(&filters_json)
+    .bind(now)
+    .bind(now)
+    .execute(db)
+    .await
+    .map_err(|e| {
+        let msg = e.to_string();
+        if msg.contains("UNIQUE") {
+            format!("A preset named '{}' already exists", name)
+        } else {
+            msg
+        }
+    })?;
+
+    Ok(crate::models::IssueFilterPreset {
+        id,
+        name,
+        filters,
+        created_at: now,
+        updated_at: now,
+    })
+}
+
+pub async fn update_issue_filter_preset(
+    db: &Db,
+    id: &str,
+    name: &str,
+    filters: crate::models::IssueFilterState,
+) -> Result<crate::models::IssueFilterPreset, String> {
+    let name = validate_pr_preset_name(name)?;
+    let filters = filters.sanitized();
+    let filters_json = serde_json::to_string(&filters).map_err(|e| e.to_string())?;
+    let now = chrono::Utc::now();
+
+    let result = sqlx::query(
+        "UPDATE issue_filter_presets
+         SET name = ?, filters_json = ?, updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(&name)
+    .bind(&filters_json)
+    .bind(now)
+    .bind(id)
+    .execute(db)
+    .await
+    .map_err(|e| {
+        let msg = e.to_string();
+        if msg.contains("UNIQUE") {
+            format!("A preset named '{}' already exists", name)
+        } else {
+            msg
+        }
+    })?;
+
+    if result.rows_affected() == 0 {
+        return Err("Preset not found".to_string());
+    }
+
+    let (id, name, filters_json, created_at, updated_at): (
+        String,
+        String,
+        String,
+        chrono::DateTime<chrono::Utc>,
+        chrono::DateTime<chrono::Utc>,
+    ) = sqlx::query_as(
+        "SELECT id, name, filters_json, created_at, updated_at
+         FROM issue_filter_presets
+         WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(crate::models::IssueFilterPreset {
+        id,
+        name,
+        filters: parse_issue_filter_state_json(&filters_json),
+        created_at,
+        updated_at,
+    })
+}
+
+pub async fn delete_issue_filter_preset(db: &Db, id: &str) -> Result<(), String> {
+    sqlx::query("DELETE FROM issue_filter_presets WHERE id = ?")
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Full-text session & message search (SQLite FTS5)
 // ---------------------------------------------------------------------------

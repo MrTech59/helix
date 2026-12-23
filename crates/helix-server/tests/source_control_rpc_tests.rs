@@ -360,6 +360,8 @@ async fn source_control_rpc_supports_github_app_config_force_refresh_and_rate_li
         pr_diff_stale: Duration::from_secs(60),
         issue_list_fresh: Duration::from_secs(60),
         issue_list_stale: Duration::from_secs(60),
+        cross_project_issue_list_fresh: Duration::from_secs(60),
+        cross_project_issue_list_stale: Duration::from_secs(60),
         issue_detail_fresh: Duration::from_secs(60),
         issue_detail_stale: Duration::from_secs(60),
     });

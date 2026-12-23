@@ -109,6 +109,7 @@ async fn automation_crud_crash_safe_due_claiming_and_reconcile() {
             permission_policy: "allow-all".to_string(),
             notify_on_completion: true,
             notify_on_failure: true,
+            ..Default::default()
         },
     )
     .await

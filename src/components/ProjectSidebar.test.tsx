@@ -1925,4 +1925,98 @@ describe("ProjectSidebar", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(onSetProjectGroup).toHaveBeenCalledWith(projects[0], "Infra");
   });
+
+  it("renders Inbox badge, collapsible Snoozed sessions section, and per-session Snooze presets (15m, 1h, Tomorrow, Custom)", async () => {
+    const user = userEvent.setup();
+    const onOpenInbox = vi.fn();
+    const onSnoozeSession = vi.fn();
+    const onUnsnoozeSession = vi.fn();
+    const futureIso = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+
+    const activeSess: Session = {
+      id: "s-active",
+      project_id: "p1",
+      title: "Active Chat",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-02T00:00:00Z",
+    };
+    const snoozedSess: Session = {
+      id: "s-snoozed",
+      project_id: "p1",
+      title: "Snoozed Chat",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      snoozed_until: futureIso,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-02T00:00:00Z",
+    };
+
+    render(
+      <ProjectSidebar
+        projects={sampleProjects}
+        sessionsByProject={{ p1: [activeSess, snoozedSess] }}
+        standaloneSessions={[]}
+        selectedProjectId="p1"
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenBackends={vi.fn()}
+        onOpenInbox={onOpenInbox}
+        isInboxActive={false}
+        inboxBadgeCount={7}
+        onSnoozeSession={onSnoozeSession}
+        onUnsnoozeSession={onUnsnoozeSession}
+        activeBackendLabel="Local"
+        darkMode={false}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    // Inbox nav item with live unified badge
+    expect(screen.getByTestId("inbox-unread-badge")).toHaveTextContent("7");
+    await user.click(screen.getByRole("button", { name: "Inbox" }));
+    expect(onOpenInbox).toHaveBeenCalledTimes(1);
+
+    // Expand project Alpha: Active Chat is visible, Snoozed Chat is moved out
+    await user.click(screen.getByRole("button", { name: "Toggle Alpha" }));
+    expect(screen.getByText("Active Chat")).toBeInTheDocument();
+    expect(screen.queryByText("Snoozed Chat")).not.toBeInTheDocument();
+
+    // Collapsible Snoozed section reveals Snoozed Chat and Wake button
+    const snoozedSection = screen.getByTestId("sidebar-snoozed-sessions");
+    await user.click(
+      screen.getByRole("button", { name: /Snoozed/i }),
+    );
+    expect(snoozedSection).toHaveTextContent("Snoozed Chat");
+    await user.click(
+      screen.getByRole("button", { name: "Unsnooze Snoozed Chat" }),
+    );
+    expect(onUnsnoozeSession).toHaveBeenCalledWith(snoozedSess);
+
+    // Snooze preset popover from session row
+    await user.click(screen.getByRole("button", { name: "Snooze Active Chat" }));
+    await user.click(screen.getByRole("button", { name: "15 minutes" }));
+    expect(onSnoozeSession).toHaveBeenCalledWith(
+      activeSess,
+      expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+    );
+
+    // Custom snooze modal
+    await user.click(screen.getByRole("button", { name: "Snooze Active Chat" }));
+    await user.click(screen.getByRole("button", { name: "Custom time…" }));
+    expect(
+      screen.getByRole("dialog", { name: "Custom snooze for Active Chat" }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Snooze" }));
+    expect(onSnoozeSession).toHaveBeenCalledTimes(2);
+  });
 });
