@@ -10,7 +10,8 @@ use helix_core::teamwork::engine::{
 };
 use helix_core::teamwork::mcp::TeamworkMcpServer;
 use helix_core::teamwork::{
-    get_teamwork_run_snapshot, upsert_teamwork_tasks, TeamworkRunConfig, UpsertTeamworkTaskInput,
+    get_teamwork_run_snapshot, upsert_teamwork_tasks, validate_task_dag, TeamworkRunConfig,
+    UpsertTeamworkTaskInput,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -685,6 +686,204 @@ async fn rework_auto_links_reporting_task_dependency_on_target() {
     let ready = helix_core::teamwork::engine::select_ready_tasks(&snap.tasks, 3);
     assert_eq!(ready.len(), 1);
     assert_eq!(ready[0].task_key, "T2");
+}
+
+#[tokio::test]
+async fn mcp_report_rejects_rework_target_that_would_create_dependency_cycle() {
+    let db = init_memory_db().await.unwrap();
+    let sess = create_session(&db, None, "MCP Cycle Test".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_test_run(&db, &sess.id).await;
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T1".into(),
+                title: "Diagnose".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: false,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "Fix".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T1".into()],
+                use_worktree: false,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T3".into(),
+                title: "Verify".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "qa_reviewer".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T2".into()],
+                use_worktree: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let srv = TeamworkMcpServer::start(db.clone()).await.unwrap();
+    let token = srv.bearer_token();
+    let report_args = |target: &str, summary: &str| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "teamwork_report_task_result",
+                "arguments": {
+                    "outcome": "needs_rework",
+                    "summary": summary,
+                    "targetTaskKey": target,
+                    "feedback": "Capture graphical evidence"
+                }
+            }
+        })
+    };
+
+    // T2 targeting downstream T3 would make T2 depend on T3 while T3 depends on T2.
+    let t2_path = format!("/mcp/run/{}/task/{}", run_id, tasks[1].id);
+    let invalid = post_mcp(srv.port, token, &t2_path, report_args("T3", "Need verification")).await;
+    assert_eq!(invalid["result"]["isError"], true);
+    let msg = invalid["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(msg.contains("cycle"), "unexpected error: {msg}");
+
+    let snap = get_teamwork_run_snapshot(&db, run_id.clone()).await.unwrap();
+    assert_eq!(snap.tasks[1].status, "pending");
+    let t2_deps: Vec<String> =
+        serde_json::from_str(&snap.tasks[1].depends_on_json).unwrap();
+    assert_eq!(t2_deps, vec!["T1"]);
+
+    // Upstream target (T3 -> T2) remains valid.
+    let t3_path = format!("/mcp/run/{}/task/{}", run_id, tasks[2].id);
+    let upstream = post_mcp(srv.port, token, &t3_path, report_args("T2", "Need fix")).await;
+    assert!(upstream["result"]["isError"].is_null());
+    let snap_upstream = get_teamwork_run_snapshot(&db, run_id.clone()).await.unwrap();
+    assert_eq!(snap_upstream.tasks[2].status, "needs_rework");
+
+    // Self target (T2 -> T2) remains valid for retrying the reporting task.
+    let self_retry = post_mcp(srv.port, token, &t2_path, report_args("T2", "Retry self")).await;
+    assert!(self_retry["result"]["isError"].is_null());
+    let snap_self = get_teamwork_run_snapshot(&db, run_id).await.unwrap();
+    assert_eq!(snap_self.tasks[1].status, "needs_rework");
+}
+
+#[tokio::test]
+async fn rework_auto_routing_ignores_target_that_would_create_dependency_cycle() {
+    let db = init_memory_db().await.unwrap();
+    let sess = create_session(&db, None, "Rework Cycle Fallback".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_test_run(&db, &sess.id).await;
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T1".into(),
+                title: "Diagnose".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: false,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "Fix".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T1".into()],
+                use_worktree: false,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T3".into(),
+                title: "Verify".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "qa_reviewer".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T2".into()],
+                use_worktree: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    sqlx::query("UPDATE teamwork_tasks SET status = 'completed' WHERE id = ?")
+        .bind(&tasks[0].id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    // Pre-existing target stored by older versions: T2 points at its downstream T3.
+    let fb = json!({
+        "targetTaskKey": "T3",
+        "feedback": "Need graphical runtime screenshot evidence"
+    })
+    .to_string();
+    sqlx::query(
+        "UPDATE teamwork_tasks SET status = 'needs_rework', rework_feedback = ? WHERE id = ?",
+    )
+    .bind(&fb)
+    .bind(&tasks[1].id)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let rerouted = handle_worker_rework_or_failure(&db, None, &tasks[1].id)
+        .await
+        .unwrap();
+    assert!(rerouted);
+
+    let snap = get_teamwork_run_snapshot(&db, run_id).await.unwrap();
+    // Falls back to the upstream T1 instead of adding T3 to T2's dependencies.
+    assert_eq!(snap.tasks[0].status, "rework");
+    assert_eq!(snap.tasks[0].retry_count, 1);
+    assert_eq!(snap.tasks[1].status, "pending");
+    let t2_deps: Vec<String> =
+        serde_json::from_str(&snap.tasks[1].depends_on_json).unwrap();
+    assert_eq!(t2_deps, vec!["T1"]);
+
+    let inputs: Vec<UpsertTeamworkTaskInput> = snap
+        .tasks
+        .iter()
+        .map(|t| UpsertTeamworkTaskInput {
+            task_key: t.task_key.clone(),
+            title: t.title.clone(),
+            description: t.description.clone(),
+            acceptance_criteria: t.acceptance_criteria.clone(),
+            assigned_role: t.assigned_role.clone(),
+            agent_connection_id: t.agent_connection_id.clone(),
+            depends_on: serde_json::from_str(&t.depends_on_json).unwrap_or_default(),
+            use_worktree: t.use_worktree,
+        })
+        .collect();
+    validate_task_dag(&inputs).unwrap();
+
+    let ready = helix_core::teamwork::engine::select_ready_tasks(&snap.tasks, 3);
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].task_key, "T1");
 }
 
 #[tokio::test]

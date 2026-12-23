@@ -27,7 +27,8 @@ pub use super::executor::{
 
 use super::{
     add_teamwork_note, apply_auto_generated_roles, build_team_generator_prompt_with_current,
-    default_team_roles, emit_run_updated, emit_stats_updated, emit_task_updated, get_team_preset,
+    default_team_roles, dependency_would_cycle, emit_run_updated, emit_stats_updated,
+    emit_task_updated, get_team_preset,
     get_teamwork_run, get_teamwork_run_stats, get_teamwork_task, list_teamwork_notes,
     list_teamwork_tasks, normalize_max_retries, parse_generated_team_preset,
     parse_json_plan_with_roles_fallback, preserve_existing_role_bindings, upsert_teamwork_tasks,
@@ -155,6 +156,12 @@ pub async fn handle_worker_rework_or_failure(
         let target = target_key
             .as_deref()
             .and_then(|k| all_tasks.iter().find(|t| t.task_key == k))
+            // An explicit downstream target would make the reporting task depend on its own
+            // dependent, creating a cycle. Ignore it and fall back to an upstream target.
+            .filter(|t| {
+                t.id == reporting.id
+                    || !dependency_would_cycle(&reporting.task_key, &t.task_key, &all_tasks)
+            })
             .or_else(|| find_default_rework_target(&reporting, &all_tasks));
 
         if let Some(target_task) = target {
