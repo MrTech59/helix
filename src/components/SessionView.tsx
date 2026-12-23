@@ -229,6 +229,11 @@ import {
   type SidePanelTabId,
 } from "../utils/sessionSidePanelState";
 import {
+  getSessionTeamworkCanvasTab,
+  setSessionTeamworkCanvasTab,
+  type TeamworkCanvasTab,
+} from "../utils/sessionTeamworkViewState";
+import {
   computeMessageDurationMs,
   formatElapsedDuration,
   formatResponseDuration,
@@ -1427,9 +1432,14 @@ export default function SessionView({
   const [focusedTeamworkRoleIdx, setFocusedTeamworkRoleIdx] = useState<
     number | null
   >(null);
-  const [teamworkCanvasTab, setTeamworkCanvasTab] = useState<"chat" | "dag">(
-    "chat",
+  const teamworkCanvasTabSessionIdRef = useRef(session.id);
+  const [teamworkCanvasTab, setTeamworkCanvasTab] = useState<TeamworkCanvasTab>(
+    () => getSessionTeamworkCanvasTab(session.id) ?? "chat",
   );
+  useEffect(() => {
+    if (teamworkCanvasTabSessionIdRef.current !== session.id) return;
+    setSessionTeamworkCanvasTab(session.id, teamworkCanvasTab);
+  }, [session.id, teamworkCanvasTab]);
   const isCenteredEmptyChat =
     messages.length === 0 &&
     !isLoading &&
@@ -5698,6 +5708,10 @@ export default function SessionView({
       setOpenSidePanelTabs(savedSidePanel?.openSidePanelTabs ?? []);
       setSidePanelTab(savedSidePanel?.sidePanelTab ?? "launcher");
       sidePanelSessionIdRef.current = session.id;
+    }
+    if (teamworkCanvasTabSessionIdRef.current !== session.id) {
+      setTeamworkCanvasTab(getSessionTeamworkCanvasTab(session.id) ?? "chat");
+      teamworkCanvasTabSessionIdRef.current = session.id;
     }
   }, [session.id]);
 

@@ -7,6 +7,7 @@ import { clearNativeBrowserCacheForTest } from "./BrowserPanel";
 import { clearAllSessionDrafts } from "../utils/sessionDrafts";
 import { clearAllSessionScrollStates } from "../utils/sessionScrollState";
 import { clearAllSessionSidePanelStates } from "../utils/sessionSidePanelState";
+import { clearAllSessionTeamworkCanvasTabs } from "../utils/sessionTeamworkViewState";
 import { DEFAULT_SETTINGS } from "../settings";
 import * as api from "../api";
 import * as backend from "../backend";
@@ -192,6 +193,7 @@ describe("SessionView", () => {
     clearAllSessionDrafts();
     clearAllSessionScrollStates();
     clearAllSessionSidePanelStates();
+    clearAllSessionTeamworkCanvasTabs();
     vi.mocked(api.listMcpServers).mockResolvedValue([]);
     vi.mocked(api.browserGetState).mockResolvedValue({
       url: "",
@@ -2094,6 +2096,7 @@ describe("SessionView", () => {
     clearAllSessionDrafts();
     clearAllSessionScrollStates();
     clearAllSessionSidePanelStates();
+    clearAllSessionTeamworkCanvasTabs();
     vi.mocked(api.createMessage).mockResolvedValue({
       id: "m-side",
       session_id: "s1",
@@ -3595,6 +3598,140 @@ describe("SessionView", () => {
     await user.click(dagTab);
     expect(dagTab).toHaveAttribute("aria-selected", "true");
     expect(chatTab).toHaveAttribute("aria-selected", "false");
+  });
+
+  it("remembers selected Chat / Execution Graph view per session when switching tabs", async () => {
+    const user = userEvent.setup();
+
+    const makeTeamworkRun = (id: string, sessionId: string) => ({
+      id,
+      session_id: sessionId,
+      preset_id: null,
+      goal_prompt: "Build app",
+      status: "running" as const,
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-14T00:00:00Z",
+      updated_at: "2026-12-14T00:00:00Z",
+    });
+
+    const runS1 = makeTeamworkRun("tw-run-s1", "s1");
+    const runS2 = makeTeamworkRun("tw-run-s2", "s2");
+
+    vi.mocked(api.listTeamworkRunsForSession).mockImplementation(async (sid) => {
+      if (sid === "s1") return [runS1];
+      if (sid === "s2") return [runS2];
+      return [];
+    });
+    vi.mocked(api.getTeamworkRunSnapshot).mockImplementation(async (runId) => ({
+      run: runId === "tw-run-s2" ? runS2 : runS1,
+      tasks: [],
+      notes: [],
+    }));
+
+    const otherSession = {
+      ...baseSession,
+      id: "s2",
+      title: "Other Teamwork Session",
+    };
+
+    try {
+      // Mount session s1 and switch to Execution Graph
+      const firstMount = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+      const firstTablist = await screen.findByRole("tablist", {
+        name: "Session views",
+      });
+      const firstDagTab = await within(firstTablist).findByRole("tab", {
+        name: /^(execution )?graph$/i,
+      });
+      const firstChatTab = within(firstTablist).getByRole("tab", {
+        name: /^chat$/i,
+      });
+      expect(firstChatTab).toHaveAttribute("aria-selected", "true");
+
+      await user.click(firstDagTab);
+      expect(firstDagTab).toHaveAttribute("aria-selected", "true");
+      expect(firstChatTab).toHaveAttribute("aria-selected", "false");
+
+      // Switch away to session s2 (unmount/remount) — s2 should default to Chat
+      firstMount.unmount();
+      const secondMount = render(
+        <SessionView session={otherSession} onBack={vi.fn()} />,
+      );
+      const secondTablist = await screen.findByRole("tablist", {
+        name: "Session views",
+      });
+      expect(
+        within(secondTablist).getByRole("tab", { name: /^chat$/i }),
+      ).toHaveAttribute("aria-selected", "true");
+      expect(
+        within(secondTablist).getByRole("tab", { name: /^(execution )?graph$/i }),
+      ).toHaveAttribute("aria-selected", "false");
+
+      // Switch back to session s1 — Execution Graph should be remembered
+      secondMount.unmount();
+      const thirdMount = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+      const thirdTablist = await screen.findByRole("tablist", {
+        name: "Session views",
+      });
+      const thirdDagTab = within(thirdTablist).getByRole("tab", {
+        name: /^(execution )?graph$/i,
+      });
+      const thirdChatTab = within(thirdTablist).getByRole("tab", {
+        name: /^chat$/i,
+      });
+      expect(thirdDagTab).toHaveAttribute("aria-selected", "true");
+      expect(thirdChatTab).toHaveAttribute("aria-selected", "false");
+
+      // In-place session prop switch to s2 and back to s1 also preserves each tab
+      thirdMount.rerender(
+        <SessionView session={otherSession} onBack={vi.fn()} />,
+      );
+      await waitFor(() => {
+        const tablist = screen.getByRole("tablist", { name: "Session views" });
+        expect(
+          within(tablist).getByRole("tab", { name: /^chat$/i }),
+        ).toHaveAttribute("aria-selected", "true");
+      });
+
+      thirdMount.rerender(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+      await waitFor(() => {
+        const tablist = screen.getByRole("tablist", { name: "Session views" });
+        expect(
+          within(tablist).getByRole("tab", { name: /^(execution )?graph$/i }),
+        ).toHaveAttribute("aria-selected", "true");
+      });
+
+      // Switching s1 back to Chat is also remembered on remount
+      await user.click(
+        within(screen.getByRole("tablist", { name: "Session views" })).getByRole(
+          "tab",
+          { name: /^chat$/i },
+        ),
+      );
+      thirdMount.unmount();
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+      const fourthTablist = await screen.findByRole("tablist", {
+        name: "Session views",
+      });
+      expect(
+        within(fourthTablist).getByRole("tab", { name: /^chat$/i }),
+      ).toHaveAttribute("aria-selected", "true");
+      expect(
+        within(fourthTablist).getByRole("tab", { name: /^(execution )?graph$/i }),
+      ).toHaveAttribute("aria-selected", "false");
+    } finally {
+      vi.mocked(api.listTeamworkRunsForSession).mockReset();
+      vi.mocked(api.listTeamworkRunsForSession).mockResolvedValue([]);
+      vi.mocked(api.getTeamworkRunSnapshot).mockReset();
+    }
   });
 
   it("switches to the DAG view and closes the board drawer when clicking Open DAG on TeamworkMissionCard", async () => {
