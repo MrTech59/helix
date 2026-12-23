@@ -1,4 +1,4 @@
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
 import { beginIpcTrace } from "./utils/perfMonitor";
 
@@ -226,6 +226,39 @@ export function getActiveRemoteBackend(): RemoteBackend | null {
 
 export function isLocalBackend(): boolean {
   return isTauriEnv() && getActiveBackendId() === "local";
+}
+
+export function buildWorkspaceMediaStreamUrl(
+  sessionId: string,
+  path: string,
+): string | null {
+  const sid = sessionId.trim();
+  const trimmedPath = path.trim();
+  if (!sid || !trimmedPath) return null;
+
+  const remote = getActiveRemoteBackend();
+  if (remote) {
+    const urlCheck = validateServerUrl(remote.url);
+    if (!urlCheck.ok) return null;
+    return `${urlCheck.normalizedUrl}/api/sessions/${encodeURIComponent(sid)}/workspace-file-stream?path=${encodeURIComponent(trimmedPath)}&token=${encodeURIComponent(remote.token)}&deviceId=${encodeURIComponent(getDeviceId())}`;
+  }
+
+  if (isLocalBackend()) {
+    let origin = "helix-media://localhost";
+    try {
+      if (typeof convertFileSrc === "function") {
+        const raw = convertFileSrc("", "helix-media");
+        if (raw && typeof raw === "string") {
+          origin = raw.replace(/\/+$/, "");
+        }
+      }
+    } catch {
+      // Fallback for non-Tauri or unit-test environments without __TAURI_INTERNALS__.convertFileSrc
+    }
+    return `${origin}/sessions/${encodeURIComponent(sid)}/workspace-file-stream?path=${encodeURIComponent(trimmedPath)}`;
+  }
+
+  return null;
 }
 
 export function removeRemoteBackend(id: string) {

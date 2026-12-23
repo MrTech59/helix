@@ -15,12 +15,14 @@ import {
   FileJson,
   FileSpreadsheet,
   FileText,
+  Film,
   Folder,
   FolderOpen,
   Home,
   Image as ImageIcon,
   Loader2,
   MoreVertical,
+  Music,
   Quote,
   RefreshCw,
   Search,
@@ -32,10 +34,11 @@ import {
   listSessionRemoteDirectory,
   listSessionWorkspaceFiles,
   openExternalBrowserUrl,
+  openFileInDefaultApp,
   readSessionWorkspaceFile,
   revealSessionWorkspaceFile,
 } from "../api";
-import { isLocalBackend } from "../backend";
+import { buildWorkspaceMediaStreamUrl, isLocalBackend } from "../backend";
 import { copyImageToClipboard } from "../utils/clipboardImage";
 import { startWorkspaceFileDownload } from "../utils/fileDownloads";
 import type {
@@ -49,6 +52,7 @@ import {
   subscribeToThemeChanges,
 } from "../themes";
 import MarkdownMessage from "./MarkdownMessage";
+import WorkspaceMediaPlayer from "./WorkspaceMediaPlayer";
 import { subscribeWorkerStreamStore } from "./teamwork/workerStreamStore";
 
 interface TreeNode {
@@ -159,6 +163,12 @@ function getFileIconMeta(name: string): {
   }
   if (lower.endsWith(".csv")) {
     return { Icon: FileSpreadsheet, colorClass: "text-emerald-400" };
+  }
+  if (/\.(mp4|webm|mov|m4v|ogv|mkv)$/.test(lower)) {
+    return { Icon: Film, colorClass: "text-fuchsia-400" };
+  }
+  if (/\.(mp3|wav|ogg|m4a|flac)$/.test(lower)) {
+    return { Icon: Music, colorClass: "text-teal-400" };
   }
   return { Icon: FileCode2, colorClass: "text-muted-foreground" };
 }
@@ -1503,9 +1513,9 @@ export default function WorkspaceFilesView({
               )}
             </div>
             <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-              {activeFileTab.data?.language && (
+              {(activeFileTab.data?.mediaKind || activeFileTab.data?.language) && (
                 <span className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-muted text-[10px] text-muted-foreground capitalize">
-                  {activeFileTab.data.language}
+                  {activeFileTab.data.mediaKind ?? activeFileTab.data.language}
                 </span>
               )}
               {activePreviewKind && (
@@ -1819,6 +1829,24 @@ export default function WorkspaceFilesView({
                   {(activeFileTab.data.sizeBytes / 1024).toFixed(1)} KB
                 </span>
               </div>
+            ) : activeFileTab.data?.mediaKind === "video" ||
+              activeFileTab.data?.mediaKind === "audio" ? (
+              <WorkspaceMediaPlayer
+                file={activeFileTab.data}
+                label={activeFileTab.label}
+                streamUrl={buildWorkspaceMediaStreamUrl(
+                  sessionId,
+                  activeFileTab.key,
+                )}
+                isLocal={isLocalBackend()}
+                onDownload={() => handleDownloadFile(activeFileTab.key)}
+                onRevealInExplorer={() =>
+                  handleRevealInExplorer(activeFileTab.key)
+                }
+                onOpenExternally={(filePath) => {
+                  void openFileInDefaultApp(filePath).catch(() => {});
+                }}
+              />
             ) : activeFileTab.data?.isBinary ? (
               <div className="text-center py-12 text-xs text-muted-foreground">
                 Binary file ({activeFileTab.data.sizeBytes} bytes) — preview not

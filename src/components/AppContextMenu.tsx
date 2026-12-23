@@ -1,14 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { Copy, ExternalLink, Link2 } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { openFileLink } from "../api";
+import { isLocalBackend } from "../backend";
+
+export interface ResolvedLinkTarget {
+  kind: "external" | "file";
+  copyText: string;
+  openTarget: string;
+}
 
 interface ContextMenuState {
   x: number;
   y: number;
-  kind: "editable" | "selection";
+  kind: "editable" | "selection" | "link";
   editableEl: HTMLInputElement | HTMLTextAreaElement | null;
   selStart: number;
   selEnd: number;
   selectedText: string;
+  link: ResolvedLinkTarget | null;
 }
 
 function isMacPlatform(): boolean {
@@ -16,6 +27,111 @@ function isMacPlatform(): boolean {
   return /mac|iphone|ipad|ipod/i.test(
     navigator.platform || navigator.userAgent || "",
   );
+}
+
+function decodeSafely(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+export function resolveAnchorLink(
+  anchor: HTMLAnchorElement,
+): ResolvedLinkTarget | null {
+  const rawHref = anchor.getAttribute("href")?.trim() ?? "";
+  if (!rawHref || rawHref === "#" || rawHref.startsWith("#")) {
+    return null;
+  }
+
+  if (/^helix-file:\/\//i.test(rawHref)) {
+    const withoutScheme = rawHref.slice("helix-file://".length);
+    const hashIdx = withoutScheme.indexOf("#");
+    const rawPath = hashIdx >= 0 ? withoutScheme.slice(0, hashIdx) : withoutScheme;
+    const decoded = decodeSafely(rawPath).trim();
+    if (!decoded) return null;
+    if (/^https?:\/\//i.test(decoded)) {
+      return { kind: "external", copyText: decoded, openTarget: decoded };
+    }
+    return { kind: "file", copyText: decoded, openTarget: decoded };
+  }
+
+  if (/^file:\/\//i.test(rawHref)) {
+    const withoutFragment = rawHref.split("#")[0];
+    let path = withoutFragment.slice("file://".length);
+    if (/^\/[A-Za-z]:/.test(path)) {
+      path = path.slice(1);
+    }
+    const decoded = decodeSafely(path).trim();
+    if (!decoded) return null;
+    return { kind: "file", copyText: decoded, openTarget: decoded };
+  }
+
+  if (/^mailto:.+/i.test(rawHref)) {
+    return { kind: "external", copyText: rawHref, openTarget: rawHref };
+  }
+
+  if (/^https?:\/\//i.test(rawHref)) {
+    try {
+      const parsed = new URL(rawHref);
+      if (!parsed.host) return null;
+    } catch {
+      return null;
+    }
+    return { kind: "external", copyText: rawHref, openTarget: rawHref };
+  }
+
+  return null;
+}
+
+function fallbackCopyText(text: string): boolean {
+  if (typeof document === "undefined" || !document.body) return false;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "-9999px";
+  textarea.style.left = "-9999px";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  try {
+    textarea.focus();
+    textarea.select();
+    return typeof document.execCommand === "function"
+      ? document.execCommand("copy")
+      : false;
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+  }
+}
+
+async function copyTextToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Fall through to execCommand fallback
+    }
+  }
+  fallbackCopyText(text);
+}
+
+function clampMenuPosition(
+  clientX: number,
+  clientY: number,
+  menuWidth: number,
+  menuHeight: number,
+): { x: number; y: number } {
+  const maxX = Math.max(8, window.innerWidth - menuWidth);
+  const maxY = Math.max(8, window.innerHeight - menuHeight);
+  return {
+    x: Math.max(8, Math.min(clientX, maxX)),
+    y: Math.max(8, Math.min(clientY, maxY)),
+  };
 }
 
 function setReactInputValue(
@@ -48,8 +164,17 @@ export default function AppContextMenu() {
 
   useEffect(() => {
     const onContextMenu = (e: MouseEvent) => {
-      if (e.defaultPrevented) return;
-      const target = e.target as Element | null;
+      if (e.defaultPrevented) {
+        setMenu(null);
+        return;
+      }
+      const rawTarget = e.target;
+      const target =
+        rawTarget instanceof Element
+          ? rawTarget
+          : rawTarget instanceof Node
+            ? rawTarget.parentElement
+            : null;
       if (target?.closest?.('[data-allow-native-context-menu="true"]')) {
         setMenu(null);
         return;
@@ -82,29 +207,58 @@ export default function AppContextMenu() {
         const start = editable.selectionStart ?? 0;
         const end = editable.selectionEnd ?? start;
         const selectedText = editable.value.slice(start, end);
+        const pos = clampMenuPosition(e.clientX, e.clientY, 196, 170);
         setMenu({
-          x: Math.min(e.clientX, Math.max(8, window.innerWidth - 196)),
-          y: Math.min(e.clientY, Math.max(8, window.innerHeight - 170)),
+          x: pos.x,
+          y: pos.y,
           kind: "editable",
           editableEl: editable,
           selStart: start,
           selEnd: end,
           selectedText,
+          link: null,
         });
         return;
       }
 
       const selectedText = window.getSelection()?.toString() ?? "";
-      if (selectedText.trim().length > 0) {
+      const hasSelectedText = selectedText.trim().length > 0;
+
+      const anchor = target?.closest?.("a[href]") as HTMLAnchorElement | null;
+      const resolvedLink = anchor ? resolveAnchorLink(anchor) : null;
+      if (resolvedLink) {
         e.preventDefault();
+        const pos = clampMenuPosition(
+          e.clientX,
+          e.clientY,
+          196,
+          hasSelectedText ? 148 : 96,
+        );
         setMenu({
-          x: Math.min(e.clientX, Math.max(8, window.innerWidth - 180)),
-          y: Math.min(e.clientY, Math.max(8, window.innerHeight - 60)),
+          x: pos.x,
+          y: pos.y,
+          kind: "link",
+          editableEl: null,
+          selStart: 0,
+          selEnd: 0,
+          selectedText: hasSelectedText ? selectedText : "",
+          link: resolvedLink,
+        });
+        return;
+      }
+
+      if (hasSelectedText) {
+        e.preventDefault();
+        const pos = clampMenuPosition(e.clientX, e.clientY, 180, 60);
+        setMenu({
+          x: pos.x,
+          y: pos.y,
           kind: "selection",
           editableEl: null,
           selStart: 0,
           selEnd: 0,
           selectedText,
+          link: null,
         });
         return;
       }
@@ -154,7 +308,7 @@ export default function AppContextMenu() {
     const { editableEl, selStart, selEnd, selectedText } = menu;
     setMenu(null);
     if (!editableEl || !selectedText || isReadOnly) return;
-    void navigator.clipboard?.writeText(selectedText).catch(() => {});
+    void copyTextToClipboard(selectedText);
     const next =
       editableEl.value.slice(0, selStart) + editableEl.value.slice(selEnd);
     setReactInputValue(editableEl, next, selStart);
@@ -164,8 +318,34 @@ export default function AppContextMenu() {
     const { selectedText, editableEl } = menu;
     setMenu(null);
     if (!selectedText) return;
-    void navigator.clipboard?.writeText(selectedText).catch(() => {});
+    void copyTextToClipboard(selectedText);
     editableEl?.focus();
+  };
+
+  const handleCopyLink = () => {
+    const targetLink = menu.link;
+    setMenu(null);
+    if (!targetLink) return;
+    void copyTextToClipboard(targetLink.copyText);
+  };
+
+  const handleOpenLink = () => {
+    const targetLink = menu.link;
+    setMenu(null);
+    if (!targetLink) return;
+    if (targetLink.kind === "external") {
+      if (isLocalBackend()) {
+        void openUrl(targetLink.openTarget).catch(() => {});
+      } else {
+        window.open(targetLink.openTarget, "_blank", "noopener,noreferrer");
+      }
+      return;
+    }
+    if (isLocalBackend()) {
+      void openFileLink(targetLink.openTarget).catch(() => {});
+    } else {
+      void copyTextToClipboard(targetLink.copyText);
+    }
   };
 
   const handlePaste = () => {
@@ -193,11 +373,14 @@ export default function AppContextMenu() {
     editableEl.select();
   };
 
+  const menuAriaLabel =
+    menu.kind === "link" && !hasSelection ? "Link actions" : "Edit actions";
+
   return createPortal(
     <div
       ref={menuRef}
       role="menu"
-      aria-label="Edit actions"
+      aria-label={menuAriaLabel}
       style={{ left: menu.x, top: menu.y }}
       className="fixed z-[100] min-w-[180px] rounded-xl border border-border bg-card text-card-foreground shadow-xl py-1.5 text-xs select-none"
     >
@@ -250,6 +433,49 @@ export default function AppContextMenu() {
             <span className="text-[11px] text-muted-foreground font-mono">
               {mod}A
             </span>
+          </button>
+        </>
+      ) : menu.kind === "link" && menu.link ? (
+        <>
+          {hasSelection && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={handleCopy}
+                className="w-full flex items-center justify-between gap-4 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <Copy className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                  <span>Copy</span>
+                </span>
+                <span className="text-[11px] text-muted-foreground font-mono">
+                  {mod}C
+                </span>
+              </button>
+              <div
+                role="separator"
+                className="my-1 border-t border-border/70"
+              />
+            </>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={handleCopyLink}
+            className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+          >
+            <Link2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            <span>Copy Link</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={handleOpenLink}
+            className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+          >
+            <ExternalLink className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            <span>Open Link</span>
           </button>
         </>
       ) : (

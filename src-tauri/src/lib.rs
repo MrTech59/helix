@@ -1,6 +1,7 @@
 pub use helix_core::{acp, models};
 pub mod commands;
 pub mod db;
+pub mod media_protocol;
 pub mod native_browser;
 pub mod project_sync_commands;
 pub mod remote_server;
@@ -198,6 +199,54 @@ pub fn run() {
     }
 
     builder
+        .register_asynchronous_uri_scheme_protocol(
+            media_protocol::HELIX_MEDIA_SCHEME,
+            move |ctx, request, responder| {
+                if request.method() == tauri::http::Method::OPTIONS {
+                    responder.respond(media_protocol::build_cors_preflight_response());
+                    return;
+                }
+
+                let uri = request.uri().to_string();
+                let range_header = request
+                    .headers()
+                    .get(tauri::http::header::RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                let is_head = request.method() == tauri::http::Method::HEAD;
+                let app_handle = ctx.app_handle().clone();
+
+                tauri::async_runtime::spawn(async move {
+                    let Some(db_state) = app_handle.try_state::<helix_core::db::Db>() else {
+                        let resp = tauri::http::Response::builder()
+                            .status(tauri::http::StatusCode::SERVICE_UNAVAILABLE)
+                            .header(tauri::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                            .body(b"Database not initialized".to_vec())
+                            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()));
+                        responder.respond(resp);
+                        return;
+                    };
+                    let db = db_state.inner().clone();
+                    let acp_manager = app_handle
+                        .try_state::<Arc<commands::AcpSessionManager>>()
+                        .map(|s| s.inner().clone());
+                    let secret_store = acp_manager.as_ref().map(|m| m.secret_store.as_ref());
+
+                    let mut response = media_protocol::build_media_protocol_response(
+                        &db,
+                        secret_store,
+                        &uri,
+                        range_header.as_deref(),
+                        Some(media_protocol::TAURI_OPEN_RANGE_CHUNK_BYTES),
+                    )
+                    .await;
+                    if is_head {
+                        *response.body_mut() = Vec::new();
+                    }
+                    responder.respond(response);
+                });
+            },
+        )
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())

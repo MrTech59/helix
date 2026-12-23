@@ -846,6 +846,8 @@ export interface WorkspaceFileContent {
   isBinary: boolean;
   language: string;
   imageDataUrl?: string | null;
+  mediaKind?: "video" | "audio";
+  mimeType?: string;
 }
 
 export interface SessionRemoteDirectoryEntry {

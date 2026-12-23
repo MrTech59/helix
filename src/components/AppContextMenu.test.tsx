@@ -1,8 +1,30 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { openFileLink } from "../api";
+import { isLocalBackend } from "../backend";
 import AppContextMenu from "./AppContextMenu";
 
+vi.mock("@tauri-apps/plugin-opener", () => ({
+  openUrl: vi.fn(),
+}));
+
+vi.mock("../api", () => ({
+  openFileLink: vi.fn(),
+}));
+
+vi.mock("../backend", () => ({
+  isLocalBackend: vi.fn(() => false),
+}));
+
 describe("AppContextMenu", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(isLocalBackend).mockReturnValue(false);
+    vi.mocked(openUrl).mockResolvedValue(undefined);
+    vi.mocked(openFileLink).mockResolvedValue(undefined);
+  });
+
   it("shows Cut, Copy, Paste, and Select All on right-click inside a textarea and performs edits", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     const readText = vi.fn().mockResolvedValue("WORLD");
@@ -121,5 +143,258 @@ describe("AppContextMenu", () => {
     expect(
       screen.queryByRole("menu", { name: "Edit actions" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows Copy Link and Open Link on right-clicking an external https:// hyperlink and respects browser vs local Tauri open behavior", () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    const getSelectionSpy = vi
+      .spyOn(window, "getSelection")
+      .mockReturnValue({ toString: () => "" } as Selection);
+    const onLinkClick = vi.fn((e: React.MouseEvent) => e.preventDefault());
+
+    render(
+      <div>
+        <a href="https://example.com/docs?ref=chat#top" onClick={onLinkClick}>
+          <span>Helix Docs</span>
+        </a>
+        <AppContextMenu />
+      </div>,
+    );
+
+    // Right-click a nested element inside the anchor
+    const nestedSpan = screen.getByText("Helix Docs");
+    const ctxEvt = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 120,
+      clientY: 140,
+    });
+    fireEvent(nestedSpan, ctxEvt);
+    expect(ctxEvt.defaultPrevented).toBe(true);
+
+    expect(
+      screen.getByRole("menu", { name: "Link actions" }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("menuitem")).toHaveLength(2);
+    expect(
+      screen.getByRole("menuitem", { name: "Copy Link" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("menuitem", { name: "Open Link" }),
+    ).toBeInTheDocument();
+
+    // Copy Link copies URL without triggering link navigation
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy Link" }));
+    expect(writeText).toHaveBeenCalledWith(
+      "https://example.com/docs?ref=chat#top",
+    );
+    expect(onLinkClick).not.toHaveBeenCalled();
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(openUrl).not.toHaveBeenCalled();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    // Open Link in browser/remote mode uses window.open
+    vi.mocked(isLocalBackend).mockReturnValue(false);
+    fireEvent.contextMenu(nestedSpan, { clientX: 120, clientY: 140 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open Link" }));
+    expect(openSpy).toHaveBeenCalledWith(
+      "https://example.com/docs?ref=chat#top",
+      "_blank",
+      "noopener,noreferrer",
+    );
+    expect(openUrl).not.toHaveBeenCalled();
+
+    // Open Link in local Tauri mode uses openUrl
+    vi.mocked(isLocalBackend).mockReturnValue(true);
+    fireEvent.contextMenu(nestedSpan, { clientX: 120, clientY: 140 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open Link" }));
+    expect(openUrl).toHaveBeenCalledWith(
+      "https://example.com/docs?ref=chat#top",
+    );
+
+    openSpy.mockRestore();
+    getSelectionSpy.mockRestore();
+  });
+
+  it("copies mailto: targets and falls back to execCommand when clipboard.writeText fails", async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error("Clipboard denied"));
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const execCommandMock = vi.fn().mockReturnValue(true);
+    const originalExecCommand = document.execCommand;
+    document.execCommand = execCommandMock;
+    const getSelectionSpy = vi
+      .spyOn(window, "getSelection")
+      .mockReturnValue({ toString: () => "" } as Selection);
+
+    try {
+      render(
+        <div>
+          <a href="mailto:support@helix.dev">Email Support</a>
+          <AppContextMenu />
+        </div>,
+      );
+
+      fireEvent.contextMenu(screen.getByRole("link", { name: "Email Support" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Copy Link" }));
+
+      expect(writeText).toHaveBeenCalledWith("mailto:support@helix.dev");
+      await waitFor(() => {
+        expect(execCommandMock).toHaveBeenCalledWith("copy");
+      });
+    } finally {
+      document.execCommand = originalExecCommand;
+      getSelectionSpy.mockRestore();
+    }
+  });
+
+  it("copies decoded paths for file:// and helix-file:// links and ignores # placeholder links", () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const getSelectionSpy = vi
+      .spyOn(window, "getSelection")
+      .mockReturnValue({ toString: () => "" } as Selection);
+
+    render(
+      <div>
+        <a href="file:///C:/my%20folder/notes.md#L10-L20">Windows File</a>
+        <a href="file:///home/user/my%20file.txt">Unix File</a>
+        <a href="helix-file://src%2Fcomponents%2FAppContextMenu.tsx#L1-L20">
+          Workspace File
+        </a>
+        <a href="#">Placeholder Link</a>
+        <AppContextMenu />
+      </div>,
+    );
+
+    // Windows file:// link
+    fireEvent.contextMenu(screen.getByRole("link", { name: "Windows File" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy Link" }));
+    expect(writeText).toHaveBeenLastCalledWith("C:/my folder/notes.md");
+
+    // Open Link on local file:// in local Tauri mode uses openFileLink
+    vi.mocked(isLocalBackend).mockReturnValue(true);
+    fireEvent.contextMenu(screen.getByRole("link", { name: "Windows File" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open Link" }));
+    expect(openFileLink).toHaveBeenCalledWith("C:/my folder/notes.md");
+
+    // Unix file:// link
+    fireEvent.contextMenu(screen.getByRole("link", { name: "Unix File" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy Link" }));
+    expect(writeText).toHaveBeenLastCalledWith("/home/user/my file.txt");
+
+    // helix-file:// link
+    fireEvent.contextMenu(screen.getByRole("link", { name: "Workspace File" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy Link" }));
+    expect(writeText).toHaveBeenLastCalledWith(
+      "src/components/AppContextMenu.tsx",
+    );
+
+    // Placeholder "#" link does NOT open a link menu and suppresses default menu
+    const placeholder = screen.getByRole("link", { name: "Placeholder Link" });
+    const placeholderEvt = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 40,
+      clientY: 40,
+    });
+    fireEvent(placeholder, placeholderEvt);
+    expect(placeholderEvt.defaultPrevented).toBe(true);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    getSelectionSpy.mockRestore();
+  });
+
+  it("shows both Copy (selected text) and Copy Link / Open Link when right-clicking a link with active text selection", () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const getSelectionSpy = vi
+      .spyOn(window, "getSelection")
+      .mockReturnValue({ toString: () => "selected snippet" } as Selection);
+
+    render(
+      <div>
+        <a href="https://github.com/timmysoft/helix-acp-harness/issues/28">
+          Issue #28
+        </a>
+        <AppContextMenu />
+      </div>,
+    );
+
+    const link = screen.getByRole("link", { name: "Issue #28" });
+    fireEvent.contextMenu(link, { clientX: 5000, clientY: 5000 });
+
+    const menu = screen.getByRole("menu", { name: "Edit actions" });
+    expect(menu).toBeInTheDocument();
+    // Clamped inside viewport bounds
+    expect(parseInt(menu.style.left, 10)).toBeLessThanOrEqual(
+      Math.max(8, window.innerWidth - 196),
+    );
+    expect(parseInt(menu.style.top, 10)).toBeLessThanOrEqual(
+      Math.max(8, window.innerHeight - 148),
+    );
+
+    expect(screen.getByRole("separator")).toBeInTheDocument();
+    const copySelected = screen.getByRole("menuitem", {
+      name: /^Copy\s*(?:Ctrl\+|⌘)C$/i,
+    });
+    const copyLink = screen.getByRole("menuitem", { name: "Copy Link" });
+    const openLink = screen.getByRole("menuitem", { name: "Open Link" });
+    expect(copySelected).toBeInTheDocument();
+    expect(copyLink).toBeInTheDocument();
+    expect(openLink).toBeInTheDocument();
+
+    // Clicking Copy copies the selected text
+    fireEvent.click(copySelected);
+    expect(writeText).toHaveBeenCalledWith("selected snippet");
+
+    // Reopen and click Copy Link -> copies the URL
+    fireEvent.contextMenu(link, { clientX: 100, clientY: 100 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy Link" }));
+    expect(writeText).toHaveBeenLastCalledWith(
+      "https://github.com/timmysoft/helix-acp-harness/issues/28",
+    );
+
+    getSelectionSpy.mockRestore();
+  });
+
+  it("suppresses the default browser context menu on non-link, non-editable chrome", () => {
+    const getSelectionSpy = vi
+      .spyOn(window, "getSelection")
+      .mockReturnValue({ toString: () => "" } as Selection);
+
+    render(
+      <div>
+        <div data-testid="app-chrome">Non-editable header</div>
+        <AppContextMenu />
+      </div>,
+    );
+
+    const chrome = screen.getByTestId("app-chrome");
+    const evt = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 40,
+      clientY: 40,
+    });
+    fireEvent(chrome, evt);
+
+    expect(evt.defaultPrevented).toBe(true);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    getSelectionSpy.mockRestore();
   });
 });
