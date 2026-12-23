@@ -202,6 +202,8 @@ pub struct AcpSessionManager {
     pub worker_mcp: TokioMutex<Option<Arc<crate::worker::WorkerMcpServer>>>,
     pub mcp_oauth: Arc<crate::mcp_oauth::McpOAuthManager>,
     pub mcp_oauth_proxy: TokioMutex<Option<Arc<crate::mcp_oauth_proxy::McpOAuthProxyServer>>>,
+    pub notifications_mcp:
+        TokioMutex<Option<Arc<crate::notifications::mcp::NotificationsMcpServer>>>,
     pub provider_quota: Arc<crate::provider_quota::ProviderQuotaService>,
 }
 
@@ -257,6 +259,7 @@ impl Default for AcpSessionManager {
             worker_mcp: TokioMutex::new(None),
             mcp_oauth: Arc::new(crate::mcp_oauth::McpOAuthManager::default()),
             mcp_oauth_proxy: TokioMutex::new(None),
+            notifications_mcp: TokioMutex::new(None),
             provider_quota: Arc::new(crate::provider_quota::ProviderQuotaService::default()),
         }
     }
@@ -670,10 +673,100 @@ pub async fn create_project(
 }
 
 pub async fn list_projects(db: &Db) -> Result<Vec<Project>, String> {
-    query_as::<_, Project>("SELECT * FROM projects ORDER BY updated_at DESC")
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())
+    query_as::<_, Project>(
+        "SELECT * FROM projects ORDER BY pinned DESC, sort_order ASC, updated_at DESC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub async fn update_project_metadata(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    id: String,
+    input: crate::models::UpdateProjectMetadataInput,
+) -> Result<Project, String> {
+    let updated = crate::db::update_project_metadata(db, &id, input).await?;
+    crate::activity::emit_project_activity_updated(db, acp_manager, sink, &updated.id).await;
+    Ok(updated)
+}
+
+pub async fn set_project_lifecycle_status(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    id: String,
+    lifecycle_status: String,
+) -> Result<Project, String> {
+    update_project_metadata(
+        db,
+        acp_manager,
+        sink,
+        id,
+        crate::models::UpdateProjectMetadataInput {
+            lifecycle_status: Some(lifecycle_status),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+pub async fn set_project_pinned(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    id: String,
+    pinned: bool,
+) -> Result<Project, String> {
+    update_project_metadata(
+        db,
+        acp_manager,
+        sink,
+        id,
+        crate::models::UpdateProjectMetadataInput {
+            pinned: Some(pinned),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+pub async fn set_project_group(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    id: String,
+    group_name: Option<String>,
+) -> Result<Project, String> {
+    update_project_metadata(
+        db,
+        acp_manager,
+        sink,
+        id,
+        crate::models::UpdateProjectMetadataInput {
+            group_name: Some(group_name),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+pub async fn reorder_projects(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    project_ids: Vec<String>,
+) -> Result<Vec<Project>, String> {
+    let projects = crate::db::reorder_projects(db, &project_ids).await?;
+    for pid in &project_ids {
+        let trimmed = pid.trim();
+        if !trimmed.is_empty() {
+            crate::activity::emit_project_activity_updated(db, acp_manager, sink, trimmed).await;
+        }
+    }
+    Ok(projects)
 }
 
 pub async fn get_project(db: &Db, id: String) -> Result<Project, String> {
@@ -3328,6 +3421,19 @@ async fn ensure_acp_session(
         if let Some(descriptor) =
             resolve_worker_mcp_descriptor(db, acp_manager, session_id, sink, supports_mcp_http)
                 .await
+        {
+            mcp_servers.push(descriptor);
+        }
+
+        if let Some(descriptor) = resolve_notifications_mcp_descriptor(
+            db,
+            acp_manager,
+            session.project_id.as_deref(),
+            session_id,
+            sink,
+            supports_mcp_http,
+        )
+        .await
         {
             mcp_servers.push(descriptor);
         }
@@ -6157,6 +6263,7 @@ async fn send_prompt_inner(
                     options: parsed.options,
                 };
                 let mut event_payload = serde_json::to_value(&event).unwrap_or(Value::Null);
+                let mut parent_session_id_for_wake: Option<String> = None;
                 if let Some(crate::teamwork::TeamworkSessionBinding::Worker {
                     run_id,
                     task_key,
@@ -6165,6 +6272,7 @@ async fn send_prompt_inner(
                     ..
                 }) = teamwork_bindings.lock().await.get(&session_id_perm).cloned()
                 {
+                    parent_session_id_for_wake = Some(parent_session_id.clone());
                     if let Some(obj) = event_payload.as_object_mut() {
                         obj.insert("parentSessionId".to_string(), Value::String(parent_session_id));
                         obj.insert("teamworkRunId".to_string(), Value::String(run_id));
@@ -6182,6 +6290,20 @@ async fn send_prompt_inner(
                         event_payload: event_payload.clone(),
                         tx,
                     },
+                );
+
+                let _ = crate::notifications::auto_wake_snoozed_session_on_permission(
+                    &db_pool,
+                    sink_perm.as_ref(),
+                    &session_id_perm,
+                    parent_session_id_for_wake.as_deref(),
+                )
+                .await;
+                crate::notifications::emit_inbox_updated(
+                    sink_perm.as_ref(),
+                    "permission_requested",
+                    project_id_perm.as_deref(),
+                    Some(&session_id_perm),
                 );
 
                 emit_console(
@@ -13862,6 +13984,39 @@ pub async fn resolve_secrets_mcp_descriptor(
         Some(crate::mcp_proxy::build_internal_mcp_descriptor(
             "helix-secrets",
             &srv.url_for_context(project_id, Some(session_id)),
+            supports_mcp_http,
+        ))
+    } else {
+        None
+    }
+}
+
+pub async fn resolve_notifications_mcp_descriptor(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    project_id: Option<&str>,
+    session_id: &str,
+    sink: Option<&Arc<dyn EventSink>>,
+    supports_mcp_http: bool,
+) -> Option<Value> {
+    let mut nmcp_guard = acp_manager.notifications_mcp.lock().await;
+    if nmcp_guard.is_none() {
+        if let Ok(srv) = crate::notifications::mcp::NotificationsMcpServer::start(
+            db.clone(),
+            Arc::downgrade(acp_manager),
+            sink.cloned(),
+        )
+        .await
+        {
+            *nmcp_guard = Some(srv);
+        }
+    }
+    if let Some(ref srv) = *nmcp_guard {
+        srv.set_event_sink(sink.cloned()).await;
+        Some(crate::mcp_proxy::build_internal_mcp_descriptor_with_bearer(
+            "helix-notifications",
+            &srv.url_for_context(project_id, Some(session_id)),
+            Some(srv.bearer_token()),
             supports_mcp_http,
         ))
     } else {

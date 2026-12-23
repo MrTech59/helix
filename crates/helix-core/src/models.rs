@@ -1,6 +1,41 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+pub const PROJECT_LIFECYCLE_ACTIVE: &str = "active";
+pub const PROJECT_LIFECYCLE_PAUSED: &str = "paused";
+pub const PROJECT_LIFECYCLE_ARCHIVED: &str = "archived";
+
+pub fn normalize_project_lifecycle_status(value: &str) -> Result<String, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "active" => Ok(PROJECT_LIFECYCLE_ACTIVE.to_string()),
+        "paused" => Ok(PROJECT_LIFECYCLE_PAUSED.to_string()),
+        "archived" => Ok(PROJECT_LIFECYCLE_ARCHIVED.to_string()),
+        other => Err(format!(
+            "Invalid project lifecycle_status '{}'. Expected 'active', 'paused', or 'archived'.",
+            other
+        )),
+    }
+}
+
+fn deserialize_nullable_opt<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<String>::deserialize(deserializer)?))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProjectMetadataInput {
+    pub lifecycle_status: Option<String>,
+    pub pinned: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_nullable_opt")]
+    pub group_name: Option<Option<String>>,
+    pub sort_order: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_nullable_opt")]
+    pub accent_color: Option<Option<String>>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Project {
     pub id: String,
@@ -16,6 +51,11 @@ pub struct Project {
     pub memory_bank_id: Option<String>,
     pub enabled_mcp_server_ids: String,
     pub default_use_worktree: Option<bool>,
+    pub lifecycle_status: String,
+    pub pinned: bool,
+    pub group_name: Option<String>,
+    pub sort_order: i64,
+    pub accent_color: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -66,6 +106,8 @@ pub struct Session {
     pub remote_working_dir: Option<String>,
     pub remote_sync_mode: Option<String>,
     pub remote_agent_connection_id: Option<String>,
+    #[serde(default)]
+    pub snoozed_until: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

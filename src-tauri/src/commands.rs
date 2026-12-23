@@ -90,6 +90,7 @@ pub async fn get_project(db: State<'_, Db>, id: String) -> Result<Project, Strin
 
 #[tauri::command]
 pub async fn update_project(
+    app: AppHandle,
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     id: String,
@@ -100,11 +101,16 @@ pub async fn update_project(
     default_agent_connection_id: Option<String>,
     default_config_options: Option<String>,
     permission_policy: Option<String>,
+    lifecycle_status: Option<String>,
+    pinned: Option<bool>,
+    group_name: Option<String>,
+    sort_order: Option<i64>,
+    accent_color: Option<String>,
 ) -> Result<Project, String> {
-    service::update_project(
+    let mut updated = service::update_project(
         &db,
         &acp_manager,
-        id,
+        id.clone(),
         name,
         description,
         instructions,
@@ -113,7 +119,92 @@ pub async fn update_project(
         default_config_options,
         permission_policy,
     )
-    .await
+    .await?;
+    let sink = sink_for(&app);
+    if lifecycle_status.is_some()
+        || pinned.is_some()
+        || group_name.is_some()
+        || sort_order.is_some()
+        || accent_color.is_some()
+    {
+        updated = service::update_project_metadata(
+            &db,
+            &acp_manager,
+            Some(&sink),
+            id,
+            helix_core::models::UpdateProjectMetadataInput {
+                lifecycle_status,
+                pinned,
+                group_name: group_name.map(Some),
+                sort_order,
+                accent_color: accent_color.map(Some),
+            },
+        )
+        .await?;
+    } else {
+        helix_core::activity::emit_project_activity_updated(&db, &acp_manager, Some(&sink), &updated.id)
+            .await;
+    }
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn update_project_metadata(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+    input: helix_core::models::UpdateProjectMetadataInput,
+) -> Result<Project, String> {
+    let sink = sink_for(&app);
+    service::update_project_metadata(&db, &acp_manager, Some(&sink), id, input).await
+}
+
+#[tauri::command]
+pub async fn set_project_lifecycle_status(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+    lifecycle_status: String,
+) -> Result<Project, String> {
+    let sink = sink_for(&app);
+    service::set_project_lifecycle_status(&db, &acp_manager, Some(&sink), id, lifecycle_status).await
+}
+
+#[tauri::command]
+pub async fn set_project_pinned(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+    pinned: bool,
+) -> Result<Project, String> {
+    let sink = sink_for(&app);
+    service::set_project_pinned(&db, &acp_manager, Some(&sink), id, pinned).await
+}
+
+#[tauri::command]
+pub async fn set_project_group(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+    group_name: Option<String>,
+) -> Result<Project, String> {
+    let sink = sink_for(&app);
+    service::set_project_group(&db, &acp_manager, Some(&sink), id, group_name).await
+}
+
+#[tauri::command]
+pub async fn reorder_projects(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_ids: Vec<String>,
+) -> Result<Vec<Project>, String> {
+    let sink = sink_for(&app);
+    service::reorder_projects(&db, &acp_manager, Some(&sink), project_ids).await
 }
 
 #[tauri::command]
@@ -2365,13 +2456,32 @@ pub async fn delete_permission_rule(db: State<'_, Db>, id: String) -> Result<(),
 
 #[tauri::command]
 pub async fn respond_permission(
+    app: AppHandle,
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     request_id: String,
     option_id: Option<String>,
     scope: Option<String>,
 ) -> Result<(), String> {
-    service::respond_permission(&db, &acp_manager, request_id, option_id, scope).await
+    let project_id = acp_manager
+        .pending_permissions
+        .lock()
+        .await
+        .get(&request_id)
+        .and_then(|p| p.project_id.clone());
+    service::respond_permission(&db, &acp_manager, request_id, option_id, scope).await?;
+    let sink = sink_for(&app);
+    helix_core::notifications::emit_inbox_updated(
+        Some(&sink),
+        "permission_resolved",
+        project_id.as_deref(),
+        None,
+    );
+    if let Some(pid) = project_id {
+        helix_core::activity::emit_project_activity_updated(&db, &acp_manager, Some(&sink), &pid)
+            .await;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -4181,11 +4291,17 @@ pub async fn get_project_task_queue_config(
 
 #[tauri::command]
 pub async fn update_project_task_queue_config(
+    app: AppHandle,
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     project_id: String,
     input: helix_core::task_queue::UpdateProjectTaskQueueConfigInput,
 ) -> Result<helix_core::task_queue::ProjectTaskQueueConfig, String> {
-    helix_core::task_queue::update_project_task_queue_config(&db, &project_id, input).await
+    let cfg = helix_core::task_queue::update_project_task_queue_config(&db, &project_id, input).await?;
+    let sink = sink_for(&app);
+    helix_core::activity::emit_project_activity_updated(&db, &acp_manager, Some(&sink), &project_id)
+        .await;
+    Ok(cfg)
 }
 
 #[tauri::command]
@@ -4208,10 +4324,19 @@ pub async fn get_queued_task(
 pub async fn create_queued_task(
     app: AppHandle,
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     input: helix_core::task_queue::CreateQueuedTaskInput,
 ) -> Result<helix_core::task_queue::QueuedTask, String> {
     let sink = sink_for(&app);
-    helix_core::task_queue::create_queued_task(&db, Some(&sink), input).await
+    let task = helix_core::task_queue::create_queued_task(&db, Some(&sink), input).await?;
+    helix_core::activity::emit_project_activity_updated(
+        &db,
+        &acp_manager,
+        Some(&sink),
+        &task.project_id,
+    )
+    .await;
+    Ok(task)
 }
 
 #[tauri::command]
@@ -4222,44 +4347,99 @@ pub async fn create_queued_task_from_issue(
     input: helix_core::task_queue::CreateQueuedTaskFromIssueInput,
 ) -> Result<helix_core::task_queue::QueuedTask, String> {
     let sink = sink_for(&app);
-    helix_core::task_queue::create_queued_task_from_issue(&db, &acp_manager, Some(&sink), input)
-        .await
+    let task = helix_core::task_queue::create_queued_task_from_issue(
+        &db,
+        &acp_manager,
+        Some(&sink),
+        input,
+    )
+    .await?;
+    helix_core::activity::emit_project_activity_updated(
+        &db,
+        &acp_manager,
+        Some(&sink),
+        &task.project_id,
+    )
+    .await;
+    Ok(task)
 }
 
 #[tauri::command]
 pub async fn update_queued_task(
     app: AppHandle,
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     id: String,
     input: helix_core::task_queue::UpdateQueuedTaskInput,
 ) -> Result<helix_core::task_queue::QueuedTask, String> {
     let sink = sink_for(&app);
-    helix_core::task_queue::update_queued_task(&db, Some(&sink), &id, input).await
+    let task = helix_core::task_queue::update_queued_task(&db, Some(&sink), &id, input).await?;
+    helix_core::activity::emit_project_activity_updated(
+        &db,
+        &acp_manager,
+        Some(&sink),
+        &task.project_id,
+    )
+    .await;
+    Ok(task)
 }
 
 #[tauri::command]
-pub async fn delete_queued_task(db: State<'_, Db>, id: String) -> Result<(), String> {
-    helix_core::task_queue::delete_queued_task(&db, &id).await
+pub async fn delete_queued_task(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+) -> Result<(), String> {
+    let project_id = helix_core::task_queue::get_queued_task(&db, &id)
+        .await
+        .ok()
+        .map(|t| t.project_id);
+    helix_core::task_queue::delete_queued_task(&db, &id).await?;
+    if let Some(pid) = project_id {
+        let sink = sink_for(&app);
+        helix_core::activity::emit_project_activity_updated(&db, &acp_manager, Some(&sink), &pid)
+            .await;
+    }
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn retry_queued_task(
     app: AppHandle,
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     id: String,
 ) -> Result<helix_core::task_queue::QueuedTask, String> {
     let sink = sink_for(&app);
-    helix_core::task_queue::retry_queued_task(&db, Some(&sink), &id).await
+    let task = helix_core::task_queue::retry_queued_task(&db, Some(&sink), &id).await?;
+    helix_core::activity::emit_project_activity_updated(
+        &db,
+        &acp_manager,
+        Some(&sink),
+        &task.project_id,
+    )
+    .await;
+    Ok(task)
 }
 
 #[tauri::command]
 pub async fn cancel_queued_task(
     app: AppHandle,
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     id: String,
 ) -> Result<helix_core::task_queue::QueuedTask, String> {
     let sink = sink_for(&app);
-    helix_core::task_queue::cancel_queued_task(&db, Some(&sink), &id).await
+    let task = helix_core::task_queue::cancel_queued_task(&db, Some(&sink), &id).await?;
+    helix_core::activity::emit_project_activity_updated(
+        &db,
+        &acp_manager,
+        Some(&sink),
+        &task.project_id,
+    )
+    .await;
+    Ok(task)
 }
 
 #[tauri::command]
@@ -4274,25 +4454,54 @@ pub async fn get_queued_task_diff(
 pub async fn approve_queued_task(
     app: AppHandle,
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     id: String,
     merge_worktree: Option<bool>,
 ) -> Result<helix_core::task_queue::QueuedTask, String> {
     let sink = sink_for(&app);
-    helix_core::task_queue::approve_queued_task(&db, Some(&sink), &id, merge_worktree.unwrap_or(false))
-        .await
+    let task = helix_core::task_queue::approve_queued_task(
+        &db,
+        Some(&sink),
+        &id,
+        merge_worktree.unwrap_or(false),
+    )
+    .await?;
+    helix_core::activity::emit_project_activity_updated(
+        &db,
+        &acp_manager,
+        Some(&sink),
+        &task.project_id,
+    )
+    .await;
+    Ok(task)
 }
 
 #[tauri::command]
 pub async fn link_queued_task_pr(
     app: AppHandle,
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     id: String,
     pr_url: String,
     mark_done: Option<bool>,
 ) -> Result<helix_core::task_queue::QueuedTask, String> {
     let sink = sink_for(&app);
-    helix_core::task_queue::link_queued_task_pr(&db, Some(&sink), &id, &pr_url, mark_done.unwrap_or(false))
-        .await
+    let task = helix_core::task_queue::link_queued_task_pr(
+        &db,
+        Some(&sink),
+        &id,
+        &pr_url,
+        mark_done.unwrap_or(false),
+    )
+    .await?;
+    helix_core::activity::emit_project_activity_updated(
+        &db,
+        &acp_manager,
+        Some(&sink),
+        &task.project_id,
+    )
+    .await;
+    Ok(task)
 }
 
 #[tauri::command]
@@ -4310,4 +4519,250 @@ pub async fn process_task_queue_now(
         true,
     )
     .await
+}
+
+// Project Activity Rollup & Cross-Project Task Queue (Mission Control)
+#[tauri::command]
+pub async fn get_project_activity_rollup(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<Vec<helix_core::activity::ProjectActivitySummary>, String> {
+    helix_core::activity::get_project_activity_rollup(&db, &acp_manager).await
+}
+
+#[tauri::command]
+pub async fn get_project_activity_summary(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+) -> Result<helix_core::activity::ProjectActivitySummary, String> {
+    helix_core::activity::get_project_activity_summary(&db, &acp_manager, &project_id).await
+}
+
+#[tauri::command]
+pub async fn list_all_queued_tasks(
+    db: State<'_, Db>,
+    statuses: Option<Vec<String>>,
+    project_id: Option<String>,
+) -> Result<Vec<helix_core::activity::CrossProjectQueuedTask>, String> {
+    helix_core::activity::list_all_queued_tasks(&db, statuses, project_id).await
+}
+
+#[tauri::command]
+pub async fn get_global_task_queue_state(
+    db: State<'_, Db>,
+) -> Result<helix_core::activity::GlobalTaskQueueState, String> {
+    Ok(helix_core::activity::get_global_task_queue_state(&db).await)
+}
+
+#[tauri::command]
+pub async fn pause_all_task_queues(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<helix_core::activity::GlobalTaskQueueState, String> {
+    let sink = sink_for(&app);
+    helix_core::activity::pause_all_task_queues(&db, &acp_manager, Some(&sink)).await
+}
+
+#[tauri::command]
+pub async fn resume_all_task_queues(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<helix_core::activity::GlobalTaskQueueState, String> {
+    let sink = sink_for(&app);
+    helix_core::activity::resume_all_task_queues(&db, &acp_manager, Some(&sink)).await
+}
+
+#[tauri::command]
+pub async fn set_global_task_queue_paused(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    paused: bool,
+) -> Result<helix_core::activity::GlobalTaskQueueState, String> {
+    let sink = sink_for(&app);
+    helix_core::activity::set_global_task_queue_paused(&db, &acp_manager, Some(&sink), paused).await
+}
+
+// Unified Inbox, Notifications & Session Snooze (Phase 2: #24 + #15)
+#[tauri::command]
+pub async fn get_inbox_summary(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<helix_core::activity::InboxSummary, String> {
+    helix_core::activity::get_inbox_summary(&db, &acp_manager).await
+}
+
+#[tauri::command]
+pub async fn list_action_needed_items(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: Option<String>,
+) -> Result<Vec<helix_core::activity::ActionNeededItem>, String> {
+    helix_core::activity::list_action_needed_items(&db, &acp_manager, project_id.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn resolve_permission_action(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    request_id: String,
+    decision: String,
+) -> Result<(), String> {
+    let sink = sink_for(&app);
+    helix_core::activity::resolve_permission_action(
+        &db,
+        &acp_manager,
+        Some(&sink),
+        &request_id,
+        &decision,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn answer_session_question(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    answer: String,
+) -> Result<helix_core::activity::AnswerQuestionResult, String> {
+    let sink = sink_for(&app);
+    helix_core::activity::answer_session_question(
+        &db,
+        &acp_manager,
+        Some(sink),
+        &session_id,
+        &answer,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn reply_to_notification(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    notification_id: String,
+    message: String,
+) -> Result<helix_core::activity::ReplyNotificationResult, String> {
+    let sink = sink_for(&app);
+    helix_core::activity::reply_to_notification(
+        &db,
+        &acp_manager,
+        Some(sink),
+        &notification_id,
+        &message,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn list_notifications(
+    db: State<'_, Db>,
+    filter: Option<helix_core::notifications::ListNotificationsFilter>,
+) -> Result<Vec<helix_core::notifications::Notification>, String> {
+    helix_core::notifications::list_notifications(&db, filter.unwrap_or_default()).await
+}
+
+#[tauri::command]
+pub async fn create_notification(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    input: helix_core::notifications::CreateNotificationInput,
+) -> Result<helix_core::notifications::Notification, String> {
+    let sink = sink_for(&app);
+    let notif = helix_core::notifications::create_notification(&db, Some(&sink), input).await?;
+    if let Some(ref pid) = notif.project_id {
+        helix_core::activity::emit_project_activity_updated(&db, &acp_manager, Some(&sink), pid)
+            .await;
+    }
+    Ok(notif)
+}
+
+#[tauri::command]
+pub async fn mark_notification_read(
+    app: AppHandle,
+    db: State<'_, Db>,
+    id: String,
+) -> Result<helix_core::notifications::Notification, String> {
+    let sink = sink_for(&app);
+    helix_core::notifications::mark_notification_read(&db, Some(&sink), &id).await
+}
+
+#[tauri::command]
+pub async fn mark_all_notifications_read(
+    app: AppHandle,
+    db: State<'_, Db>,
+    project_id: Option<String>,
+) -> Result<u64, String> {
+    let sink = sink_for(&app);
+    helix_core::notifications::mark_all_notifications_read(&db, Some(&sink), project_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn dismiss_notification(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+) -> Result<helix_core::notifications::Notification, String> {
+    let sink = sink_for(&app);
+    helix_core::notifications::dismiss_notification(&db, Some(&acp_manager), Some(&sink), &id).await
+}
+
+#[tauri::command]
+pub async fn dismiss_all_notifications(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: Option<String>,
+) -> Result<u64, String> {
+    let sink = sink_for(&app);
+    helix_core::notifications::dismiss_all_notifications(
+        &db,
+        Some(&acp_manager),
+        Some(&sink),
+        project_id.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn snooze_session(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    snoozed_until: String,
+) -> Result<Session, String> {
+    let parsed_until = chrono::DateTime::parse_from_rfc3339(snoozed_until.trim())
+        .map_err(|e| format!("Invalid snoozed_until RFC3339 timestamp: {}", e))?
+        .with_timezone(&chrono::Utc);
+    let sink = sink_for(&app);
+    helix_core::notifications::snooze_session(
+        &db,
+        &acp_manager,
+        Some(&sink),
+        &session_id,
+        parsed_until,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn unsnooze_session(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<Session, String> {
+    let sink = sink_for(&app);
+    helix_core::notifications::unsnooze_session(&db, &acp_manager, Some(&sink), &session_id).await
 }

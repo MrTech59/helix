@@ -361,6 +361,11 @@ async fn main() {
         Some(state.event_sink.clone()),
     );
     helix_core::task_queue::spawn_task_queue_runner(
+        db.clone(),
+        acp_manager.clone(),
+        Some(state.event_sink.clone()),
+    );
+    helix_core::notifications::spawn_snooze_wake_watcher(
         db,
         acp_manager,
         Some(state.event_sink.clone()),

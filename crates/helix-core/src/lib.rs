@@ -1,4 +1,5 @@
 pub mod acp;
+pub mod activity;
 pub mod app_control;
 pub mod attachments;
 pub mod auth;
@@ -15,6 +16,7 @@ pub mod mcp_oauth_proxy;
 pub mod mcp_proxy;
 pub mod memory;
 pub mod models;
+pub mod notifications;
 pub mod provider_quota;
 pub mod secrets;
 pub mod secrets_mcp;
