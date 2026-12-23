@@ -1031,37 +1031,80 @@ export default function TeamworkDrawer({
                       )}
                     </div>
 
-                    {task.worktree_branch && (
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-[10px]">
-                        <span className="inline-flex items-center gap-1 font-mono text-muted-foreground truncate">
-                          <GitBranch className="h-3 w-3 shrink-0" />
-                          {task.worktree_branch}
-                        </span>
-                        {task.worktree_merged ? (
-                          <span className="text-emerald-500 font-medium">
-                            Merged
-                          </span>
-                        ) : task.status === "completed" ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            className="h-5 px-1.5 text-[10px]"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onMergeWorktree(task.id);
-                            }}
-                          >
-                            <GitMerge className="h-2.5 w-2.5 mr-1" />
-                            Merge
-                          </Button>
-                        ) : isTaskRunning(task.status) ? (
-                          <span className="text-muted-foreground/80">
-                            active branch
-                          </span>
-                        ) : null}
-                      </div>
-                    )}
+                    {task.worktree_branch && (() => {
+                      const hasMergeConflict = Boolean(
+                        !task.worktree_merged && task.worktree_merge_error,
+                      );
+                      return (
+                        <div className="space-y-1.5 pt-1 border-t border-border/50 text-[10px]">
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={cn(
+                                "inline-flex items-center gap-1 font-mono truncate",
+                                hasMergeConflict
+                                  ? "text-red-400"
+                                  : "text-muted-foreground",
+                              )}
+                            >
+                              <GitBranch className="h-3 w-3 shrink-0" />
+                              {task.worktree_branch}
+                            </span>
+                            {task.worktree_merged ? (
+                              <span
+                                data-testid="worktree-merged-badge"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 text-emerald-500 font-medium shrink-0"
+                              >
+                                <CheckCircle2 className="h-2.5 w-2.5" />
+                                Merged
+                              </span>
+                            ) : hasMergeConflict ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-5 px-1.5 text-[10px] shrink-0 border-red-500/45 bg-red-500/15 text-red-300 hover:bg-red-500/25 hover:text-red-200"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onMergeWorktree(task.id);
+                                }}
+                              >
+                                <GitMerge className="h-2.5 w-2.5 mr-1" />
+                                Resolve / Merge
+                              </Button>
+                            ) : task.status === "completed" ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                className="h-5 px-1.5 text-[10px] shrink-0"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onMergeWorktree(task.id);
+                                }}
+                              >
+                                <GitMerge className="h-2.5 w-2.5 mr-1" />
+                                Merge
+                              </Button>
+                            ) : isTaskRunning(task.status) ? (
+                              <span className="text-muted-foreground/80 shrink-0">
+                                active branch
+                              </span>
+                            ) : null}
+                          </div>
+                          {hasMergeConflict && task.worktree_merge_error && (
+                            <div
+                              role="alert"
+                              className="flex items-start gap-1.5 rounded bg-red-500/10 border border-red-500/30 px-2 py-1 text-[11px] text-red-300"
+                            >
+                              <AlertTriangle className="h-3 w-3 text-red-400 shrink-0 mt-0.5" />
+                              <span className="min-w-0 flex-1 leading-snug">
+                                {task.worktree_merge_error}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {task.rework_feedback &&
                       task.status !== "completed" &&
@@ -1301,6 +1344,7 @@ export default function TeamworkDrawer({
           agents={agents}
           workerNodes={workerNodes}
           onUpdateTask={onUpdateTask}
+          onMergeWorktree={onMergeWorktree}
           onClose={() => setInspectedTaskId(null)}
           onOpenWorkerSession={onOpenWorkerSession}
           onOpenWorkspaceFile={onOpenWorkspaceFile}

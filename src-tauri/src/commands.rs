@@ -2801,6 +2801,7 @@ pub async fn retry_teamwork_task(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn update_teamwork_run_config(
     app: AppHandle,
     db: State<'_, Db>,
@@ -2809,6 +2810,7 @@ pub async fn update_teamwork_run_config(
     max_retries: Option<i64>,
     max_parallel_workers: Option<i64>,
     roles: Option<Vec<helix_core::teamwork::TeamRoleConfig>>,
+    auto_merge_worktrees: Option<bool>,
 ) -> Result<helix_core::teamwork::TeamworkRun, String> {
     helix_core::teamwork::engine::update_teamwork_run_config(
         Some(sink_for(&app)),
@@ -2818,6 +2820,7 @@ pub async fn update_teamwork_run_config(
         max_retries,
         max_parallel_workers,
         roles,
+        auto_merge_worktrees,
     )
     .await
 }

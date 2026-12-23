@@ -725,6 +725,7 @@ async fn teamwork_defaults_unlimited_retries_and_update_run_config() {
         Some(-1),
         Some(5),
         None,
+        None,
     )
     .await
     .unwrap();
@@ -821,6 +822,7 @@ fn build_team_generator_prompt_with_current_includes_roles_and_preserves_binding
         max_retries: 10,
         auto_run_plan: false,
         auto_approve_workers: true,
+        auto_merge_worktrees: true,
     };
 
     cfg.roles[0].instructions = "Plan".into();
@@ -1533,6 +1535,7 @@ async fn update_teamwork_run_config_persists_edited_roles() {
         None,
         None,
         Some(edited_roles.clone()),
+        None,
     )
     .await
     .unwrap();

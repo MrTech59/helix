@@ -429,6 +429,7 @@ describe("TeamworkDagGraph", () => {
     expect(onUpdateRunConfig).toHaveBeenCalledWith("run-1", {
       maxRetries: -1,
       maxParallelWorkers: 3,
+      autoMergeWorktrees: true,
     });
   });
 
@@ -867,5 +868,120 @@ describe("TeamworkDagGraph", () => {
     expect(screen.getByText("Worker T1 failed")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /^resume$/i }));
     expect(onResume).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders unmerged Merge button, subtle Merged badge, and conflicted Resolve / Merge alert in DAG cards", () => {
+    const onMerge = vi.fn();
+    const unmergedTask: TeamworkTask = {
+      ...makeTask("1", "T1", "implementer", [], "completed"),
+      title: "Unmerged branch task",
+      use_worktree: true,
+      worktree_branch: "helix-tw-run1-t1",
+      worktree_merged: false,
+      worktree_merge_error: null,
+    };
+    const mergedTask: TeamworkTask = {
+      ...makeTask("2", "T2", "implementer", [], "completed"),
+      title: "Merged branch task",
+      use_worktree: true,
+      worktree_branch: "helix-tw-run1-t2",
+      worktree_merged: true,
+      worktree_merge_error: null,
+    };
+    const conflictedTask: TeamworkTask = {
+      ...makeTask("3", "T3", "implementer", [], "completed"),
+      title: "Conflicted branch task",
+      use_worktree: true,
+      worktree_branch: "helix-tw-run1-t3",
+      worktree_merged: false,
+      worktree_merge_error:
+        "Merge conflict in src/app.ts. Resolve conflicts and click Resolve / Merge.",
+    };
+
+    render(
+      <TeamworkDagGraph
+        run={run}
+        tasks={[unmergedTask, mergedTask, conflictedTask]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={onMerge}
+      />,
+    );
+
+    const t1Card = screen
+      .getByText("Unmerged branch task")
+      .closest("[data-task-key]") as HTMLElement;
+    const t2Card = screen
+      .getByText("Merged branch task")
+      .closest("[data-task-key]") as HTMLElement;
+    const t3Card = screen
+      .getByText("Conflicted branch task")
+      .closest("[data-task-key]") as HTMLElement;
+
+    // T1: unmerged -> actionable Merge button
+    fireEvent.click(within(t1Card).getByRole("button", { name: /^merge$/i }));
+    expect(onMerge).toHaveBeenCalledWith("1");
+
+    // T2: merged -> subtle Merged badge, no Merge button
+    expect(within(t2Card).getByTestId("worktree-merged-badge")).toHaveTextContent(
+      "Merged",
+    );
+    expect(
+      within(t2Card).queryByRole("button", { name: /merge/i }),
+    ).toBeNull();
+
+    // T3: conflicted -> alert message + actionable Resolve / Merge button
+    expect(within(t3Card).getByRole("alert")).toHaveTextContent(
+      /Merge conflict in src\/app\.ts/i,
+    );
+    const resolveBtn = within(t3Card).getByRole("button", {
+      name: /resolve \/ merge/i,
+    });
+    fireEvent.click(resolveBtn);
+    expect(onMerge).toHaveBeenCalledWith("3");
+    // Clicking Resolve / Merge should not open the task inspector modal
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("toggles autoMergeWorktrees in mid-run Run Settings popover", () => {
+    const onUpdateRunConfig = vi.fn();
+    render(
+      <TeamworkDagGraph
+        run={{
+          ...run,
+          status: "running",
+          config_json: JSON.stringify({
+            maxRetries: 10,
+            maxParallelWorkers: 3,
+            autoMergeWorktrees: true,
+          }),
+        }}
+        tasks={[makeTask("1", "T1", "implementer", [], "in_progress")]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onUpdateRunConfig={onUpdateRunConfig}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Run settings" }));
+    const autoMergeSwitch = screen.getByRole("switch", {
+      name: /auto-merge clean worktrees between stages/i,
+    });
+    expect(autoMergeSwitch).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(autoMergeSwitch);
+    expect(autoMergeSwitch).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(screen.getByRole("button", { name: /^apply$/i }));
+    expect(onUpdateRunConfig).toHaveBeenCalledWith("run-1", {
+      maxRetries: 10,
+      maxParallelWorkers: 3,
+      autoMergeWorktrees: false,
+    });
   });
 });

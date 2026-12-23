@@ -1551,6 +1551,7 @@ export const updateTeamworkRunConfig = (
     maxRetries?: number | null;
     maxParallelWorkers?: number | null;
     roles?: TeamRoleConfig[] | null;
+    autoMergeWorktrees?: boolean | null;
   },
 ): Promise<TeamworkRun> =>
   invoke("update_teamwork_run_config", {
@@ -1558,6 +1559,7 @@ export const updateTeamworkRunConfig = (
     maxRetries: patch.maxRetries ?? null,
     maxParallelWorkers: patch.maxParallelWorkers ?? null,
     roles: patch.roles ?? null,
+    autoMergeWorktrees: patch.autoMergeWorktrees ?? null,
   });
 
 export const skipTeamworkTask = (taskId: string): Promise<TeamworkTask> =>

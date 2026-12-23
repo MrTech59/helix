@@ -16,6 +16,7 @@ export interface ParsedTeamworkRunConfig {
   maxRetries: number;
   autoRunPlan: boolean;
   autoApproveWorkers: boolean;
+  autoMergeWorktrees: boolean;
   autoRoles?: boolean;
 }
 
@@ -28,6 +29,7 @@ export function parseTeamworkRunConfig(
     maxRetries: 10,
     autoRunPlan: false,
     autoApproveWorkers: true,
+    autoMergeWorktrees: true,
     autoRoles: false,
   };
   if (!configJson) return defaults;
@@ -45,6 +47,10 @@ export function parseTeamworkRunConfig(
       autoApproveWorkers:
         typeof parsed.autoApproveWorkers === "boolean"
           ? parsed.autoApproveWorkers
+          : true,
+      autoMergeWorktrees:
+        typeof parsed.autoMergeWorktrees === "boolean"
+          ? parsed.autoMergeWorktrees
           : true,
       autoRoles: Boolean(parsed.autoRoles),
     };

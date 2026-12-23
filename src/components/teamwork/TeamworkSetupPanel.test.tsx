@@ -1289,4 +1289,34 @@ describe("TeamworkSetupPanel", () => {
       }),
     );
   });
+
+  it("defaults auto-merge worktrees toggle to enabled and updates config on toggle", () => {
+    const onChangeConfig = vi.fn();
+    render(
+      <TeamworkSetupPanel
+        config={{
+          presetId: null,
+          roles: buildDefaultTeamRoles("a1"),
+          maxParallelWorkers: 3,
+          maxRetries: 2,
+          autoRunPlan: false,
+          autoApproveWorkers: true,
+        }}
+        onChangeConfig={onChangeConfig}
+        presets={[]}
+        agents={[]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const toggle = screen.getByRole("switch", {
+      name: /auto-merge clean worktrees between stages/i,
+    });
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+
+    fireEvent.click(toggle);
+    expect(onChangeConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ autoMergeWorktrees: false }),
+    );
+  });
 });

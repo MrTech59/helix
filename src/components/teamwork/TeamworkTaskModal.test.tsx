@@ -127,4 +127,64 @@ describe("TeamworkTaskModal", () => {
     fireEvent.click(screen.getByRole("option", { name: "Target: Local" }));
     expect(onUpdateTask).toHaveBeenCalledWith("t1", { targetNodeId: null });
   });
+
+  it("renders worktree merge conflict alert, Resolve / Merge action, and Merged badge", () => {
+    const onMerge = vi.fn();
+    const { rerender } = render(
+      <TeamworkTaskModal
+        task={{
+          ...task,
+          status: "completed",
+          use_worktree: true,
+          worktree_branch: "helix-tw-run1-t1",
+          worktree_merged: false,
+          worktree_merge_error: "Conflict in src/api.ts",
+        }}
+        allTasks={[task]}
+        notes={[]}
+        taskStats={null}
+        runConfigJson="{}"
+        agents={[]}
+        onMergeWorktree={onMerge}
+        onClose={vi.fn()}
+        onViewOutput={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /Conflict in src\/api\.ts/i,
+    );
+    const resolveBtns = screen.getAllByRole("button", {
+      name: /resolve \/ merge/i,
+    });
+    fireEvent.click(resolveBtns[0]);
+    expect(onMerge).toHaveBeenCalledWith("t1");
+
+    rerender(
+      <TeamworkTaskModal
+        task={{
+          ...task,
+          status: "completed",
+          use_worktree: true,
+          worktree_branch: "helix-tw-run1-t1",
+          worktree_merged: true,
+          worktree_merge_error: null,
+        }}
+        allTasks={[task]}
+        notes={[]}
+        taskStats={null}
+        runConfigJson="{}"
+        agents={[]}
+        onMergeWorktree={onMerge}
+        onClose={vi.fn()}
+        onViewOutput={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: /merge/i })).toBeNull();
+    expect(screen.getByTestId("worktree-merged-badge")).toHaveTextContent(
+      "Merged",
+    );
+  });
 });

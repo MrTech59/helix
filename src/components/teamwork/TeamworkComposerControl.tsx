@@ -57,6 +57,7 @@ export interface TeamworkDraftConfig {
   maxRetries: number;
   autoRunPlan: boolean;
   autoApproveWorkers: boolean;
+  autoMergeWorktrees?: boolean;
   autoRoles?: boolean;
 }
 

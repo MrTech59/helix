@@ -46,6 +46,8 @@ pub struct TeamPreset {
     pub max_retries: i64,
     pub auto_run_plan: bool,
     pub auto_approve_workers: bool,
+    #[serde(default = "default_auto_merge_worktrees")]
+    pub auto_merge_worktrees: bool,
     pub is_default: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -64,6 +66,8 @@ pub struct TeamworkRunConfig {
     pub auto_run_plan: bool,
     #[serde(default = "default_auto_approve_workers")]
     pub auto_approve_workers: bool,
+    #[serde(default = "default_auto_merge_worktrees")]
+    pub auto_merge_worktrees: bool,
     #[serde(default)]
     pub auto_roles: bool,
     #[serde(default)]
@@ -78,6 +82,7 @@ impl Default for TeamworkRunConfig {
             max_retries: default_max_retries(),
             auto_run_plan: false,
             auto_approve_workers: default_auto_approve_workers(),
+            auto_merge_worktrees: default_auto_merge_worktrees(),
             auto_roles: false,
             inherited_config_options: HashMap::new(),
         }
@@ -93,6 +98,10 @@ fn default_max_retries() -> i64 {
 }
 
 fn default_auto_approve_workers() -> bool {
+    true
+}
+
+fn default_auto_merge_worktrees() -> bool {
     true
 }
 
@@ -135,6 +144,8 @@ pub struct TeamworkTask {
     pub worker_session_id: Option<String>,
     pub worktree_branch: Option<String>,
     pub worktree_merged: bool,
+    #[serde(default)]
+    pub worktree_merge_error: Option<String>,
     pub retry_count: i64,
     pub max_retries: i64,
     pub result_summary: Option<String>,
@@ -233,6 +244,8 @@ pub struct TeamPresetInput {
     pub auto_run_plan: bool,
     #[serde(default = "default_auto_approve_workers")]
     pub auto_approve_workers: bool,
+    #[serde(default = "default_auto_merge_worktrees")]
+    pub auto_merge_worktrees: bool,
     #[serde(default)]
     pub is_default: bool,
 }
@@ -266,6 +279,8 @@ pub struct GeneratedTeamPreset {
     pub auto_run_plan: bool,
     #[serde(default = "default_auto_approve_workers")]
     pub auto_approve_workers: bool,
+    #[serde(default = "default_auto_merge_worktrees")]
+    pub auto_merge_worktrees: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -285,6 +300,8 @@ pub struct StartTeamworkRunInput {
     pub auto_run_plan: Option<bool>,
     #[serde(default)]
     pub auto_approve_workers: Option<bool>,
+    #[serde(default)]
+    pub auto_merge_worktrees: Option<bool>,
     #[serde(default)]
     pub auto_roles: bool,
     #[serde(default)]
@@ -779,11 +796,12 @@ pub fn build_team_generator_prompt_with_current(
                 .collect::<Vec<_>>()
                 .join("\n");
             format!(
-                "\nCurrent team configuration:\n{preset_line}- Guardrails: maxParallelWorkers={}, maxRetries={}, autoRunPlan={}, autoApproveWorkers={}\n- Roles:\n{}\n\nEditing guidance:\n- If the user is asking to update, tweak, or extend this existing team (e.g. add/modify/remove a role or refine instructions), preserve existing `role` keys, unchanged roles, and guardrails unless the user asked to change them.\n- If the user describes a completely new or unrelated workflow, design a fresh team.\n",
+                "\nCurrent team configuration:\n{preset_line}- Guardrails: maxParallelWorkers={}, maxRetries={}, autoRunPlan={}, autoApproveWorkers={}, autoMergeWorktrees={}\n- Roles:\n{}\n\nEditing guidance:\n- If the user is asking to update, tweak, or extend this existing team (e.g. add/modify/remove a role or refine instructions), preserve existing `role` keys, unchanged roles, and guardrails unless the user asked to change them.\n- If the user describes a completely new or unrelated workflow, design a fresh team.\n",
                 cfg.max_parallel_workers,
                 cfg.max_retries,
                 cfg.auto_run_plan,
                 cfg.auto_approve_workers,
+                cfg.auto_merge_worktrees,
                 roles_lines,
             )
         }
@@ -809,6 +827,7 @@ How Helix Agent Teamwork works:
    - `maxRetries`: integer -1..=50 (-1 for unlimited, typically 10)
    - `autoRunPlan`: boolean (usually `false` so the user can review the plan)
    - `autoApproveWorkers`: boolean (usually `true`)
+   - `autoMergeWorktrees`: boolean (usually `true` so clean worktree branches auto-merge before dependent stages)
 
 IMPORTANT: Do NOT invoke any tools, read files, or modify files. Reply ONLY with a single fenced ```json``` code block matching this exact schema:
 ```json
@@ -819,6 +838,7 @@ IMPORTANT: Do NOT invoke any tools, read files, or modify files. Reply ONLY with
   "maxRetries": 10,
   "autoRunPlan": false,
   "autoApproveWorkers": true,
+  "autoMergeWorktrees": true,
   "roles": [
     {{
       "role": "planner",
@@ -1080,6 +1100,8 @@ pub fn parse_generated_team_preset(
     let auto_run_plan = value_bool(&root, &["autoRunPlan", "auto_run_plan"]).unwrap_or(false);
     let auto_approve_workers =
         value_bool(&root, &["autoApproveWorkers", "auto_approve_workers"]).unwrap_or(true);
+    let auto_merge_worktrees =
+        value_bool(&root, &["autoMergeWorktrees", "auto_merge_worktrees"]).unwrap_or(true);
 
     Ok(GeneratedTeamPreset {
         name,
@@ -1089,6 +1111,7 @@ pub fn parse_generated_team_preset(
         max_retries,
         auto_run_plan,
         auto_approve_workers,
+        auto_merge_worktrees,
     })
 }
 
@@ -1181,7 +1204,7 @@ pub async fn create_team_preset(db: &Db, input: TeamPresetInput) -> Result<TeamP
     }
 
     query(
-        "INSERT INTO team_presets (id, name, description, project_id, roles_json, max_parallel_workers, max_retries, auto_run_plan, auto_approve_workers, is_default, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO team_presets (id, name, description, project_id, roles_json, max_parallel_workers, max_retries, auto_run_plan, auto_approve_workers, auto_merge_worktrees, is_default, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&name)
@@ -1192,6 +1215,7 @@ pub async fn create_team_preset(db: &Db, input: TeamPresetInput) -> Result<TeamP
     .bind(max_retries)
     .bind(input.auto_run_plan)
     .bind(input.auto_approve_workers)
+    .bind(input.auto_merge_worktrees)
     .bind(input.is_default)
     .bind(&now)
     .bind(&now)
@@ -1224,7 +1248,7 @@ pub async fn update_team_preset(
     }
 
     let res = query(
-        "UPDATE team_presets SET name = ?, description = ?, project_id = ?, roles_json = ?, max_parallel_workers = ?, max_retries = ?, auto_run_plan = ?, auto_approve_workers = ?, is_default = ?, updated_at = ? WHERE id = ?",
+        "UPDATE team_presets SET name = ?, description = ?, project_id = ?, roles_json = ?, max_parallel_workers = ?, max_retries = ?, auto_run_plan = ?, auto_approve_workers = ?, auto_merge_worktrees = ?, is_default = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&name)
     .bind(&input.description)
@@ -1234,6 +1258,7 @@ pub async fn update_team_preset(
     .bind(max_retries)
     .bind(input.auto_run_plan)
     .bind(input.auto_approve_workers)
+    .bind(input.auto_merge_worktrees)
     .bind(input.is_default)
     .bind(&now)
     .bind(&id)
@@ -1476,7 +1501,8 @@ pub async fn get_teamwork_run_snapshot(
     run_id: String,
 ) -> Result<TeamworkRunSnapshot, String> {
     let run = get_teamwork_run(db, &run_id).await?;
-    let tasks = list_teamwork_tasks(db, &run_id).await?;
+    let mut tasks = list_teamwork_tasks(db, &run_id).await?;
+    let _ = engine::reconcile_run_worktree_merge_status(db, None, &run, &mut tasks).await;
     let notes = list_teamwork_notes(db, &run_id).await?;
     let stats = get_teamwork_run_stats(db, &run_id).await?;
     let artifacts = list_teamwork_run_artifacts(&run_id);

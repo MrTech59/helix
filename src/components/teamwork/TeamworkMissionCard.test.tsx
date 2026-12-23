@@ -494,6 +494,97 @@ describe("TeamworkMissionCard", () => {
     fireEvent.click(screen.getByRole("button", { name: /^resume$/i }));
     expect(onResume).toHaveBeenCalledWith("run-1");
   });
+
+  it("hides all merge buttons and shows a subtle Merged badge when all worktree branches are merged", () => {
+    render(
+      <TeamworkMissionCard
+        run={{ ...baseRun, status: "completed" }}
+        tasks={[
+          {
+            ...baseTasks[0],
+            id: "t1",
+            task_key: "T1",
+            worktree_branch: "helix-tw-run1-t1",
+            worktree_merged: true,
+          },
+          {
+            ...baseTasks[0],
+            id: "t2",
+            task_key: "T2",
+            worktree_branch: "helix-tw-run1-t2",
+            worktree_merged: true,
+          },
+        ]}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: /merge/i })).toBeNull();
+    expect(screen.getByTestId("worktree-all-merged-badge")).toHaveTextContent(
+      /2 branches merged/i,
+    );
+  });
+
+  it("renders merge conflict alert with Resolve / Merge alongside unmerged and merged branches", () => {
+    const onMerge = vi.fn();
+    render(
+      <TeamworkMissionCard
+        run={{
+          ...baseRun,
+          status: "paused",
+          error:
+            "Paused due to worktree merge conflict on T2. Resolve conflicts and merge, then click Resume.",
+        }}
+        tasks={[
+          {
+            ...baseTasks[0],
+            id: "t1",
+            task_key: "T1",
+            worktree_branch: "helix-tw-run1-t1",
+            worktree_merged: true,
+          },
+          {
+            ...baseTasks[0],
+            id: "t2",
+            task_key: "T2",
+            worktree_branch: "helix-tw-run1-t2",
+            worktree_merged: false,
+            worktree_merge_error: "Conflict in src/types.ts",
+          },
+          {
+            ...baseTasks[0],
+            id: "t3",
+            task_key: "T3",
+            worktree_branch: "helix-tw-run1-t3",
+            worktree_merged: false,
+            worktree_merge_error: null,
+          },
+        ]}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onResume={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={onMerge}
+      />,
+    );
+
+    expect(screen.getByText("Worktree merge conflict")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /Conflict in src\/types\.ts/i,
+    );
+    expect(screen.getByTestId("worktree-merged-badge")).toHaveTextContent(
+      "Merged",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /resolve \/ merge/i }));
+    expect(onMerge).toHaveBeenCalledWith("t2");
+
+    fireEvent.click(screen.getByRole("button", { name: /merge branch/i }));
+    expect(onMerge).toHaveBeenCalledWith("t3");
+  });
 });
 
 describe("computeTeamworkCardInsertIndex", () => {

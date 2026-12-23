@@ -984,4 +984,69 @@ describe("TeamworkDrawer", () => {
     fireEvent.click(screen.getByRole("button", { name: /^resume$/i }));
     expect(onResume).toHaveBeenCalledTimes(2);
   });
+
+  it("shows subtle Merged badge for merged branches and conflict alert with Resolve / Merge for conflicted branches", () => {
+    const onMerge = vi.fn();
+    const mergedTask: TeamworkTask = {
+      ...tasks[0],
+      id: "t-merged",
+      task_key: "T1",
+      title: "Merged task",
+      status: "completed",
+      use_worktree: true,
+      worktree_branch: "helix-tw-run1-t1",
+      worktree_merged: true,
+      worktree_merge_error: null,
+    };
+    const conflictedTask: TeamworkTask = {
+      ...tasks[0],
+      id: "t-conflict",
+      task_key: "T2",
+      title: "Conflicted task",
+      status: "completed",
+      use_worktree: true,
+      worktree_branch: "helix-tw-run1-t2",
+      worktree_merged: false,
+      worktree_merge_error: "Conflict in README.md",
+    };
+
+    render(
+      <TeamworkDrawer
+        run={{ ...run, status: "paused" }}
+        tasks={[mergedTask, conflictedTask]}
+        notes={[]}
+        agents={[]}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={onMerge}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    const mergedCard = screen
+      .getByText("Merged task")
+      .closest('[role="button"]') as HTMLElement;
+    expect(
+      within(mergedCard).getByTestId("worktree-merged-badge"),
+    ).toHaveTextContent("Merged");
+    expect(
+      within(mergedCard).queryByRole("button", { name: /merge/i }),
+    ).toBeNull();
+
+    const conflictCard = screen
+      .getByText("Conflicted task")
+      .closest('[role="button"]') as HTMLElement;
+    expect(within(conflictCard).getByRole("alert")).toHaveTextContent(
+      /Conflict in README\.md/i,
+    );
+    fireEvent.click(
+      within(conflictCard).getByRole("button", { name: /resolve \/ merge/i }),
+    );
+    expect(onMerge).toHaveBeenCalledWith("t-conflict");
+  });
 });

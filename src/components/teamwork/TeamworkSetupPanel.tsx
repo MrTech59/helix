@@ -328,7 +328,9 @@ export default function TeamworkSetupPanel({
       activePreset.max_parallel_workers !== config.maxParallelWorkers ||
       activePreset.max_retries !== config.maxRetries ||
       activePreset.auto_run_plan !== config.autoRunPlan ||
-      activePreset.auto_approve_workers !== config.autoApproveWorkers
+      activePreset.auto_approve_workers !== config.autoApproveWorkers ||
+      (activePreset.auto_merge_worktrees ?? true) !==
+        (config.autoMergeWorktrees !== false)
     );
   }, [activePreset, config]);
 
@@ -709,6 +711,7 @@ export default function TeamworkSetupPanel({
       maxRetries: found.max_retries,
       autoRunPlan: found.auto_run_plan,
       autoApproveWorkers: found.auto_approve_workers,
+      autoMergeWorktrees: found.auto_merge_worktrees ?? true,
     });
   };
 
@@ -847,6 +850,7 @@ export default function TeamworkSetupPanel({
           maxRetries: config.maxRetries,
           autoRunPlan: config.autoRunPlan,
           autoApproveWorkers: config.autoApproveWorkers,
+          autoMergeWorktrees: config.autoMergeWorktrees !== false,
           isDefault: false,
         },
         activePreset?.id ?? null,
@@ -877,6 +881,7 @@ export default function TeamworkSetupPanel({
           maxRetries: config.maxRetries,
           autoRunPlan: config.autoRunPlan,
           autoApproveWorkers: config.autoApproveWorkers,
+          autoMergeWorktrees: config.autoMergeWorktrees !== false,
         },
         currentPresetName: activePreset?.name ?? null,
       });
@@ -887,6 +892,7 @@ export default function TeamworkSetupPanel({
         maxRetries: generated.maxRetries,
         autoRunPlan: generated.autoRunPlan,
         autoApproveWorkers: generated.autoApproveWorkers,
+        autoMergeWorktrees: generated.autoMergeWorktrees ?? true,
       });
       setExpandedRoleIdx(null);
       setPresetName(generated.name);
@@ -918,6 +924,7 @@ export default function TeamworkSetupPanel({
           maxRetries: config.maxRetries,
           autoRunPlan: config.autoRunPlan,
           autoApproveWorkers: config.autoApproveWorkers,
+          autoMergeWorktrees: config.autoMergeWorktrees !== false,
           isDefault: false,
         },
         null,
@@ -2023,6 +2030,39 @@ export default function TeamworkSetupPanel({
               className={cn(
                 "inline-block h-3 w-3 transform rounded-full bg-white transition-transform",
                 config.autoApproveWorkers
+                  ? "translate-x-3.5"
+                  : "translate-x-0.5",
+              )}
+            />
+          </button>
+        </label>
+
+        <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
+          <span className="text-muted-foreground">
+            Auto-merge clean worktrees between stages
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={config.autoMergeWorktrees !== false}
+            aria-label="Auto-merge clean worktrees between stages"
+            onClick={() =>
+              onChangeConfig({
+                ...config,
+                autoMergeWorktrees: config.autoMergeWorktrees === false,
+              })
+            }
+            className={cn(
+              "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
+              config.autoMergeWorktrees !== false
+                ? "bg-primary"
+                : "bg-muted-foreground/30",
+            )}
+          >
+            <span
+              className={cn(
+                "inline-block h-3 w-3 transform rounded-full bg-white transition-transform",
+                config.autoMergeWorktrees !== false
                   ? "translate-x-3.5"
                   : "translate-x-0.5",
               )}

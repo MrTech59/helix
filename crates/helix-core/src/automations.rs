@@ -1435,6 +1435,7 @@ async fn execute_automation_run(
             max_retries: None,
             auto_run_plan: Some(true),
             auto_approve_workers: Some(true),
+            auto_merge_worktrees: None,
             auto_roles: automation.team_preset_id.is_none(),
             inherited_config_options: if config_overrides.is_empty() {
                 None

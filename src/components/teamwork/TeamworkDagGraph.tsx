@@ -78,7 +78,11 @@ interface TeamworkDagGraphProps {
   onUpdateTask?: (taskId: string, patch: UpdateTeamworkTaskPatch) => void;
   onUpdateRunConfig?: (
     runId: string,
-    patch: { maxRetries?: number; maxParallelWorkers?: number },
+    patch: {
+      maxRetries?: number;
+      maxParallelWorkers?: number;
+      autoMergeWorktrees?: boolean;
+    },
   ) => void;
 }
 
@@ -218,7 +222,14 @@ function getRolePromoAccent(roleKey: string): RolePromoAccent {
   }
 }
 
-function getCardFrameClass(status: string, accent: RolePromoAccent): string {
+function getCardFrameClass(
+  status: string,
+  accent: RolePromoAccent,
+  hasMergeConflict = false,
+): string {
+  if (hasMergeConflict) {
+    return "border-red-500/60 shadow-[0_0_24px_-6px_rgba(239,68,68,0.4)]";
+  }
   if (status === "rework" || status === "needs_rework") {
     return "border-amber-400/65 shadow-[0_0_24px_-6px_rgba(251,191,36,0.45)]";
   }
@@ -327,6 +338,9 @@ export default function TeamworkDagGraph({
   );
   const [draftMaxParallel, setDraftMaxParallel] = useState<number>(
     parsedRunCfg.maxParallelWorkers,
+  );
+  const [draftAutoMergeWorktrees, setDraftAutoMergeWorktrees] = useState<boolean>(
+    parsedRunCfg.autoMergeWorktrees,
   );
 
   const stages = useMemo(() => computeDagStages(tasks), [tasks]);
@@ -528,6 +542,7 @@ export default function TeamworkDagGraph({
                 onClick={() => {
                   setDraftMaxRetries(parsedRunCfg.maxRetries);
                   setDraftMaxParallel(parsedRunCfg.maxParallelWorkers);
+                  setDraftAutoMergeWorktrees(parsedRunCfg.autoMergeWorktrees);
                   setRunSettingsOpen((v) => !v);
                 }}
               >
@@ -621,6 +636,33 @@ export default function TeamworkDagGraph({
                       </button>
                     </div>
                   </div>
+                  <label className="flex items-center justify-between gap-2 cursor-pointer select-none pt-0.5">
+                    <span className="text-muted-foreground leading-snug">
+                      Auto-merge clean worktrees between stages
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={draftAutoMergeWorktrees}
+                      aria-label="Auto-merge clean worktrees between stages"
+                      onClick={() => setDraftAutoMergeWorktrees((v) => !v)}
+                      className={cn(
+                        "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
+                        draftAutoMergeWorktrees
+                          ? "bg-primary"
+                          : "bg-muted-foreground/30",
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "inline-block h-3 w-3 transform rounded-full bg-white transition-transform",
+                          draftAutoMergeWorktrees
+                            ? "translate-x-3.5"
+                            : "translate-x-0.5",
+                        )}
+                      />
+                    </button>
+                  </label>
                   <div className="flex justify-end gap-1.5 pt-1">
                     <Button
                       type="button"
@@ -639,6 +681,7 @@ export default function TeamworkDagGraph({
                         onUpdateRunConfig?.(run.id, {
                           maxRetries: draftMaxRetries,
                           maxParallelWorkers: draftMaxParallel,
+                          autoMergeWorktrees: draftAutoMergeWorktrees,
                         });
                         setRunSettingsOpen(false);
                       }}
@@ -847,6 +890,11 @@ export default function TeamworkDagGraph({
                   const RoleIcon = roleMeta.Icon;
                   const isBlockedOrFailed =
                     task.status === "blocked" || task.status === "failed";
+                  const hasMergeConflict = Boolean(
+                    task.worktree_branch &&
+                      !task.worktree_merged &&
+                      task.worktree_merge_error,
+                  );
                   const tStats = stats?.byTask?.[task.id];
                   const tMs = (tStats?.llmMs ?? 0) + (tStats?.toolMs ?? 0);
                   const execMeta = resolveTaskExecutionMeta(
@@ -888,7 +936,11 @@ export default function TeamworkDagGraph({
                       }}
                       className={cn(
                         "relative w-full sm:w-[340px] max-w-full flex flex-col justify-between rounded-2xl border bg-card/85 backdrop-blur-sm cursor-pointer hover:bg-card/95 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
-                        getCardFrameClass(task.status, roleAccent),
+                        getCardFrameClass(
+                          task.status,
+                          roleAccent,
+                          hasMergeConflict,
+                        ),
                       )}
                     >
                       {isTaskRunning(task.status) && (
@@ -1032,7 +1084,12 @@ export default function TeamworkDagGraph({
                           {task.worktree_branch && (
                             <div className="inline-flex items-center gap-1.5 ml-auto max-w-full">
                               <span
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-sky-500/30 bg-sky-500/10 text-sky-400 font-mono text-[10px] max-w-[140px] truncate"
+                                className={cn(
+                                  "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border font-mono text-[10px] max-w-[140px] truncate",
+                                  hasMergeConflict
+                                    ? "border-red-500/40 bg-red-500/10 text-red-400"
+                                    : "border-sky-500/30 bg-sky-500/10 text-sky-400",
+                                )}
                                 title={task.worktree_branch}
                               >
                                 <GitBranch className="h-2.5 w-2.5 shrink-0" />
@@ -1041,9 +1098,27 @@ export default function TeamworkDagGraph({
                                 </span>
                               </span>
                               {task.worktree_merged ? (
-                                <span className="text-emerald-500 font-medium shrink-0">
+                                <span
+                                  data-testid="worktree-merged-badge"
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 text-emerald-500 font-medium shrink-0"
+                                >
+                                  <CheckCircle2 className="h-2.5 w-2.5" />
                                   Merged
                                 </span>
+                              ) : hasMergeConflict ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-5 px-1.5 text-[10px] shrink-0 border-red-500/45 bg-red-500/15 text-red-300 hover:bg-red-500/25 hover:text-red-200"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onMergeWorktree(task.id);
+                                  }}
+                                >
+                                  <GitMerge className="h-2.5 w-2.5 mr-1" />
+                                  Resolve / Merge
+                                </Button>
                               ) : task.status === "completed" ? (
                                 <Button
                                   type="button"
@@ -1066,6 +1141,18 @@ export default function TeamworkDagGraph({
                             </div>
                           )}
                         </div>
+
+                        {hasMergeConflict && task.worktree_merge_error && (
+                          <div
+                            role="alert"
+                            className="flex items-start gap-1.5 rounded-lg bg-red-500/10 border border-red-500/30 px-2.5 py-1.5 text-[11px] text-red-300"
+                          >
+                            <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
+                            <span className="min-w-0 flex-1 line-clamp-3 leading-snug">
+                              {task.worktree_merge_error}
+                            </span>
+                          </div>
+                        )}
 
                         {task.rework_feedback &&
                           task.status !== "completed" &&
@@ -1434,6 +1521,7 @@ export default function TeamworkDagGraph({
           workerNodes={workerNodes}
           onClose={() => setInspectedTaskId(null)}
           onUpdateTask={onUpdateTask}
+          onMergeWorktree={onMergeWorktree}
           onOpenWorkerSession={onOpenWorkerSession}
           onOpenWorkspaceFile={onOpenWorkspaceFile}
           onViewOutput={(taskId) => {

@@ -283,12 +283,13 @@ async fn handle_jsonrpc(
                 }));
                 tools.push(json!({
                     "name": "teamwork_update_run_config",
-                    "description": "Update live run configuration such as maxParallelWorkers or maxRetries.",
+                    "description": "Update live run configuration such as maxParallelWorkers, maxRetries, or autoMergeWorktrees.",
                     "inputSchema": {
                         "type": "object",
                         "properties": {
                             "maxParallelWorkers": { "type": "integer" },
-                            "maxRetries": { "type": "integer" }
+                            "maxRetries": { "type": "integer" },
+                            "autoMergeWorktrees": { "type": "boolean" }
                         }
                     }
                 }));
@@ -415,7 +416,9 @@ async fn handle_tool_call(
     match name {
         "teamwork_get_board" => {
             let run = get_teamwork_run(db, run_id).await?;
-            let tasks = list_teamwork_tasks(db, run_id).await?;
+            let mut tasks = list_teamwork_tasks(db, run_id).await?;
+            let _ =
+                super::engine::reconcile_run_worktree_merge_status(db, sink, &run, &mut tasks).await;
             let notes = list_teamwork_notes(db, run_id).await?;
             let recent_notes: Vec<_> = notes.into_iter().rev().take(20).collect();
             Ok(serde_json::to_string_pretty(&json!({
@@ -649,6 +652,7 @@ async fn handle_tool_call(
                 .ok_or_else(|| "Orchestrator manager is not attached to Teamwork MCP".to_string())?;
             let max_retries = args.get("maxRetries").and_then(|v| v.as_i64());
             let max_parallel_workers = args.get("maxParallelWorkers").and_then(|v| v.as_i64());
+            let auto_merge_worktrees = args.get("autoMergeWorktrees").and_then(|v| v.as_bool());
             let updated = super::engine::update_teamwork_run_config(
                 sink.cloned(),
                 db.clone(),
@@ -657,6 +661,7 @@ async fn handle_tool_call(
                 max_retries,
                 max_parallel_workers,
                 None,
+                auto_merge_worktrees,
             )
             .await?;
             Ok(serde_json::to_string_pretty(&json!({

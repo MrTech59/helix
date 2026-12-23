@@ -644,6 +644,10 @@ async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<Te
             .auto_approve_workers
             .or_else(|| preset.as_ref().map(|p| p.auto_approve_workers))
             .unwrap_or(true),
+        auto_merge_worktrees: input
+            .auto_merge_worktrees
+            .or_else(|| preset.as_ref().map(|p| p.auto_merge_worktrees))
+            .unwrap_or(true),
         auto_roles: input.auto_roles,
         inherited_config_options,
     })
@@ -1176,14 +1180,29 @@ pub async fn resume_teamwork_run(
             }
             "failed" | "blocked" => {
                 all_done = false;
-                if let Err(e) = query(
-                    "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, remote_task_id = NULL, updated_at = ? WHERE id = ?",
-                )
-                .bind(&now)
-                .bind(&task.id)
-                .execute(&db)
-                .await
-                {
+                let clear_merge_block = task.status == "blocked"
+                    && task.rework_feedback.as_deref().is_some_and(|fb| {
+                        fb.starts_with("Blocked waiting for worktree merge resolution")
+                            || fb.starts_with("Blocked due to worktree auto-merge error:")
+                    });
+                let res = if clear_merge_block {
+                    query(
+                        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, remote_task_id = NULL, rework_feedback = NULL, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(&now)
+                    .bind(&task.id)
+                    .execute(&db)
+                    .await
+                } else {
+                    query(
+                        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, remote_task_id = NULL, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(&now)
+                    .bind(&task.id)
+                    .execute(&db)
+                    .await
+                };
+                if let Err(e) = res {
                     release_active_run(&acp_manager, &run_id, &run_notify).await;
                     return Err(e.to_string());
                 }
@@ -1656,7 +1675,8 @@ async fn execute_teamwork_dag_inner(
             break;
         };
         let cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
-        let tasks = list_teamwork_tasks(&db, &run_id).await.unwrap_or_default();
+        let mut tasks = list_teamwork_tasks(&db, &run_id).await.unwrap_or_default();
+        let _ = reconcile_run_worktree_merge_status(&db, sink.as_ref(), &run, &mut tasks).await;
 
         if active_task_runs.is_empty()
             && tasks
@@ -1671,6 +1691,52 @@ async fn execute_teamwork_dag_inner(
         for task in ready {
             if active_task_runs.contains_key(&task.id) {
                 continue;
+            }
+            if cfg.auto_merge_worktrees {
+                match auto_merge_upstream_worktrees_for_task(&db, sink.as_ref(), &run, &task).await {
+                    Ok(merge_res) if !merge_res.conflicts.is_empty() => {
+                        let summary = merge_res
+                            .conflicts
+                            .iter()
+                            .map(|(k, msg)| format!("{}: {}", k, msg))
+                            .collect::<Vec<_>>()
+                            .join("; ");
+                        let block_msg = format!(
+                            "Blocked waiting for worktree merge resolution ({})",
+                            summary
+                        );
+                        let now = Utc::now();
+                        let _ = query(
+                            "UPDATE teamwork_tasks SET status = 'blocked', rework_feedback = ?, updated_at = ? WHERE id = ?",
+                        )
+                        .bind(&block_msg)
+                        .bind(&now)
+                        .bind(&task.id)
+                        .execute(&db)
+                        .await;
+                        if let Ok(updated) = get_teamwork_task(&db, &task.id).await {
+                            emit_task_updated(sink.as_ref(), &updated);
+                        }
+                        continue;
+                    }
+                    Err(e) => {
+                        let block_msg = format!("Blocked due to worktree auto-merge error: {}", e);
+                        let now = Utc::now();
+                        let _ = query(
+                            "UPDATE teamwork_tasks SET status = 'blocked', rework_feedback = ?, updated_at = ? WHERE id = ?",
+                        )
+                        .bind(&block_msg)
+                        .bind(&now)
+                        .bind(&task.id)
+                        .execute(&db)
+                        .await;
+                        if let Ok(updated) = get_teamwork_task(&db, &task.id).await {
+                            emit_task_updated(sink.as_ref(), &updated);
+                        }
+                        continue;
+                    }
+                    Ok(_) => {}
+                }
             }
             let now = Utc::now();
             let _ = query("UPDATE teamwork_tasks SET status = 'in_progress', updated_at = ? WHERE id = ?")
@@ -1745,7 +1811,24 @@ async fn execute_teamwork_dag_inner(
                 .iter()
                 .any(|t| t.status == "blocked" || t.status == "failed")
             {
-                let _ = set_run_status(&db, sink.as_ref(), &run_id, "paused", None).await;
+                let conflict_keys: Vec<String> = tasks_after
+                    .iter()
+                    .filter(|t| {
+                        t.worktree_merge_error
+                            .as_deref()
+                            .is_some_and(|s| !s.trim().is_empty())
+                    })
+                    .map(|t| t.task_key.clone())
+                    .collect();
+                let pause_err = if conflict_keys.is_empty() {
+                    None
+                } else {
+                    Some(format!(
+                        "Paused due to worktree merge conflict on {}. Resolve conflicts and merge, then click Resume.",
+                        conflict_keys.join(", ")
+                    ))
+                };
+                let _ = set_run_status(&db, sink.as_ref(), &run_id, "paused", pause_err).await;
             } else {
                 let _ = set_run_status(
                     &db,
@@ -1771,6 +1854,29 @@ async fn execute_teamwork_dag_inner(
                                     .lock()
                                     .await
                                     .remove(&finished_task_id);
+                                if let Ok(done_task) = get_teamwork_task(&db, &finished_task_id).await {
+                                    if done_task.status == "completed" {
+                                        if let Err(err) =
+                                            auto_commit_task_worktree(&db, sink.as_ref(), &finished_task_id)
+                                                .await
+                                        {
+                                            let _ = add_teamwork_note(
+                                                &db,
+                                                sink.as_ref(),
+                                                run_id.clone(),
+                                                Some(finished_task_id.clone()),
+                                                "system".to_string(),
+                                                "Orchestrator".to_string(),
+                                                "status".to_string(),
+                                                format!(
+                                                    "Warning: failed to auto-commit worktree changes for {}: {}",
+                                                    done_task.task_key, err
+                                                ),
+                                            )
+                                            .await;
+                                        }
+                                    }
+                                }
                                 let _ = handle_worker_rework_or_failure(&db, sink.as_ref(), &finished_task_id).await;
                                 if let Ok(stats) = get_teamwork_run_stats(&db, &run_id).await {
                                     emit_stats_updated(sink.as_ref(), &stats);
@@ -1977,7 +2083,7 @@ pub async fn retry_teamwork_task(
     // Update DB to `pending` BEFORE aborting the running worker so `execute_teamwork_dag`
     // immediately sees the task as runnable when the abort wakes its `join_set.join_next()`.
     query(
-        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, updated_at = ? WHERE id = ?",
+        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, worktree_merged = 0, worktree_merge_error = NULL, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&role)
     .bind(&agent)
@@ -2040,6 +2146,7 @@ pub async fn retry_teamwork_task(
     Ok(updated)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn update_teamwork_run_config(
     sink: Option<Arc<dyn EventSink>>,
     db: Db,
@@ -2048,6 +2155,7 @@ pub async fn update_teamwork_run_config(
     max_retries: Option<i64>,
     max_parallel_workers: Option<i64>,
     roles: Option<Vec<TeamRoleConfig>>,
+    auto_merge_worktrees: Option<bool>,
 ) -> Result<TeamworkRun, String> {
     let run = get_teamwork_run(&db, &run_id).await?;
     let mut cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
@@ -2065,6 +2173,9 @@ pub async fn update_teamwork_run_config(
         if !new_roles.is_empty() {
             cfg.roles = new_roles;
         }
+    }
+    if let Some(auto_merge) = auto_merge_worktrees {
+        cfg.auto_merge_worktrees = auto_merge;
     }
 
     let cfg_json = serde_json::to_string(&cfg).map_err(|e| e.to_string())?;
@@ -2293,6 +2404,544 @@ pub async fn skip_teamwork_task(
     Ok(updated)
 }
 
+// ---------------------------------------------------------------------------
+// Worktree auto-commit, auto-merge, conflict handling & ancestry reconciliation
+// ---------------------------------------------------------------------------
+
+fn git_command(working_dir: &str) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(working_dir);
+    if let Some(enriched_path) = crate::acp::transports::enriched_process_path(None) {
+        cmd.env("PATH", enriched_path);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
+pub(crate) async fn resolve_run_working_dir(db: &Db, run: &TeamworkRun) -> Result<String, String> {
+    let parent_session = service::get_session(db, run.session_id.clone()).await?;
+    if let Some(wt) = parent_session
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(wt.to_string());
+    }
+    let working_dir = match parent_session.project_id.as_deref() {
+        Some(pid) => service::get_project(db, pid.to_string())
+            .await
+            .map(|p| p.working_dir)
+            .unwrap_or_else(|_| ".".to_string()),
+        None => ".".to_string(),
+    };
+    Ok(working_dir)
+}
+
+fn find_worktree_path_for_branch(repo_dir: &str, branch: &str) -> Option<String> {
+    if !std::path::Path::new(repo_dir).exists() {
+        return None;
+    }
+    let out = git_command(repo_dir)
+        .args(["worktree", "list", "--porcelain"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let target_ref = format!("refs/heads/{}", branch.trim());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut current_path: Option<String> = None;
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("worktree ") {
+            current_path = Some(rest.trim().to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("branch ") {
+            if rest.trim() == target_ref {
+                if let Some(path) = current_path.clone() {
+                    return Some(path);
+                }
+            }
+        } else if trimmed.is_empty() {
+            current_path = None;
+        }
+    }
+    None
+}
+
+/// Checks real git ancestry (`git merge-base --is-ancestor <branch> HEAD`) in `working_dir`.
+pub fn is_branch_merged_into_head(working_dir: &str, branch: &str) -> bool {
+    let trimmed = branch.trim();
+    if trimmed.is_empty() || working_dir.trim().is_empty() {
+        return false;
+    }
+    if !std::path::Path::new(working_dir).exists() {
+        return false;
+    }
+    git_command(working_dir)
+        .args(["merge-base", "--is-ancestor", trimmed, "HEAD"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// Reconciles `worktree_merged` for completed worktree tasks against real git ancestry
+/// (`git merge-base --is-ancestor <branch> HEAD`), updating both SQLite and the in-memory `tasks`
+/// slice so externally merged branches automatically report `worktree_merged = true`.
+pub async fn reconcile_run_worktree_merge_status(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    run: &TeamworkRun,
+    tasks: &mut [TeamworkTask],
+) -> Result<Vec<String>, String> {
+    let candidates: Vec<(usize, String, String)> = tasks
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, t)| {
+            if t.status != "completed" || t.worktree_merged {
+                return None;
+            }
+            let branch = t
+                .worktree_branch
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            Some((idx, t.id.clone(), branch.to_string()))
+        })
+        .collect();
+
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let working_dir = resolve_run_working_dir(db, run).await?;
+    let wd_for_check = working_dir.clone();
+    let checks = tokio::task::spawn_blocking(move || {
+        candidates
+            .into_iter()
+            .filter_map(|(idx, id, branch)| {
+                if is_branch_merged_into_head(&wd_for_check, &branch) {
+                    Some((idx, id))
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|e| format!("Worktree ancestry check failed: {}", e))?;
+
+    let mut reconciled_keys = Vec::new();
+    let now = Utc::now();
+    for (idx, task_id) in checks {
+        query(
+            "UPDATE teamwork_tasks SET worktree_merged = 1, worktree_merge_error = NULL, updated_at = ? WHERE id = ?",
+        )
+        .bind(&now)
+        .bind(&task_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        if let Some(t) = tasks.get_mut(idx) {
+            t.worktree_merged = true;
+            t.worktree_merge_error = None;
+            t.updated_at = now;
+            reconciled_keys.push(t.task_key.clone());
+            emit_task_updated(sink, t);
+        }
+    }
+
+    Ok(reconciled_keys)
+}
+
+/// Stages and commits any uncommitted changes in a worktree task's working directory onto its
+/// `helix-tw-*` branch. Cleanly no-ops (returns `Ok(false)`) if there is no worktree or no
+/// uncommitted changes.
+pub async fn auto_commit_task_worktree(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    task_id: &str,
+) -> Result<bool, String> {
+    let task = get_teamwork_task(db, task_id).await?;
+    let Some(branch) = task
+        .worktree_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+    else {
+        return Ok(false);
+    };
+
+    let mut worktree_path: Option<String> = None;
+    if let Some(ref wsid) = task.worker_session_id {
+        if let Ok(sess) = service::get_session(db, wsid.clone()).await {
+            worktree_path = sess
+                .worktree_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+        }
+    }
+    if worktree_path.is_none() {
+        if let Ok(run) = get_teamwork_run(db, &task.run_id).await {
+            if let Ok(repo_dir) = resolve_run_working_dir(db, &run).await {
+                worktree_path = find_worktree_path_for_branch(&repo_dir, &branch);
+            }
+        }
+    }
+
+    let Some(wt_dir) = worktree_path.filter(|p| std::path::Path::new(p).exists()) else {
+        return Ok(false);
+    };
+
+    let commit_msg = format!(
+        "chore(teamwork): auto-commit {} ({})",
+        task.task_key,
+        task.title.trim()
+    );
+    let committed = tokio::task::spawn_blocking(move || -> Result<bool, String> {
+        let status_out = git_command(&wt_dir)
+            .args(["status", "--porcelain"])
+            .output()
+            .map_err(|e| format!("Failed to check git status in worktree: {}", e))?;
+        if !status_out.status.success() {
+            return Err(String::from_utf8_lossy(&status_out.stderr).trim().to_string());
+        }
+        if String::from_utf8_lossy(&status_out.stdout).trim().is_empty() {
+            return Ok(false);
+        }
+
+        let add_out = git_command(&wt_dir)
+            .args(["add", "-A"])
+            .output()
+            .map_err(|e| format!("Failed to stage worktree changes: {}", e))?;
+        if !add_out.status.success() {
+            return Err(String::from_utf8_lossy(&add_out.stderr).trim().to_string());
+        }
+
+        // Verify something is actually staged after `git add -A`
+        let cached_out = git_command(&wt_dir)
+            .args(["diff", "--cached", "--quiet"])
+            .output()
+            .map_err(|e| format!("Failed to inspect staged worktree diff: {}", e))?;
+        if cached_out.status.success() {
+            return Ok(false);
+        }
+
+        let commit_out = git_command(&wt_dir)
+            .args(["commit", "-m", &commit_msg])
+            .output()
+            .map_err(|e| format!("Failed to commit worktree changes: {}", e))?;
+        if commit_out.status.success() {
+            return Ok(true);
+        }
+
+        // Fallback if repo/global git identity is not configured
+        let stderr = String::from_utf8_lossy(&commit_out.stderr).trim().to_string();
+        if stderr.to_lowercase().contains("user.name")
+            || stderr.to_lowercase().contains("user.email")
+            || stderr.to_lowercase().contains("please tell me who you are")
+        {
+            let retry_out = git_command(&wt_dir)
+                .args([
+                    "-c",
+                    "user.name=Helix Teamwork",
+                    "-c",
+                    "user.email=teamwork@helix.local",
+                    "commit",
+                    "-m",
+                    &commit_msg,
+                ])
+                .output()
+                .map_err(|e| format!("Failed to commit worktree changes: {}", e))?;
+            if retry_out.status.success() {
+                return Ok(true);
+            }
+            let retry_err = String::from_utf8_lossy(&retry_out.stderr).trim().to_string();
+            return Err(if !retry_err.is_empty() {
+                retry_err
+            } else {
+                String::from_utf8_lossy(&retry_out.stdout).trim().to_string()
+            });
+        }
+
+        let stdout = String::from_utf8_lossy(&commit_out.stdout).trim().to_string();
+        Err(if !stderr.is_empty() { stderr } else { stdout })
+    })
+    .await
+    .map_err(|e| format!("Worktree auto-commit task join error: {}", e))??;
+
+    if committed {
+        let _ = add_teamwork_note(
+            db,
+            sink,
+            task.run_id.clone(),
+            Some(task.id.clone()),
+            "system".to_string(),
+            "Orchestrator".to_string(),
+            "status".to_string(),
+            format!(
+                "Auto-committed uncommitted worktree edits for {} onto branch `{}`.",
+                task.task_key, branch
+            ),
+        )
+        .await;
+    }
+
+    Ok(committed)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeMergeOutcome {
+    Merged { already_merged: bool },
+    Conflict { message: String },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpstreamMergeResult {
+    pub merged_task_keys: Vec<String>,
+    pub conflicts: Vec<(String, String)>,
+}
+
+/// Merges `branch` into `HEAD` in `working_dir` using `git merge --no-ff`.
+/// If `branch` is already an ancestor of `HEAD`, returns `Merged { already_merged: true }`.
+/// On conflict or merge failure, inspects conflicted files and runs `git merge --abort` so no
+/// broken conflict markers remain in the working tree.
+pub fn merge_worktree_branch_into_target(
+    working_dir: &str,
+    branch: &str,
+    commit_msg: &str,
+) -> Result<WorktreeMergeOutcome, String> {
+    if is_branch_merged_into_head(working_dir, branch) {
+        return Ok(WorktreeMergeOutcome::Merged {
+            already_merged: true,
+        });
+    }
+
+    let mut out = git_command(working_dir)
+        .args(["merge", "--no-ff", branch, "-m", commit_msg])
+        .output()
+        .map_err(|e| format!("Failed to run git merge: {}", e))?;
+
+    if out.status.success() {
+        return Ok(WorktreeMergeOutcome::Merged {
+            already_merged: false,
+        });
+    }
+
+    let initial_stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let lower_err = initial_stderr.to_lowercase();
+    if lower_err.contains("user.name")
+        || lower_err.contains("user.email")
+        || lower_err.contains("please tell me who you are")
+    {
+        let _ = git_command(working_dir).args(["merge", "--abort"]).output();
+        out = git_command(working_dir)
+            .args([
+                "-c",
+                "user.name=Helix Teamwork",
+                "-c",
+                "user.email=teamwork@helix.local",
+                "merge",
+                "--no-ff",
+                branch,
+                "-m",
+                commit_msg,
+            ])
+            .output()
+            .map_err(|e| format!("Failed to run git merge: {}", e))?;
+        if out.status.success() {
+            return Ok(WorktreeMergeOutcome::Merged {
+                already_merged: false,
+            });
+        }
+    }
+
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+
+    // Capture conflicted file paths before aborting the merge
+    let conflicted_files: Vec<String> = git_command(working_dir)
+        .args(["diff", "--name-only", "--diff-filter=U"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Always abort cleanly if a merge is in progress so no conflict markers remain
+    let _ = git_command(working_dir).args(["merge", "--abort"]).output();
+
+    let message = if !conflicted_files.is_empty() {
+        format!(
+            "Merge conflict merging branch '{}' (conflicted files: {}). Merge was aborted cleanly; resolve conflicts and merge manually.",
+            branch,
+            conflicted_files.join(", ")
+        )
+    } else {
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        format!("Failed to merge branch '{}': {}", branch, detail)
+    };
+
+    Ok(WorktreeMergeOutcome::Conflict { message })
+}
+
+/// Auto-merges all completed, unmerged upstream dependency worktree branches for `downstream_task`
+/// into the run's target working tree before `downstream_task` launches.
+pub async fn auto_merge_upstream_worktrees_for_task(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    run: &TeamworkRun,
+    downstream_task: &TeamworkTask,
+) -> Result<UpstreamMergeResult, String> {
+    let cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
+    if !cfg.auto_merge_worktrees {
+        return Ok(UpstreamMergeResult::default());
+    }
+
+    let deps: Vec<String> =
+        serde_json::from_str(&downstream_task.depends_on_json).unwrap_or_default();
+    if deps.is_empty() {
+        return Ok(UpstreamMergeResult::default());
+    }
+
+    let all_tasks = list_teamwork_tasks(db, &run.id).await?;
+    let upstream_to_merge: Vec<TeamworkTask> = all_tasks
+        .into_iter()
+        .filter(|t| {
+            deps.iter().any(|d| d == &t.task_key)
+                && t.status == "completed"
+                && !t.worktree_merged
+                && t.worktree_branch
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty())
+        })
+        .collect();
+
+    if upstream_to_merge.is_empty() {
+        return Ok(UpstreamMergeResult::default());
+    }
+
+    let working_dir = resolve_run_working_dir(db, run).await?;
+    let mut result = UpstreamMergeResult::default();
+
+    for up in upstream_to_merge {
+        let branch = up
+            .worktree_branch
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        if branch.is_empty() {
+            continue;
+        }
+
+        // Safety net: ensure any dirty edits in the upstream worktree are committed before merging
+        let _ = auto_commit_task_worktree(db, sink, &up.id).await;
+
+        let wd = working_dir.clone();
+        let br = branch.clone();
+        let commit_msg = format!("Merge teamwork task {} ({})", up.task_key, branch);
+        let outcome = tokio::task::spawn_blocking(move || {
+            merge_worktree_branch_into_target(&wd, &br, &commit_msg)
+        })
+        .await
+        .map_err(|e| format!("Worktree merge task join error: {}", e))??;
+
+        let now = Utc::now();
+        match outcome {
+            WorktreeMergeOutcome::Merged { already_merged } => {
+                query(
+                    "UPDATE teamwork_tasks SET worktree_merged = 1, worktree_merge_error = NULL, updated_at = ? WHERE id = ?",
+                )
+                .bind(&now)
+                .bind(&up.id)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+
+                if let Ok(updated) = get_teamwork_task(db, &up.id).await {
+                    emit_task_updated(sink, &updated);
+                }
+
+                let note_msg = if already_merged {
+                    format!(
+                        "Worktree branch `{}` for {} was already merged into target workspace.",
+                        branch, up.task_key
+                    )
+                } else {
+                    format!(
+                        "Auto-merged worktree branch `{}` for {} into target workspace before starting {}.",
+                        branch, up.task_key, downstream_task.task_key
+                    )
+                };
+                let _ = add_teamwork_note(
+                    db,
+                    sink,
+                    run.id.clone(),
+                    Some(up.id.clone()),
+                    "system".to_string(),
+                    "Orchestrator".to_string(),
+                    "status".to_string(),
+                    note_msg,
+                )
+                .await;
+
+                result.merged_task_keys.push(up.task_key);
+            }
+            WorktreeMergeOutcome::Conflict { message } => {
+                query(
+                    "UPDATE teamwork_tasks SET worktree_merge_error = ?, updated_at = ? WHERE id = ?",
+                )
+                .bind(&message)
+                .bind(&now)
+                .bind(&up.id)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+
+                if let Ok(updated) = get_teamwork_task(db, &up.id).await {
+                    emit_task_updated(sink, &updated);
+                }
+
+                let _ = add_teamwork_note(
+                    db,
+                    sink,
+                    run.id.clone(),
+                    Some(up.id.clone()),
+                    "system".to_string(),
+                    "Orchestrator".to_string(),
+                    "status".to_string(),
+                    format!(
+                        "Merge conflict auto-merging worktree branch `{}` for {} before starting {}: {}",
+                        branch, up.task_key, downstream_task.task_key, message
+                    ),
+                )
+                .await;
+
+                result.conflicts.push((up.task_key, message));
+                break;
+            }
+        }
+    }
+
+    Ok(result)
+}
+
 pub async fn merge_teamwork_task_worktree(
     sink: Option<&Arc<dyn EventSink>>,
     db: &Db,
@@ -2302,64 +2951,95 @@ pub async fn merge_teamwork_task_worktree(
     let branch = task
         .worktree_branch
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| "Task does not have a worktree branch".to_string())?;
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Task does not have a worktree branch".to_string())?
+        .to_string();
+
+    // Ensure any uncommitted edits in the worktree are committed before merging
+    let _ = auto_commit_task_worktree(db, sink, &task_id).await;
 
     let run = get_teamwork_run(db, &task.run_id).await?;
-    let parent_session = service::get_session(db, run.session_id.clone()).await?;
-    let working_dir = match parent_session.project_id.as_deref() {
-        Some(pid) => service::get_project(db, pid.to_string())
+    let working_dir = resolve_run_working_dir(db, &run).await?;
+    let commit_msg = format!("Merge teamwork task {} ({})", task.task_key, branch);
+    let br_clone = branch.clone();
+
+    let outcome = tokio::task::spawn_blocking(move || {
+        merge_worktree_branch_into_target(&working_dir, &br_clone, &commit_msg)
+    })
+    .await
+    .map_err(|e| format!("Worktree merge task join error: {}", e))??;
+
+    let now = Utc::now();
+    match outcome {
+        WorktreeMergeOutcome::Merged { already_merged } => {
+            query(
+                "UPDATE teamwork_tasks SET worktree_merged = 1, worktree_merge_error = NULL, updated_at = ? WHERE id = ?",
+            )
+            .bind(&now)
+            .bind(&task_id)
+            .execute(db)
             .await
-            .map(|p| p.working_dir)
-            .unwrap_or_else(|_| ".".to_string()),
-        None => ".".to_string(),
-    };
+            .map_err(|e| e.to_string())?;
 
-    let mut git_cmd = Command::new("git");
-    git_cmd
-        .current_dir(&working_dir)
-        .args(["merge", "--no-ff", branch, "-m", &format!("Merge teamwork task {} ({})", task.task_key, branch)]);
-    if let Some(enriched_path) = crate::acp::transports::enriched_process_path(None) {
-        git_cmd.env("PATH", enriched_path);
+            let updated = get_teamwork_task(db, &task_id).await?;
+            emit_task_updated(sink, &updated);
+
+            let note_msg = if already_merged {
+                format!(
+                    "Worktree branch `{}` for {} was already merged into target workspace",
+                    branch, task.task_key
+                )
+            } else {
+                format!("Merged worktree branch `{}` for {}", branch, task.task_key)
+            };
+            let _ = add_teamwork_note(
+                db,
+                sink,
+                task.run_id.clone(),
+                Some(task.id.clone()),
+                "user".to_string(),
+                "User".to_string(),
+                "status".to_string(),
+                note_msg,
+            )
+            .await;
+
+            Ok(updated)
+        }
+        WorktreeMergeOutcome::Conflict { message } => {
+            query(
+                "UPDATE teamwork_tasks SET worktree_merge_error = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(&message)
+            .bind(&now)
+            .bind(&task_id)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            if let Ok(updated) = get_teamwork_task(db, &task_id).await {
+                emit_task_updated(sink, &updated);
+            }
+
+            let _ = add_teamwork_note(
+                db,
+                sink,
+                task.run_id.clone(),
+                Some(task.id.clone()),
+                "system".to_string(),
+                "Orchestrator".to_string(),
+                "status".to_string(),
+                format!(
+                    "Merge conflict merging worktree branch `{}` for {}: {}",
+                    branch, task.task_key, message
+                ),
+            )
+            .await;
+
+            Err(message)
+        }
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        git_cmd.creation_flags(0x0800_0000);
-    }
-    let out = git_cmd
-        .output()
-        .map_err(|e| format!("Failed to run git merge: {}", e))?;
-
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        return Err(if !stderr.is_empty() { stderr } else { stdout });
-    }
-
-    query("UPDATE teamwork_tasks SET worktree_merged = 1, updated_at = ? WHERE id = ?")
-        .bind(&Utc::now())
-        .bind(&task_id)
-        .execute(db)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let updated = get_teamwork_task(db, &task_id).await?;
-    emit_task_updated(sink, &updated);
-
-    let _ = add_teamwork_note(
-        db,
-        sink,
-        task.run_id.clone(),
-        Some(task.id.clone()),
-        "user".to_string(),
-        "User".to_string(),
-        "status".to_string(),
-        format!("Merged worktree branch `{}` for {}", branch, task.task_key),
-    )
-    .await;
-
-    Ok(updated)
 }
 
 // Keep unused Message import silenced if not directly referenced

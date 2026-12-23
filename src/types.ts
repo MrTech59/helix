@@ -818,6 +818,7 @@ export interface TeamPreset {
   max_retries: number;
   auto_run_plan: boolean;
   auto_approve_workers: boolean;
+  auto_merge_worktrees?: boolean;
   is_default: boolean;
   created_at: string;
   updated_at: string;
@@ -832,6 +833,7 @@ export interface TeamPresetInput {
   maxRetries?: number;
   autoRunPlan?: boolean;
   autoApproveWorkers?: boolean;
+  autoMergeWorktrees?: boolean;
   isDefault?: boolean;
 }
 
@@ -882,6 +884,7 @@ export interface GenerateTeamPresetInput {
     maxRetries: number;
     autoRunPlan: boolean;
     autoApproveWorkers: boolean;
+    autoMergeWorktrees?: boolean;
   } | null;
   currentPresetName?: string | null;
 }
@@ -894,6 +897,7 @@ export interface GeneratedTeamPreset {
   maxRetries: number;
   autoRunPlan: boolean;
   autoApproveWorkers: boolean;
+  autoMergeWorktrees?: boolean;
 }
 
 export interface TeamworkRunConfig {
@@ -902,6 +906,7 @@ export interface TeamworkRunConfig {
   maxRetries: number;
   autoRunPlan: boolean;
   autoApproveWorkers: boolean;
+  autoMergeWorktrees?: boolean;
 }
 
 export type TeamworkRunStatus =
@@ -952,6 +957,7 @@ export interface TeamworkTask {
   worker_session_id?: string | null;
   worktree_branch?: string | null;
   worktree_merged: boolean;
+  worktree_merge_error?: string | null;
   retry_count: number;
   max_retries: number;
   result_summary?: string | null;
@@ -1024,6 +1030,7 @@ export interface StartTeamworkRunInput {
   maxRetries?: number;
   autoRunPlan?: boolean;
   autoApproveWorkers?: boolean;
+  autoMergeWorktrees?: boolean;
   autoRoles?: boolean;
   inheritedConfigOptions?: Record<string, string>;
 }

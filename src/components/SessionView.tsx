@@ -1334,6 +1334,7 @@ export default function SessionView({
     maxRetries: 10,
     autoRunPlan: false,
     autoApproveWorkers: true,
+    autoMergeWorktrees: true,
     autoRoles: true,
   }));
   const [activeTeamworkRun, setActiveTeamworkRun] = useState<TeamworkRun | null>(null);
@@ -3804,6 +3805,7 @@ export default function SessionView({
         maxRetries: teamworkConfig.maxRetries,
         autoRunPlan: teamworkConfig.autoRunPlan,
         autoApproveWorkers: teamworkConfig.autoApproveWorkers,
+        autoMergeWorktrees: teamworkConfig.autoMergeWorktrees !== false,
         autoRoles: useAutoRoles,
         inheritedConfigOptions,
       });
@@ -6326,9 +6328,15 @@ export default function SessionView({
                   );
                 }}
                 onMergeWorktree={(taskId) => {
-                  void mergeTeamworkTaskWorktree(taskId).catch((e) =>
-                    setError(String(e)),
-                  );
+                  void mergeTeamworkTaskWorktree(taskId)
+                    .then((updated) => {
+                      if (updated) {
+                        setTeamworkTasks((prev) =>
+                          prev.map((t) => (t.id === updated.id ? updated : t)),
+                        );
+                      }
+                    })
+                    .catch((e) => setError(String(e)));
                 }}
               />
             ) : (
@@ -6616,9 +6624,15 @@ export default function SessionView({
                 void cancelTeamworkRun(runId).catch((e) => setError(String(e)));
               }}
               onMergeWorktree={(taskId) => {
-                void mergeTeamworkTaskWorktree(taskId).catch((e) =>
-                  setError(String(e)),
-                );
+                void mergeTeamworkTaskWorktree(taskId)
+                  .then((updated) => {
+                    if (updated) {
+                      setTeamworkTasks((prev) =>
+                        prev.map((t) => (t.id === updated.id ? updated : t)),
+                      );
+                    }
+                  })
+                  .catch((e) => setError(String(e)));
               }}
             />
           ) : null;
@@ -9067,6 +9081,7 @@ export default function SessionView({
                   maxRetries: preset.max_retries,
                   autoRunPlan: preset.auto_run_plan,
                   autoApproveWorkers: preset.auto_approve_workers,
+                  autoMergeWorktrees: preset.auto_merge_worktrees ?? true,
                   autoRoles: false,
                 });
               }}
@@ -9079,6 +9094,7 @@ export default function SessionView({
                   maxRetries: 10,
                   autoRunPlan: false,
                   autoApproveWorkers: true,
+                  autoMergeWorktrees: true,
                   autoRoles: false,
                 });
                 setShowTeamworkSetup(true);
@@ -10218,6 +10234,7 @@ export default function SessionView({
                   maxRetries: teamworkConfig.maxRetries,
                   autoRunPlan: teamworkConfig.autoRunPlan,
                   autoApproveWorkers: teamworkConfig.autoApproveWorkers,
+                  autoMergeWorktrees: teamworkConfig.autoMergeWorktrees !== false,
                   isDefault: false,
                 });
                 setTeamPresets((prev) => [saved, ...prev]);
@@ -10664,6 +10681,8 @@ export default function SessionView({
                       maxRetries: teamworkConfig.maxRetries,
                       autoRunPlan: teamworkConfig.autoRunPlan,
                       autoApproveWorkers: teamworkConfig.autoApproveWorkers,
+                      autoMergeWorktrees:
+                        teamworkConfig.autoMergeWorktrees !== false,
                       autoRoles: useAutoRoles,
                       inheritedConfigOptions,
                     });

@@ -3303,6 +3303,7 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         "update_teamwork_run_config" => {
             let max_retries = args.get("maxRetries").and_then(|v| v.as_i64());
             let max_parallel_workers = args.get("maxParallelWorkers").and_then(|v| v.as_i64());
+            let auto_merge_worktrees = args.get("autoMergeWorktrees").and_then(|v| v.as_bool());
             let roles: Option<Vec<helix_core::teamwork::TeamRoleConfig>> = args
                 .get("roles")
                 .filter(|v| !v.is_null())
@@ -3317,6 +3318,7 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 max_retries,
                 max_parallel_workers,
                 roles,
+                auto_merge_worktrees,
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

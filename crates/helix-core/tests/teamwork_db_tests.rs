@@ -61,6 +61,7 @@ async fn team_presets_crud_and_project_scoping() {
             max_retries: 2,
             auto_run_plan: false,
             auto_approve_workers: false,
+            auto_merge_worktrees: true,
             is_default: true,
         },
     )
@@ -80,6 +81,7 @@ async fn team_presets_crud_and_project_scoping() {
             max_retries: 1,
             auto_run_plan: true,
             auto_approve_workers: true,
+            auto_merge_worktrees: false,
             is_default: false,
         },
     )
@@ -101,6 +103,7 @@ async fn team_presets_crud_and_project_scoping() {
             max_retries: 1,
             auto_run_plan: true,
             auto_approve_workers: true,
+            auto_merge_worktrees: false,
             is_default: false,
         },
     )

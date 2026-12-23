@@ -9,6 +9,7 @@ import {
   Eye,
   FileCode2,
   GitBranch,
+  GitMerge,
   Loader2,
   RotateCcw,
   Server,
@@ -49,6 +50,7 @@ interface TeamworkTaskModalProps {
   onClose: () => void;
   onViewOutput: (taskId: string) => void;
   onUpdateTask?: (taskId: string, patch: UpdateTeamworkTaskPatch) => void;
+  onMergeWorktree?: (taskId: string) => void;
   onOpenWorkerSession?: (sessionId: string) => void;
   onOpenWorkspaceFile?: (path: string) => void;
 }
@@ -167,6 +169,7 @@ export default function TeamworkTaskModal({
   onClose,
   onViewOutput,
   onUpdateTask,
+  onMergeWorktree,
   onOpenWorkerSession,
   onOpenWorkspaceFile,
 }: TeamworkTaskModalProps) {
@@ -223,6 +226,9 @@ export default function TeamworkTaskModal({
   const totalMs = (taskStats?.llmMs ?? 0) + (taskStats?.toolMs ?? 0);
   const isBlockedOrFailed =
     task.status === "blocked" || task.status === "failed";
+  const hasMergeConflict = Boolean(
+    task.worktree_branch && !task.worktree_merged && task.worktree_merge_error,
+  );
 
   const dependencyParts = [`Stage ${stage}`];
   if (deps.length > 0) dependencyParts.push(`After ${deps.join(", ")}`);
@@ -400,6 +406,37 @@ export default function TeamworkTaskModal({
             </section>
           )}
 
+          {hasMergeConflict && task.worktree_merge_error && (
+            <section className="space-y-1.5 pt-4">
+              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-red-400">
+                Worktree Merge Conflict
+              </h3>
+              <div
+                role="alert"
+                className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-red-500/35 bg-red-500/10 p-3 text-xs text-red-200"
+              >
+                <div className="flex items-start gap-2 min-w-0 flex-1">
+                  <AlertTriangle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">
+                    {task.worktree_merge_error}
+                  </span>
+                </div>
+                {onMergeWorktree && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2.5 text-[11px] shrink-0 border-red-500/45 bg-red-500/15 text-red-200 hover:bg-red-500/25"
+                    onClick={() => onMergeWorktree(task.id)}
+                  >
+                    <GitMerge className="h-3 w-3 mr-1.5" />
+                    Resolve / Merge
+                  </Button>
+                )}
+              </div>
+            </section>
+          )}
+
           {task.rework_feedback &&
             task.status !== "completed" &&
             task.status !== "skipped" && (
@@ -495,12 +532,50 @@ export default function TeamworkTaskModal({
 
         {/* Footer */}
         <div className="shrink-0 px-5 py-3 border-t border-border bg-card/50 flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0">
+          <div className="min-w-0 flex items-center gap-2">
             {task.worktree_branch && (
-              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground truncate">
-                <GitBranch className="h-3.5 w-3.5 shrink-0" />
-                {task.worktree_branch}
-              </span>
+              <>
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1.5 font-mono text-[11px] truncate",
+                    hasMergeConflict ? "text-red-400" : "text-muted-foreground",
+                  )}
+                >
+                  <GitBranch className="h-3.5 w-3.5 shrink-0" />
+                  {task.worktree_branch}
+                </span>
+                {task.worktree_merged ? (
+                  <span
+                    data-testid="worktree-merged-badge"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 text-emerald-500 text-[11px] font-medium shrink-0"
+                  >
+                    <CheckCircle2 className="h-3 w-3" />
+                    Merged
+                  </span>
+                ) : hasMergeConflict && onMergeWorktree ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2 text-[11px] shrink-0 border-red-500/45 bg-red-500/15 text-red-200 hover:bg-red-500/25"
+                    onClick={() => onMergeWorktree(task.id)}
+                  >
+                    <GitMerge className="h-3 w-3 mr-1" />
+                    Resolve / Merge
+                  </Button>
+                ) : task.status === "completed" && onMergeWorktree ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    className="h-7 px-2 text-[11px] shrink-0"
+                    onClick={() => onMergeWorktree(task.id)}
+                  >
+                    <GitMerge className="h-3 w-3 mr-1" />
+                    Merge Branch
+                  </Button>
+                ) : null}
+              </>
             )}
           </div>
           <div className="flex items-center gap-2 ml-auto">
