@@ -1626,10 +1626,11 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "update_project" => {
-            let res = service::update_project(
+            let id = str_arg(args, "id")?;
+            let mut res = service::update_project(
                 db,
                 acp,
-                str_arg(args, "id")?,
+                id.clone(),
                 str_arg(args, "name")?,
                 str_arg(args, "description")?,
                 str_arg(args, "instructions")?,
@@ -1639,6 +1640,95 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 opt_str_arg(args, "permissionPolicy"),
             )
             .await?;
+            let lifecycle_status = opt_str_arg(args, "lifecycleStatus");
+            let pinned = opt_bool_arg(args, "pinned")?;
+            let group_name = if args.get("groupName").is_some() {
+                Some(opt_str_arg(args, "groupName"))
+            } else {
+                None
+            };
+            let sort_order = args.get("sortOrder").and_then(|v| v.as_i64());
+            let accent_color = if args.get("accentColor").is_some() {
+                Some(opt_str_arg(args, "accentColor"))
+            } else {
+                None
+            };
+            if lifecycle_status.is_some()
+                || pinned.is_some()
+                || group_name.is_some()
+                || sort_order.is_some()
+                || accent_color.is_some()
+            {
+                res = service::update_project_metadata(
+                    db,
+                    acp,
+                    Some(&state.event_sink),
+                    id,
+                    helix_core::models::UpdateProjectMetadataInput {
+                        lifecycle_status,
+                        pinned,
+                        group_name,
+                        sort_order,
+                        accent_color,
+                    },
+                )
+                .await?;
+            } else {
+                helix_core::activity::emit_project_activity_updated(
+                    db,
+                    acp,
+                    Some(&state.event_sink),
+                    &res.id,
+                )
+                .await;
+            }
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_project_metadata" => {
+            let id = str_arg(args, "id")?;
+            let input: helix_core::models::UpdateProjectMetadataInput = json_arg(args, "input")?;
+            let res = service::update_project_metadata(
+                db,
+                acp,
+                Some(&state.event_sink),
+                id,
+                input,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "set_project_lifecycle_status" => {
+            let id = str_arg(args, "id")?;
+            let lifecycle_status = str_arg(args, "lifecycleStatus")?;
+            let res = service::set_project_lifecycle_status(
+                db,
+                acp,
+                Some(&state.event_sink),
+                id,
+                lifecycle_status,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "set_project_pinned" => {
+            let id = str_arg(args, "id")?;
+            let pinned = bool_arg(args, "pinned")?;
+            let res =
+                service::set_project_pinned(db, acp, Some(&state.event_sink), id, pinned).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "set_project_group" => {
+            let id = str_arg(args, "id")?;
+            let group_name = opt_str_arg(args, "groupName");
+            let res =
+                service::set_project_group(db, acp, Some(&state.event_sink), id, group_name)
+                    .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "reorder_projects" => {
+            let project_ids: Vec<String> = json_arg(args, "projectIds")?;
+            let res =
+                service::reorder_projects(db, acp, Some(&state.event_sink), project_ids).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "delete_project" => {
@@ -2143,14 +2233,36 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(Value::Null)
         }
         "respond_permission" => {
+            let request_id = str_arg(args, "requestId")?;
+            let project_id = acp
+                .pending_permissions
+                .lock()
+                .await
+                .get(&request_id)
+                .and_then(|p| p.project_id.clone());
             service::respond_permission(
                 db,
                 acp,
-                str_arg(args, "requestId")?,
+                request_id,
                 opt_str_arg(args, "optionId"),
                 opt_str_arg(args, "scope"),
             )
             .await?;
+            helix_core::notifications::emit_inbox_updated(
+                Some(&state.event_sink),
+                "permission_resolved",
+                project_id.as_deref(),
+                None,
+            );
+            if let Some(pid) = project_id {
+                helix_core::activity::emit_project_activity_updated(
+                    db,
+                    acp,
+                    Some(&state.event_sink),
+                    &pid,
+                )
+                .await;
+            }
             Ok(Value::Null)
         }
         "cancel_prompt" => {
@@ -3127,6 +3239,13 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let res =
                 helix_core::task_queue::update_project_task_queue_config(db, &project_id, input)
                     .await?;
+            helix_core::activity::emit_project_activity_updated(
+                db,
+                acp,
+                Some(&state.event_sink),
+                &project_id,
+            )
+            .await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "list_queued_tasks" => {
@@ -3146,6 +3265,13 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 input,
             )
             .await?;
+            helix_core::activity::emit_project_activity_updated(
+                db,
+                acp,
+                Some(&state.event_sink),
+                &res.project_id,
+            )
+            .await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "create_queued_task_from_issue" => {
@@ -3158,6 +3284,13 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 input,
             )
             .await?;
+            helix_core::activity::emit_project_activity_updated(
+                db,
+                acp,
+                Some(&state.event_sink),
+                &res.project_id,
+            )
+            .await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "update_queued_task" => {
@@ -3170,10 +3303,31 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 input,
             )
             .await?;
+            helix_core::activity::emit_project_activity_updated(
+                db,
+                acp,
+                Some(&state.event_sink),
+                &res.project_id,
+            )
+            .await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "delete_queued_task" => {
-            helix_core::task_queue::delete_queued_task(db, &str_arg(args, "id")?).await?;
+            let id = str_arg(args, "id")?;
+            let project_id = helix_core::task_queue::get_queued_task(db, &id)
+                .await
+                .ok()
+                .map(|t| t.project_id);
+            helix_core::task_queue::delete_queued_task(db, &id).await?;
+            if let Some(pid) = project_id {
+                helix_core::activity::emit_project_activity_updated(
+                    db,
+                    acp,
+                    Some(&state.event_sink),
+                    &pid,
+                )
+                .await;
+            }
             Ok(Value::Null)
         }
         "retry_queued_task" => {
@@ -3183,6 +3337,13 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 &str_arg(args, "id")?,
             )
             .await?;
+            helix_core::activity::emit_project_activity_updated(
+                db,
+                acp,
+                Some(&state.event_sink),
+                &res.project_id,
+            )
+            .await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "cancel_queued_task" => {
@@ -3192,6 +3353,13 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 &str_arg(args, "id")?,
             )
             .await?;
+            helix_core::activity::emit_project_activity_updated(
+                db,
+                acp,
+                Some(&state.event_sink),
+                &res.project_id,
+            )
+            .await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "get_queued_task_diff" => {
@@ -3208,6 +3376,13 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 merge_worktree,
             )
             .await?;
+            helix_core::activity::emit_project_activity_updated(
+                db,
+                acp,
+                Some(&state.event_sink),
+                &res.project_id,
+            )
+            .await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "link_queued_task_pr" => {
@@ -3222,6 +3397,13 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 mark_done,
             )
             .await?;
+            helix_core::activity::emit_project_activity_updated(
+                db,
+                acp,
+                Some(&state.event_sink),
+                &res.project_id,
+            )
+            .await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "process_task_queue_now" => {
@@ -3232,6 +3414,216 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 Some(state.event_sink.clone()),
                 project_id,
                 true,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        // Project Activity Rollup & Cross-Project Task Queue (Mission Control)
+        "get_project_activity_rollup" => {
+            let res = helix_core::activity::get_project_activity_rollup(db, acp).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_project_activity_summary" => {
+            let project_id = str_arg(args, "projectId")?;
+            let res =
+                helix_core::activity::get_project_activity_summary(db, acp, &project_id).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_all_queued_tasks" => {
+            let statuses: Option<Vec<String>> = match args.get("statuses") {
+                Some(v) if !v.is_null() => {
+                    Some(serde_json::from_value(v.clone()).map_err(|e| e.to_string())?)
+                }
+                _ => None,
+            };
+            let project_id = opt_str_arg(args, "projectId");
+            let res =
+                helix_core::activity::list_all_queued_tasks(db, statuses, project_id).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_global_task_queue_state" => {
+            let res = helix_core::activity::get_global_task_queue_state(db).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "pause_all_task_queues" => {
+            let res = helix_core::activity::pause_all_task_queues(
+                db,
+                acp,
+                Some(&state.event_sink),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "resume_all_task_queues" => {
+            let res = helix_core::activity::resume_all_task_queues(
+                db,
+                acp,
+                Some(&state.event_sink),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "set_global_task_queue_paused" => {
+            let paused = bool_arg(args, "paused")?;
+            let res = helix_core::activity::set_global_task_queue_paused(
+                db,
+                acp,
+                Some(&state.event_sink),
+                paused,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        // Unified Inbox, Notifications & Session Snooze (Phase 2: #24 + #15)
+        "get_inbox_summary" => {
+            let res = helix_core::activity::get_inbox_summary(db, acp).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_action_needed_items" => {
+            let project_id = opt_str_arg(args, "projectId");
+            let res = helix_core::activity::list_action_needed_items(
+                db,
+                acp,
+                project_id.as_deref(),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "resolve_permission_action" => {
+            let request_id = str_arg(args, "requestId")?;
+            let decision = str_arg(args, "decision")?;
+            helix_core::activity::resolve_permission_action(
+                db,
+                acp,
+                Some(&state.event_sink),
+                &request_id,
+                &decision,
+            )
+            .await?;
+            Ok(Value::Null)
+        }
+        "answer_session_question" => {
+            let session_id = str_arg(args, "sessionId")?;
+            let answer = str_arg(args, "answer")?;
+            let res = helix_core::activity::answer_session_question(
+                db,
+                acp,
+                sink,
+                &session_id,
+                &answer,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "reply_to_notification" => {
+            let notification_id = str_arg(args, "notificationId")?;
+            let message = str_arg(args, "message")?;
+            let res = helix_core::activity::reply_to_notification(
+                db,
+                acp,
+                sink,
+                &notification_id,
+                &message,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_notifications" => {
+            let filter: helix_core::notifications::ListNotificationsFilter =
+                match args.get("filter") {
+                    Some(v) if !v.is_null() => {
+                        serde_json::from_value(v.clone()).map_err(|e| e.to_string())?
+                    }
+                    _ => serde_json::from_value(args.clone()).unwrap_or_default(),
+                };
+            let res = helix_core::notifications::list_notifications(db, filter).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "create_notification" => {
+            let input: helix_core::notifications::CreateNotificationInput =
+                json_arg(args, "input")?;
+            let res = helix_core::notifications::create_notification(
+                db,
+                Some(&state.event_sink),
+                input,
+            )
+            .await?;
+            if let Some(ref pid) = res.project_id {
+                helix_core::activity::emit_project_activity_updated(
+                    db,
+                    acp,
+                    Some(&state.event_sink),
+                    pid,
+                )
+                .await;
+            }
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "mark_notification_read" => {
+            let id = str_arg(args, "id")?;
+            let res = helix_core::notifications::mark_notification_read(
+                db,
+                Some(&state.event_sink),
+                &id,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "mark_all_notifications_read" => {
+            let project_id = opt_str_arg(args, "projectId");
+            let res = helix_core::notifications::mark_all_notifications_read(
+                db,
+                Some(&state.event_sink),
+                project_id.as_deref(),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "dismiss_notification" => {
+            let id = str_arg(args, "id")?;
+            let res = helix_core::notifications::dismiss_notification(
+                db,
+                Some(acp),
+                Some(&state.event_sink),
+                &id,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "dismiss_all_notifications" => {
+            let project_id = opt_str_arg(args, "projectId");
+            let res = helix_core::notifications::dismiss_all_notifications(
+                db,
+                Some(acp),
+                Some(&state.event_sink),
+                project_id.as_deref(),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "snooze_session" => {
+            let session_id = str_arg(args, "sessionId")?;
+            let snoozed_until_str = str_arg(args, "snoozedUntil")?;
+            let parsed_until = chrono::DateTime::parse_from_rfc3339(snoozed_until_str.trim())
+                .map_err(|e| format!("Invalid snoozedUntil RFC3339 timestamp: {}", e))?
+                .with_timezone(&chrono::Utc);
+            let res = helix_core::notifications::snooze_session(
+                db,
+                acp,
+                Some(&state.event_sink),
+                &session_id,
+                parsed_until,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "unsnooze_session" => {
+            let session_id = str_arg(args, "sessionId")?;
+            let res = helix_core::notifications::unsnooze_session(
+                db,
+                acp,
+                Some(&state.event_sink),
+                &session_id,
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

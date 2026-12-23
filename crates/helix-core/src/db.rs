@@ -811,3 +811,108 @@ pub async fn set_session_tags(
     tx.commit().await.map_err(|e| e.to_string())?;
     list_tags_for_session(db, session_id).await
 }
+
+// ---------------------------------------------------------------------------
+// Project Mission Control Metadata & Ordering
+// ---------------------------------------------------------------------------
+
+fn normalize_optional_trimmed(value: Option<String>) -> Option<String> {
+    value
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub async fn get_project_lifecycle_status(db: &Db, project_id: &str) -> Result<String, String> {
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT lifecycle_status FROM projects WHERE id = ?")
+            .bind(project_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    Ok(status.unwrap_or_else(|| crate::models::PROJECT_LIFECYCLE_ACTIVE.to_string()))
+}
+
+pub async fn is_project_active(db: &Db, project_id: &str) -> Result<bool, String> {
+    let status = get_project_lifecycle_status(db, project_id).await?;
+    Ok(status == crate::models::PROJECT_LIFECYCLE_ACTIVE)
+}
+
+pub async fn update_project_metadata(
+    db: &Db,
+    project_id: &str,
+    input: crate::models::UpdateProjectMetadataInput,
+) -> Result<crate::models::Project, String> {
+    let existing = sqlx::query_as::<_, crate::models::Project>(
+        "SELECT * FROM projects WHERE id = ?",
+    )
+    .bind(project_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| format!("Project '{}' not found", project_id))?;
+
+    let lifecycle_status = match input.lifecycle_status {
+        Some(ref raw) => crate::models::normalize_project_lifecycle_status(raw)?,
+        None => existing.lifecycle_status,
+    };
+    let pinned = input.pinned.unwrap_or(existing.pinned);
+    let group_name = match input.group_name {
+        Some(opt) => normalize_optional_trimmed(opt),
+        None => existing.group_name,
+    };
+    let sort_order = input.sort_order.unwrap_or(existing.sort_order);
+    let accent_color = match input.accent_color {
+        Some(opt) => normalize_optional_trimmed(opt),
+        None => existing.accent_color,
+    };
+
+    let now = chrono::Utc::now();
+    sqlx::query(
+        "UPDATE projects
+         SET lifecycle_status = ?, pinned = ?, group_name = ?, sort_order = ?, accent_color = ?, updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(&lifecycle_status)
+    .bind(pinned)
+    .bind(&group_name)
+    .bind(sort_order)
+    .bind(&accent_color)
+    .bind(now)
+    .bind(project_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    sqlx::query_as::<_, crate::models::Project>("SELECT * FROM projects WHERE id = ?")
+        .bind(project_id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn reorder_projects(
+    db: &Db,
+    project_ids: &[String],
+) -> Result<Vec<crate::models::Project>, String> {
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    for (idx, project_id) in project_ids.iter().enumerate() {
+        let trimmed = project_id.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        sqlx::query("UPDATE projects SET sort_order = ? WHERE id = ?")
+            .bind(idx as i64)
+            .bind(trimmed)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+
+    sqlx::query_as::<_, crate::models::Project>(
+        "SELECT * FROM projects ORDER BY pinned DESC, sort_order ASC, updated_at DESC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())
+}

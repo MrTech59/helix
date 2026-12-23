@@ -614,11 +614,29 @@ pub async fn request_inline_approval(
         request_id.clone(),
         PendingPermission {
             session_id: sid.to_string(),
-            project_id,
+            project_id: project_id.clone(),
             tool_name: tool_name.to_string(),
             event_payload: event_payload.clone(),
             tx,
         },
+    );
+
+    let parent_sid_for_wake = event_payload
+        .get("parentSessionId")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let _ = crate::notifications::auto_wake_snoozed_session_on_permission(
+        ctx.db,
+        Some(sink),
+        sid,
+        parent_sid_for_wake.as_deref(),
+    )
+    .await;
+    crate::notifications::emit_inbox_updated(
+        Some(sink),
+        "permission_requested",
+        project_id.as_deref(),
+        Some(sid),
     );
 
     emit_console(

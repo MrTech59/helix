@@ -998,14 +998,20 @@ pub async fn reconcile_interrupted_automation_runs(db: &Db) -> Result<u64, Strin
 
 /// Atomically claim all enabled automations whose `next_run_at <= now_utc`
 /// by advancing their `next_run_at` to the next scheduled tick.
+/// Automations attached to a project whose `lifecycle_status != 'active'`
+/// (`paused` or `archived`) are non-destructively skipped without modifying their config.
 pub async fn claim_due_automations(
     db: &Db,
     now_utc: DateTime<Utc>,
 ) -> Result<Vec<Automation>, String> {
     let candidates = query_as::<_, Automation>(
-        "SELECT * FROM automations
-         WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?
-         ORDER BY next_run_at ASC",
+        "SELECT a.* FROM automations a
+         LEFT JOIN projects p ON p.id = a.project_id
+         WHERE a.enabled = 1
+           AND a.next_run_at IS NOT NULL
+           AND a.next_run_at <= ?
+           AND (a.project_id IS NULL OR COALESCE(p.lifecycle_status, 'active') = 'active')
+         ORDER BY a.next_run_at ASC",
     )
     .bind(&now_utc)
     .fetch_all(db)

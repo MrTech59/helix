@@ -305,6 +305,11 @@ pub fn run() {
                     acp_manager.clone(),
                     Some(shared_event_sink.clone()),
                 );
+                helix_core::notifications::spawn_snooze_wake_watcher(
+                    pool.clone(),
+                    acp_manager.clone(),
+                    Some(shared_event_sink.clone()),
+                );
 
                 let embedded_server = remote_server::EmbeddedServerManager::default();
                 let cfg = remote_server::load_config(&pool).await;
@@ -414,6 +419,11 @@ pub fn run() {
             commands::list_projects,
             commands::get_project,
             commands::update_project,
+            commands::update_project_metadata,
+            commands::set_project_lifecycle_status,
+            commands::set_project_pinned,
+            commands::set_project_group,
+            commands::reorder_projects,
             commands::delete_project,
             commands::create_skill,
             commands::list_skills_for_project,
@@ -760,6 +770,26 @@ pub fn run() {
             commands::approve_queued_task,
             commands::link_queued_task_pr,
             commands::process_task_queue_now,
+            commands::get_project_activity_rollup,
+            commands::get_project_activity_summary,
+            commands::list_all_queued_tasks,
+            commands::get_global_task_queue_state,
+            commands::pause_all_task_queues,
+            commands::resume_all_task_queues,
+            commands::set_global_task_queue_paused,
+            commands::get_inbox_summary,
+            commands::list_action_needed_items,
+            commands::resolve_permission_action,
+            commands::answer_session_question,
+            commands::reply_to_notification,
+            commands::list_notifications,
+            commands::create_notification,
+            commands::mark_notification_read,
+            commands::mark_all_notifications_read,
+            commands::dismiss_notification,
+            commands::dismiss_all_notifications,
+            commands::snooze_session,
+            commands::unsnooze_session,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -24,6 +24,24 @@ pub const TASK_STATUS_NEEDS_REVIEW: &str = "needs_review";
 pub const TASK_STATUS_DONE: &str = "done";
 pub const TASK_STATUS_FAILED: &str = "failed";
 pub const TASK_STATUS_CANCELLED: &str = "cancelled";
+pub const TASK_QUEUE_GLOBAL_PAUSED_SETTING: &str = "task_queue_global_paused";
+
+pub async fn is_global_task_queue_paused(db: &Db) -> bool {
+    service::get_app_setting(db, TASK_QUEUE_GLOBAL_PAUSED_SETTING)
+        .await
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"))
+        .unwrap_or(false)
+}
+
+pub async fn set_global_task_queue_paused(db: &Db, paused: bool) -> Result<bool, String> {
+    service::set_app_setting(
+        db,
+        TASK_QUEUE_GLOBAL_PAUSED_SETTING,
+        if paused { "true" } else { "false" },
+    )
+    .await?;
+    Ok(paused)
+}
 
 const QUEUE_POLL_INTERVAL_SECS: u64 = 5;
 const TASK_EXECUTION_TIMEOUT_SECS: u64 = 3600;
@@ -1528,6 +1546,8 @@ async fn execute_claimed_task(
 }
 
 /// Claim and spawn up to available concurrency slots for a specific project (or all projects with queued tasks).
+/// Non-destructively skips projects where `lifecycle_status != 'active'` when auto-starting
+/// (or running a global tick), and respects the global pause flag when `!ignore_auto_start`.
 pub async fn process_task_queue_tick(
     db: Db,
     acp_manager: Arc<AcpSessionManager>,
@@ -1535,6 +1555,11 @@ pub async fn process_task_queue_tick(
     only_project_id: Option<String>,
     ignore_auto_start: bool,
 ) -> Result<Vec<QueuedTask>, String> {
+    if !ignore_auto_start && is_global_task_queue_paused(&db).await {
+        return Ok(Vec::new());
+    }
+
+    let is_global_tick = only_project_id.is_none();
     let project_ids: Vec<String> = if let Some(pid) = only_project_id {
         vec![pid]
     } else {
@@ -1551,6 +1576,9 @@ pub async fn process_task_queue_tick(
     let mut started = Vec::new();
 
     for pid in project_ids {
+        if (!ignore_auto_start || is_global_tick) && !crate::db::is_project_active(&db, &pid).await? {
+            continue;
+        }
         let cfg = get_project_task_queue_config(&db, &pid).await?;
         if !ignore_auto_start && !cfg.auto_start {
             continue;
@@ -1559,13 +1587,29 @@ pub async fn process_task_queue_tick(
             match claim_next_queued_task(&db, &pid, &claimer_id, cfg.max_concurrency).await? {
                 Some(task) => {
                     emit_task_updated(sink.as_ref(), &task);
+                    crate::activity::emit_project_activity_updated(
+                        &db,
+                        &acp_manager,
+                        sink.as_ref(),
+                        &pid,
+                    )
+                    .await;
                     started.push(task.clone());
                     let task_id = task.id.clone();
                     let db_c = db.clone();
                     let acp_c = acp_manager.clone();
                     let sink_c = sink.clone();
                     let handle = tokio::spawn(async move {
-                        execute_claimed_task(db_c, acp_c, sink_c, task).await;
+                        let pid_c = task.project_id.clone();
+                        execute_claimed_task(db_c.clone(), acp_c.clone(), sink_c.clone(), task)
+                            .await;
+                        crate::activity::emit_project_activity_updated(
+                            &db_c,
+                            &acp_c,
+                            sink_c.as_ref(),
+                            &pid_c,
+                        )
+                        .await;
                     });
                     register_task_handle(&task_id, handle.abort_handle());
                 }
