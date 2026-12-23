@@ -166,7 +166,7 @@ fn detect_executable_from_candidates_finds_existing_file() {
 }
 
 #[test]
-fn list_workspace_files_includes_all_nested_hidden_and_ignored_files() {
+fn list_workspace_files_includes_hidden_and_deep_but_excludes_ignored_dirs() {
     let tmp_dir = std::env::temp_dir().join(format!(
         "helix-workspace-files-test-{}",
         std::process::id()

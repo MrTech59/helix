@@ -9525,9 +9525,19 @@ pub async fn read_session_workspace_file_for_download_with_secrets(
 
     let local_err = match resolve_workspace_path_with_fallback(&cwd, fallback_project_dir, &path, false) {
         Ok(canonical) => {
+            let meta = std::fs::metadata(&canonical)
+                .map_err(|e| format!("Failed to stat '{}': {}", path, e))?;
+            let size_bytes = meta.len();
+            if size_bytes > MAX_DOWNLOAD_BYTES {
+                return Err(format!(
+                    "File '{}' is too large to download ({} bytes, max {} bytes)",
+                    path,
+                    size_bytes,
+                    MAX_DOWNLOAD_BYTES
+                ));
+            }
             let raw_bytes = std::fs::read(&canonical)
                 .map_err(|e| format!("Failed to read '{}': {}", path, e))?;
-            let size_bytes = raw_bytes.len() as u64;
             let name = canonical
                 .file_name()
                 .and_then(|n| n.to_str())
