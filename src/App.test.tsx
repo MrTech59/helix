@@ -152,9 +152,9 @@ vi.mock("./api", () => ({
   getCustomThemes: vi.fn().mockResolvedValue([]),
   saveCustomThemes: vi.fn().mockImplementation(async (themes) => themes),
   exportCustomThemes: vi.fn().mockResolvedValue({
-    saved_path: "",
-    file_name: "",
-    size_bytes: 0,
+    savedPath: "",
+    fileName: "",
+    sizeBytes: 0,
   }),
   getUiPreferences: vi.fn(),
   getUiSettings: vi.fn(),

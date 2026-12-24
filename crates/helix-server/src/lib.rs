@@ -2658,6 +2658,10 @@ async fn dispatch_command_core(
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "export_custom_themes" => {
+            let themes = service::get_custom_themes(db).await;
+            Ok(serde_json::to_value(themes).map_err(|e| e.to_string())?)
+        }
         "read_workspace_file_for_download_for_dir" => {
             let res = service::read_workspace_file_for_download_for_dir(
                 &str_arg(args, "dir")?,

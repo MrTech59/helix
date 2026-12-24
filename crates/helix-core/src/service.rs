@@ -9177,20 +9177,6 @@ pub fn list_workspace_files(
     query_str: Option<&str>,
     limit: usize,
 ) -> Vec<String> {
-    // Directories that are never listed by default: VCS metadata, build outputs,
-    // and dependency directories. These are large and noisy and are not useful in
-    // the workspace file browser or @-mention autocomplete. Dotfiles and hidden
-    // config directories (e.g. `.github`, `.env`) are still traversed.
-    const IGNORED_DIRS: &[&str] = &[
-        ".git",
-        "node_modules",
-        "target",
-        "dist",
-        ".next",
-        "build",
-        "__pycache__",
-        ".venv",
-    ];
     let root = std::path::PathBuf::from(working_dir);
     if !root.is_dir() {
         return Vec::new();
@@ -9231,7 +9217,7 @@ pub fn list_workspace_files(
                 let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                     continue;
                 };
-                if IGNORED_DIRS.contains(&name) {
+                if IGNORED_WORKSPACE_DIRS.contains(&name) {
                     continue;
                 }
                 subdirs.push(path);
@@ -10700,21 +10686,9 @@ pub async fn read_session_workspace_file_for_download_with_secrets(
 
     let local_err = match resolve_workspace_path_with_fallback(&cwd, fallback_project_dir, &path, false) {
         Ok(canonical) => {
-            // Enforce the 200 MB cap on local workspace downloads so files over
-            // the limit are rejected before being read into memory + base64.
-            let meta = std::fs::metadata(&canonical)
-                .map_err(|e| format!("Failed to stat '{}': {}", path, e))?;
-            let size_bytes = meta.len();
-            if size_bytes > MAX_DOWNLOAD_BYTES {
-                return Err(format!(
-                    "File '{}' is too large to download ({} bytes, max {} bytes)",
-                    path,
-                    size_bytes,
-                    MAX_DOWNLOAD_BYTES
-                ));
-            }
             let raw_bytes = std::fs::read(&canonical)
                 .map_err(|e| format!("Failed to read '{}': {}", path, e))?;
+            let size_bytes = raw_bytes.len() as u64;
             let name = canonical
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -15454,6 +15428,25 @@ pub async fn export_custom_themes(
     let bytes = serde_json::to_vec_pretty(&payload)
         .map_err(|e| format!("Failed to serialize themes: {}", e))?;
     write_bytes_to_dir_unique("helix-custom-themes.json", &bytes, dest_dir)
+}
+
+/// Export a single custom theme to a JSON file in `dest_dir`. The filename is
+/// derived from the theme name. Returns the saved path and file name.
+pub async fn export_single_custom_theme(
+    theme_name: &str,
+    json_payload: &[u8],
+    dest_dir: &std::path::Path,
+) -> Result<crate::service::SavedDownloadResult, String> {
+    let safe_name = theme_name
+        .replace(|c: char| !c.is_alphanumeric() && c != ' ', "_")
+        .trim()
+        .replace(' ', "_");
+    let file_name = if safe_name.is_empty() {
+        "custom-theme.json".to_string()
+    } else {
+        format!("{}.json", safe_name)
+    };
+    write_bytes_to_dir_unique(&file_name, json_payload, dest_dir)
 }
 
 /// Read a theme export JSON file and return the list of themes it contains,

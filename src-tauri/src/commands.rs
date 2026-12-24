@@ -1745,6 +1745,20 @@ pub async fn export_custom_themes(
 }
 
 #[tauri::command]
+pub async fn export_single_custom_theme(
+    app: AppHandle,
+    db: State<'_, Db>,
+    theme_name: String,
+    json_payload: Vec<u8>,
+) -> Result<service::SavedDownloadResult, String> {
+    let downloads_dir = app
+        .path()
+        .download_dir()
+        .map_err(|e| format!("Failed to locate Downloads folder: {}", e))?;
+    service::export_single_custom_theme(&theme_name, &json_payload, &downloads_dir).await
+}
+
+#[tauri::command]
 pub async fn preview_custom_themes_import(
     file_path: String,
 ) -> Result<Vec<helix_core::theme_ai::CustomThemeRecord>, String> {

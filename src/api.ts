@@ -2327,8 +2327,14 @@ export const generateCustomTheme = (
   input: GenerateCustomThemeInput,
 ): Promise<GeneratedCustomTheme> => invoke("generate_custom_theme", { input });
 
-export const exportCustomThemes = (): Promise<import("./types").SavedDownloadResult> =>
-  invoke("export_custom_themes");
+export const exportCustomThemes = async (): Promise<import("./types").SavedDownloadResult | CustomTheme[]> => {
+  if (isLocalBackend()) {
+    return invoke("export_custom_themes");
+  }
+  // Remote/web backend: fetch themes and let the client do a Blob download.
+  const themes = await invoke<CustomTheme[]>("export_custom_themes");
+  return themes;
+};
 
 export const previewCustomThemesImport = (
   filePath: string,
@@ -2337,6 +2343,12 @@ export const previewCustomThemesImport = (
 export const importCustomThemes = (
   themes: CustomTheme[],
 ): Promise<CustomTheme[]> => invoke("import_custom_themes", { themes });
+
+export const exportSingleCustomTheme = (
+  themeName: string,
+  jsonPayload: string,
+): Promise<import("./types").SavedDownloadResult> =>
+  invoke("export_single_custom_theme", { themeName, jsonPayload });
 
 // On-Disk History Importers (Claude Code, Codex, Gemini CLI)
 export const discoverExternalSessions = (params?: {

@@ -10,6 +10,7 @@ import {
   Check,
   Copy,
   Download,
+  Loader2,
   Monitor,
   Moon,
   Pencil,
@@ -55,8 +56,10 @@ import {
   type ThemePresetId,
 } from "../themes";
 import { cn } from "../lib/utils";
+import { isLocalBackend } from "../backend";
 import {
   exportCustomThemes,
+  exportSingleCustomTheme,
   importCustomThemes,
   previewCustomThemesImport,
 } from "../api";
@@ -392,6 +395,10 @@ export default function AppearanceSettingsPanel({
   const [selectedImportIds, setSelectedImportIds] = useState<Set<string>>(
     new Set(),
   );
+  const [exportMessage, setExportMessage] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [importMessage, setImportMessage] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
   useEffect(() => {
     setPolarityChoice(null);
   }, [appearance.colorMode]);
@@ -533,19 +540,96 @@ export default function AppearanceSettingsPanel({
   const handleExportThemes = async () => {
     if (customThemes.length === 0) return;
     setExporting(true);
+    setExportMessage(null);
+    setExportError(null);
     try {
       const result = await exportCustomThemes();
-      // eslint-disable-next-line no-console
-      console.info(
-        `Exported ${customThemes.length} custom theme(s) to ${result.saved_path}`,
-      );
+      if ("savedPath" in result) {
+        // Local/Tauri backend: file was saved to disk.
+        setExportMessage(
+          `Exported ${customThemes.length} custom theme(s) to ${result.savedPath}`,
+        );
+      } else {
+        // Remote/web backend: themes returned as array, trigger client-side Blob download.
+        const themes = result as CustomTheme[];
+        const payload = JSON.stringify(
+          {
+            version: 1,
+            exported_at: new Date().toISOString(),
+            themes,
+          },
+          null,
+          2,
+        );
+        const blob = new Blob([payload], {
+          type: "application/json",
+        });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "helix-custom-themes.json";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+        setExportMessage(
+          `Exported ${themes.length} custom theme(s) to helix-custom-themes.json`,
+        );
+      }
     } catch (err) {
-      // eslint-disable-next-line no-console
-      console.error("Failed to export custom themes", err);
-      alert(
-        `Failed to export custom themes: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
+      setExportError(
+        err instanceof Error ? err.message : String(err),
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleExportSingleTheme = async (theme: CustomTheme) => {
+    setExporting(true);
+    setExportMessage(null);
+    setExportError(null);
+    try {
+      if (isLocalBackend()) {
+        // Local/Tauri backend: write single-theme JSON to Downloads.
+        const payload = JSON.stringify(
+          {
+            version: 1,
+            exported_at: new Date().toISOString(),
+            themes: [theme],
+          },
+          null,
+          2,
+        );
+        const result = await exportSingleCustomTheme(theme.name, payload);
+        setExportMessage(
+          `Exported "${theme.name}" to ${result.savedPath}`,
+        );
+      } else {
+        // Remote/web backend: client-side Blob download.
+        const payload = JSON.stringify(
+          {
+            version: 1,
+            exported_at: new Date().toISOString(),
+            themes: [theme],
+          },
+          null,
+          2,
+        );
+        const blob = new Blob([payload], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `${theme.name.replace(/[^a-z0-9]/gi, "_")}.json`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+        setExportMessage(`Exported "${theme.name}".`);
+      }
+    } catch (err) {
+      setExportError(
+        err instanceof Error ? err.message : String(err),
       );
     } finally {
       setExporting(false);
@@ -578,12 +662,8 @@ export default function AppearanceSettingsPanel({
       setSelectedImportIds(new Set(themes.map((t) => t.id)));
       setImportDialogOpen(true);
     } catch (err) {
-      // eslint-disable-next-line no-console
-      console.error("Failed to preview themes for import", err);
-      alert(
-        `Failed to read themes file: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
+      setImportError(
+        err instanceof Error ? err.message : String(err),
       );
     }
   };
@@ -612,19 +692,15 @@ export default function AppearanceSettingsPanel({
     }
     setImportDialogOpen(false);
     setImporting(true);
+    setImportMessage(null);
+    setImportError(null);
     try {
       const toImport = importPreview.filter((t) => selectedImportIds.has(t.id));
       await importCustomThemes(toImport);
-      // eslint-disable-next-line no-console
-      console.info(`Imported ${toImport.length} custom theme(s)`);
-      alert(`Imported ${toImport.length} custom theme(s).`);
+      setImportMessage(`Imported ${toImport.length} custom theme(s).`);
     } catch (err) {
-      // eslint-disable-next-line no-console
-      console.error("Failed to import custom themes", err);
-      alert(
-        `Failed to import custom themes: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
+      setImportError(
+        err instanceof Error ? err.message : String(err),
       );
     } finally {
       setImporting(false);
@@ -735,101 +811,77 @@ export default function AppearanceSettingsPanel({
               </span>
             )}
           </div>
-          {visibleCustomThemes.length > 0 && (
-            <>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={atCustomThemeLimit || exporting}
-                onClick={openCreateCustomTheme}
-                className="h-7 px-2.5 text-xs shrink-0"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                New theme
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={handleExportThemes}
-                disabled={exporting}
-                className="h-7 px-2.5 text-xs shrink-0"
-              >
-                {exporting ? (
-                  <>
-                    <span className="flex items-center gap-1">
-                      <svg
-                        className="animate-spin h-3.5 w-3.5"
-                        xmlns="http://www.w3.org/2000/svg"
-                        fill="none"
-                        viewBox="0 0 24 24"
-                      >
-                        <circle
-                          className="opacity-25"
-                          cx="12"
-                          cy="12"
-                          r="10"
-                          stroke="currentColor"
-                          strokeWidth="4"
-                        ></circle>
-                        <path
-                          className="opacity-75"
-                          fill="currentColor"
-                          d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                        ></path>
-                      </svg>
-                      Exporting…
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <Download className="h-3.5 w-3.5" />
-                    Export themes
-                  </>
-                )}
-              </Button>
-            </>
-          )}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={handleImportClick}
-            disabled={importing}
-            className="h-7 px-2.5 text-xs shrink-0 ml-2"
-          >
-            {importing ? (
-              <span className="flex items-center gap-1">
-                <svg
-                  className="animate-spin h-3.5 w-3.5"
-                  xmlns="http://www.w3.org/2000/svg"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                >
-                  <circle
-                    className="opacity-25"
-                    cx="12"
-                    cy="12"
-                    r="10"
-                    stroke="currentColor"
-                    strokeWidth="4"
-                  ></circle>
-                  <path
-                    className="opacity-75"
-                    fill="currentColor"
-                    d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                  ></path>
-                </svg>
-                Importing…
-              </span>
-            ) : (
+          <div className="flex items-center gap-1.5 shrink-0">
+            {customThemes.length > 0 && (
               <>
-                <Upload className="h-3.5 w-3.5" />
-                Import themes
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={atCustomThemeLimit || exporting}
+                  onClick={openCreateCustomTheme}
+                  className="h-7 px-2.5 text-xs shrink-0"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  New theme
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleExportThemes}
+                  disabled={exporting}
+                  className="h-7 px-2.5 text-xs shrink-0"
+                >
+                  {exporting ? (
+                    <Loader2 className="animate-spin h-3.5 w-3.5" />
+                  ) : (
+                    <>
+                      <Download className="h-3.5 w-3.5" />
+                      Export themes
+                    </>
+                  )}
+                </Button>
               </>
             )}
-          </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={handleImportClick}
+              disabled={importing}
+              className="h-7 px-2.5 text-xs shrink-0"
+            >
+              {importing ? (
+                <Loader2 className="animate-spin h-3.5 w-3.5" />
+              ) : (
+                <>
+                  <Upload className="h-3.5 w-3.5" />
+                  Import themes
+                </>
+              )}
+            </Button>
+          </div>
+          {exportMessage && (
+            <div className="mb-2 p-2 rounded-md border border-green-200 bg-green-50 text-green-800 text-xs">
+              {exportMessage}
+            </div>
+          )}
+          {exportError && (
+            <div className="mb-2 p-2 rounded-md border border-red-200 bg-red-50 text-red-800 text-xs">
+              {exportError}
+            </div>
+          )}
+          {importMessage && (
+            <div className="mb-2 p-2 rounded-md border border-green-200 bg-green-50 text-green-800 text-xs">
+              {importMessage}
+            </div>
+          )}
+          {importError && (
+            <div className="mb-2 p-2 rounded-md border border-red-200 bg-red-50 text-red-800 text-xs">
+              {importError}
+            </div>
+          )}
         </div>
 
         {visibleCustomThemes.length === 0 ? (
@@ -949,6 +1001,20 @@ export default function AppearanceSettingsPanel({
                         className="h-7 w-7"
                       >
                         <Copy className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Export ${theme.name}`}
+                        title={`Export ${theme.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleExportSingleTheme(theme);
+                        }}
+                        className="h-7 w-7"
+                      >
+                        <Download className="h-3.5 w-3.5" />
                       </Button>
                       <Button
                         type="button"
