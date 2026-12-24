@@ -209,6 +209,7 @@ pub struct AcpSessionManager {
         TokioMutex<Option<Arc<crate::notifications::mcp::NotificationsMcpServer>>>,
     pub provider_quota: Arc<crate::provider_quota::ProviderQuotaService>,
     pub pending_messages: Arc<crate::pending_messages::PendingMessageStore>,
+    pub connector_manager: Arc<crate::connectors::ConnectorManager>,
 }
 
 impl Default for AcpSessionManager {
@@ -266,6 +267,7 @@ impl Default for AcpSessionManager {
             notifications_mcp: TokioMutex::new(None),
             provider_quota: Arc::new(crate::provider_quota::ProviderQuotaService::default()),
             pending_messages: Arc::new(crate::pending_messages::PendingMessageStore::default()),
+            connector_manager: Arc::new(crate::connectors::ConnectorManager::default()),
         }
     }
 }
@@ -2170,6 +2172,77 @@ async fn evict_agent_clients(acp_manager: &AcpSessionManager, agent_id: &str) {
     }
 }
 
+/// Reset a session's underlying ACP context window in-place while preserving message history.
+/// Evicts the cached ACP client, clears `acp_session_id`, inserts a `context_reset` divider
+/// message, and emits `session-updated` + `prompt-update` (`stop`) so open UI views refresh live.
+pub async fn reset_session_context(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: &str,
+    divider_label: &str,
+) -> Result<Session, String> {
+    let stale_client = {
+        let mut map = acp_manager.sessions.lock().await;
+        acp_manager.clear_session_memory_versions(session_id);
+        map.remove(session_id).map(|cached| cached.client)
+    };
+    if let Some(client) = stale_client {
+        let _ = client.close().await;
+    }
+
+    let now = Utc::now();
+    query(
+        "UPDATE sessions
+         SET acp_session_id = NULL,
+             pending_context_mode = NULL,
+             pending_context_payload = NULL,
+             updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(now)
+    .bind(session_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let divider_id = Uuid::new_v4().to_string();
+    let label = if divider_label.trim().is_empty() {
+        "Context cleared — fresh AI session"
+    } else {
+        divider_label.trim()
+    };
+    query(
+        "INSERT INTO messages (id, session_id, role, content, created_at)
+         VALUES (?, ?, 'context_reset', ?, ?)",
+    )
+    .bind(&divider_id)
+    .bind(session_id)
+    .bind(label)
+    .bind(now)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let updated = fetch_session(db, session_id).await?;
+    emit_event(sink.as_ref(), "session-updated", updated.clone());
+    emit_event(
+        sink.as_ref(),
+        "prompt-update",
+        PromptUpdateEvent {
+            session_id: session_id.to_string(),
+            update: PromptUpdate::Stop {
+                stop_reason: "context_reset".to_string(),
+                steps: None,
+                llm_ms: None,
+                tool_ms: None,
+                ttft_ms: None,
+            },
+        },
+    );
+    Ok(updated)
+}
+
 pub async fn update_agent_connection(
     db: &Db,
     acp_manager: &AcpSessionManager,
@@ -3803,6 +3876,8 @@ async fn ensure_acp_session(
         &agent.default_config_options,
         project.as_ref().map(|p| p.default_config_options.as_str()),
     );
+    let connector_defaults =
+        crate::connectors::get_connector_default_config_options_for_session(db, session_id).await;
     let session_overrides = acp_manager
         .session_config_overrides
         .lock()
@@ -3811,6 +3886,9 @@ async fn ensure_acp_session(
         .cloned()
         .unwrap_or_default();
     let mut effective_config: HashMap<String, String> = merged_defaults.into_iter().collect();
+    for (k, v) in connector_defaults {
+        effective_config.insert(k, v);
+    }
     for (k, v) in session_overrides {
         effective_config.insert(k, v);
     }
@@ -3995,12 +4073,17 @@ pub async fn connect_acp_session(
     let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent.config);
 
     let mut options = probe_agent_config_options(db, acp_manager, agent_id.clone(), Some(cwd)).await?;
-    let merged_defaults: HashMap<String, String> = merge_default_config_options(
+    let mut merged_defaults: HashMap<String, String> = merge_default_config_options(
         &agent.default_config_options,
         project.as_ref().map(|p| p.default_config_options.as_str()),
     )
     .into_iter()
     .collect();
+    for (k, v) in
+        crate::connectors::get_connector_default_config_options_for_session(db, &session_id).await
+    {
+        merged_defaults.insert(k, v);
+    }
     apply_config_option_values(&mut options, &merged_defaults);
 
     if let Some(overrides) = acp_manager
@@ -4287,12 +4370,17 @@ pub async fn set_session_config_option(
     let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent.config);
 
     let mut options = probe_agent_config_options(db, acp_manager, agent_id, Some(cwd)).await?;
-    let merged_defaults: HashMap<String, String> = merge_default_config_options(
+    let mut merged_defaults: HashMap<String, String> = merge_default_config_options(
         &agent.default_config_options,
         project.as_ref().map(|p| p.default_config_options.as_str()),
     )
     .into_iter()
     .collect();
+    for (k, v) in
+        crate::connectors::get_connector_default_config_options_for_session(db, &session_id).await
+    {
+        merged_defaults.insert(k, v);
+    }
     apply_config_option_values(&mut options, &merged_defaults);
 
     if let Some(overrides) = acp_manager
@@ -4520,6 +4608,14 @@ pub async fn respond_permission(
             }
         }
         let _ = pending.tx.send(option_id);
+        let conn_mgr = Arc::clone(&acp_manager.connector_manager);
+        let req_id_sync = request_id.clone();
+        let scope_sync = scope.clone();
+        tokio::spawn(async move {
+            conn_mgr
+                .on_permission_resolved(&req_id_sync, is_allow, scope_sync.as_deref(), "Helix")
+                .await;
+        });
     }
     Ok(())
 }
@@ -6704,6 +6800,27 @@ async fn send_prompt_inner(
                     }
                 } else if get_quick_chat_permission_policy(&db_pool).await == "allow_all" {
                     auto_reason = Some("quick chat policy (allow_all)");
+                }
+                if auto_reason.is_none() && deny_reason.is_none() {
+                    if let Some(conn_policy) =
+                        crate::connectors::get_connector_policy_for_session(&db_pool, &session_id_perm)
+                            .await
+                    {
+                        match conn_policy.as_str() {
+                            "allow-all" | "allow_all" | "auto-approve" | "auto_approve" => {
+                                auto_reason = Some("connector policy (allow-all)");
+                            }
+                            "deny-all" | "deny_all" => {
+                                deny_reason = Some("connector policy (deny-all)");
+                            }
+                            "safe" => {
+                                if is_read_only_tool(kind.as_deref(), &tool_key) {
+                                    auto_reason = Some("connector policy (safe read-only)");
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                 }
                 if let Some(reason) = deny_reason {
                     emit_console(
@@ -15210,7 +15327,8 @@ pub async fn resolve_app_control_mcp_descriptor(
     supports_mcp_http: bool,
 ) -> Option<Value> {
     let app_ctrl_cfg = crate::app_control::load_app_control_config(db).await;
-    if !app_ctrl_cfg.enabled {
+    let is_dispatcher = crate::connectors::is_dispatcher_session(db, session_id).await;
+    if !app_ctrl_cfg.enabled && !is_dispatcher {
         return None;
     }
 
@@ -16151,8 +16269,12 @@ pub async fn list_secrets(
     let metas = secret_store.list_secrets(db).await?;
     let agents = list_agent_connections(db).await.unwrap_or_default();
     let mcps = list_mcp_servers(db).await.unwrap_or_default();
+    let connectors = crate::connectors::list_connectors(db)
+        .await
+        .unwrap_or_default();
 
     let mut usage: HashMap<String, Vec<String>> = HashMap::new();
+    let mut usage_by_id: HashMap<String, Vec<String>> = HashMap::new();
     for agent in agents {
         for r in crate::secrets::extract_secret_refs(&agent.config) {
             usage
@@ -16169,13 +16291,36 @@ pub async fn list_secrets(
                 .push(format!("MCP: {}", mcp.name));
         }
     }
+    for conn in connectors {
+        if let Some(ref secret_ref) = conn.token_secret_id {
+            let trimmed = secret_ref.trim();
+            if !trimmed.is_empty() {
+                let label = format!("Connector: {}", conn.name);
+                usage_by_id
+                    .entry(trimmed.to_string())
+                    .or_default()
+                    .push(label.clone());
+                usage
+                    .entry(trimmed.to_ascii_lowercase())
+                    .or_default()
+                    .push(label);
+            }
+        }
+    }
 
     Ok(metas
         .into_iter()
         .map(|m| {
-            let used_by = usage
+            let mut used_by = usage
                 .remove(&m.name.to_ascii_lowercase())
                 .unwrap_or_default();
+            if let Some(id_refs) = usage_by_id.remove(&m.id) {
+                for r in id_refs {
+                    if !used_by.contains(&r) {
+                        used_by.push(r);
+                    }
+                }
+            }
             SecretSummary {
                 id: m.id,
                 name: m.name,

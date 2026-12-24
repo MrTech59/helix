@@ -429,6 +429,45 @@ impl SecretStore {
         Ok(())
     }
 
+    pub async fn get_secret_metadata_by_id(
+        &self,
+        db: &Db,
+        id: &str,
+    ) -> Result<Option<SecretMetadata>, String> {
+        query_as::<_, SecretMetadata>(
+            "SELECT id, name, description, created_at, updated_at FROM secrets WHERE id = ?",
+        )
+        .bind(id.trim())
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())
+    }
+
+    pub async fn get_secret_value_by_id(
+        &self,
+        db: &Db,
+        id: &str,
+    ) -> Result<Option<Zeroizing<String>>, String> {
+        let row: Option<(Vec<u8>, Vec<u8>)> =
+            query_as("SELECT ciphertext, nonce FROM secrets WHERE id = ?")
+                .bind(id.trim())
+                .fetch_optional(db)
+                .await
+                .map_err(|e| e.to_string())?;
+
+        match row {
+            Some((ciphertext, nonce)) => Ok(Some(self.decrypt(&ciphertext, &nonce).map_err(|e| {
+                format!(
+                    "{} for secret id '{}' (active key backend: {})",
+                    e,
+                    id.trim(),
+                    self.source.label()
+                )
+            })?)),
+            None => Ok(None),
+        }
+    }
+
     pub async fn get_secret_metadata_by_name(
         &self,
         db: &Db,

@@ -4501,6 +4501,7 @@ function App() {
             <UnifiedInboxView
               key={activeBackendId}
               projects={projects}
+              sessions={allSessions}
               initialSummary={inboxSummary}
               onOpenSession={(sid, pid) => void handleOpenSessionById(sid, pid)}
               onOpenMissionControlTaskQueue={openMissionControlTaskQueue}

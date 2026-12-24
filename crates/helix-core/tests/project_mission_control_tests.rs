@@ -283,6 +283,8 @@ async fn lifecycle_gating_non_destructively_skips_paused_and_archived_automation
                 source_issue_key: None,
                 source_issue_url: None,
                 source_issue_title: None,
+                origin_connector_id: None,
+                origin_platform: None,
             },
         )
         .await
@@ -330,6 +332,8 @@ async fn lifecycle_gating_non_destructively_skips_paused_and_archived_automation
             source_issue_key: None,
             source_issue_url: None,
             source_issue_title: None,
+            origin_connector_id: None,
+            origin_platform: None,
         },
     )
     .await
@@ -426,6 +430,8 @@ async fn activity_rollup_health_states_cross_project_queue_and_events() {
             source_issue_key: None,
             source_issue_url: None,
             source_issue_title: None,
+            origin_connector_id: None,
+            origin_platform: None,
         },
     )
     .await
@@ -473,6 +479,8 @@ async fn activity_rollup_health_states_cross_project_queue_and_events() {
             source_issue_key: None,
             source_issue_url: None,
             source_issue_title: None,
+            origin_connector_id: None,
+            origin_platform: None,
         },
     )
     .await
@@ -505,6 +513,8 @@ async fn activity_rollup_health_states_cross_project_queue_and_events() {
             source_issue_key: None,
             source_issue_url: None,
             source_issue_title: None,
+            origin_connector_id: None,
+            origin_platform: None,
         },
     )
     .await
@@ -631,6 +641,8 @@ async fn list_active_sessions_includes_running_queued_task_sessions() {
             source_issue_key: None,
             source_issue_url: None,
             source_issue_title: None,
+            origin_connector_id: None,
+            origin_platform: None,
         },
     )
     .await

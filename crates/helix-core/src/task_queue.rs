@@ -147,6 +147,10 @@ pub struct QueuedTask {
     pub error: Option<String>,
     pub diff_summary_json: Option<String>,
     pub pr_url: Option<String>,
+    #[serde(default)]
+    pub origin_connector_id: Option<String>,
+    #[serde(default)]
+    pub origin_platform: Option<String>,
     pub started_at: Option<DateTime<Utc>>,
     pub completed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
@@ -197,6 +201,10 @@ pub struct CreateQueuedTaskInput {
     pub source_issue_url: Option<String>,
     #[serde(default)]
     pub source_issue_title: Option<String>,
+    #[serde(default)]
+    pub origin_connector_id: Option<String>,
+    #[serde(default)]
+    pub origin_platform: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -472,8 +480,9 @@ pub async fn create_queued_task(
             execution_mode, agent_connection_id, config_options_json, team_preset_id,
             target_node_id, use_worktree,
             source_provider, source_issue_key, source_issue_url, source_issue_title,
+            origin_connector_id, origin_platform,
             attempt_count, max_retries, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&input.project_id)
@@ -497,6 +506,8 @@ pub async fn create_queued_task(
     .bind(normalize_optional_str(input.source_issue_key))
     .bind(normalize_optional_str(input.source_issue_url))
     .bind(normalize_optional_str(input.source_issue_title))
+    .bind(normalize_optional_str(input.origin_connector_id))
+    .bind(normalize_optional_str(input.origin_platform))
     .bind(max_retries)
     .bind(&now)
     .bind(&now)
@@ -571,6 +582,8 @@ pub async fn create_queued_task_from_issue(
             source_issue_key: Some(summary.display_key.clone()),
             source_issue_url: Some(summary.url.clone()),
             source_issue_title: Some(summary.title.clone()),
+            origin_connector_id: None,
+            origin_platform: None,
         },
     )
     .await

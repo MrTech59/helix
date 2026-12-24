@@ -3656,6 +3656,148 @@ pub async fn handle_manage_agent(
 }
 
 // ---------------------------------------------------------------------------
+// Task Queue Tools (app_enqueue_task, app_list_tasks, app_cancel_task)
+// ---------------------------------------------------------------------------
+
+async fn handle_enqueue_task(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let project_lookup = opt_str(args, "projectId")
+        .or_else(|| opt_str(args, "projectName"))
+        .ok_or_else(|| {
+            AppControlError::invalid_params("Missing required 'projectId' or 'projectName'.")
+        })?;
+    let project = resolve_project(ctx.db, project_lookup).await?;
+
+    let title = opt_str(args, "title")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'title'."))?
+        .to_string();
+    let prompt = opt_str(args, "prompt")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'prompt'."))?
+        .to_string();
+    let description = args
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let priority = args.get("priority").and_then(Value::as_i64).unwrap_or(0);
+    let execution_mode = opt_str(args, "executionMode")
+        .unwrap_or(crate::automations::EXECUTION_MODE_PROMPT)
+        .to_string();
+    let use_worktree = args.get("useWorktree").and_then(Value::as_bool);
+
+    let agent_connection_id = match opt_str(args, "agentId").or_else(|| opt_str(args, "agentName"))
+    {
+        Some(q) => Some(resolve_agent_connection(ctx.db, q).await?.id),
+        None => None,
+    };
+
+    // Inherit origin_connector_id / origin_platform if the calling session originated from a connector.
+    let (origin_connector_id, origin_platform) = if let Some(sid) = ctx.calling_session_id {
+        if let Ok(sess) = service::get_session(ctx.db, sid.to_string()).await {
+            (sess.origin_connector_id, sess.origin_platform)
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+
+    let task = crate::task_queue::create_queued_task(
+        ctx.db,
+        ctx.sink,
+        crate::task_queue::CreateQueuedTaskInput {
+            project_id: project.id.clone(),
+            title,
+            description,
+            prompt,
+            priority,
+            execution_mode,
+            agent_connection_id,
+            config_options_json: "{}".to_string(),
+            team_preset_id: None,
+            target_node_id: None,
+            use_worktree,
+            max_retries: 1,
+            source_provider: None,
+            source_issue_key: None,
+            source_issue_url: None,
+            source_issue_title: None,
+            origin_connector_id,
+            origin_platform,
+        },
+    )
+    .await
+    .map_err(AppControlError::action_failed)?;
+
+    emit_app_control_changed(ctx.sink, "task_queue");
+
+    Ok(json!({
+        "task": task,
+        "projectName": project.name,
+    }))
+}
+
+async fn handle_list_tasks(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let project_filter = match opt_str(args, "projectId").or_else(|| opt_str(args, "projectName")) {
+        Some(q) => Some(resolve_project(ctx.db, q).await?),
+        None => None,
+    };
+    let status_filter = opt_str(args, "status").map(str::to_string);
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(1, 100))
+        .unwrap_or(25);
+
+    let statuses = status_filter.map(|s| vec![s]);
+    let all_tasks = crate::activity::list_all_queued_tasks(
+        ctx.db,
+        statuses,
+        project_filter.as_ref().map(|p| p.id.clone()),
+    )
+    .await
+    .map_err(AppControlError::internal)?;
+
+    let total = all_tasks.len();
+    let tasks: Vec<_> = all_tasks.into_iter().take(limit).collect();
+
+    Ok(json!({
+        "tasks": tasks,
+        "total": total,
+    }))
+}
+
+async fn handle_cancel_task(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let task_id = opt_str(args, "taskId")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'taskId'."))?;
+
+    let task = crate::task_queue::cancel_queued_task(ctx.db, ctx.sink, task_id)
+        .await
+        .map_err(|e| {
+            if e.contains("not found") {
+                AppControlError::not_found(e)
+            } else {
+                AppControlError::action_failed(e)
+            }
+        })?;
+
+    emit_app_control_changed(ctx.sink, "task_queue");
+
+    Ok(json!({
+        "task": task,
+    }))
+}
+
+// ---------------------------------------------------------------------------
 // Workspace Tool Dispatcher
 // ---------------------------------------------------------------------------
 
@@ -3686,6 +3828,9 @@ pub fn call_workspace_tool<'a>(
             "app_manage_mcp_server" => handle_manage_mcp_server(ctx, args).await,
             "app_list_agents" => handle_list_agents(ctx, args).await,
             "app_manage_agent" => handle_manage_agent(ctx, args).await,
+            "app_enqueue_task" => handle_enqueue_task(ctx, args).await,
+            "app_list_tasks" => handle_list_tasks(ctx, args).await,
+            "app_cancel_task" => handle_cancel_task(ctx, args).await,
             _ => Err(AppControlError::unknown_tool(name)),
         }
     })

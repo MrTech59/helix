@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import MissionControlView from "./MissionControlView";
+import { projectMonogram } from "./ProjectSidebar";
 import {
   DISMISSED_ACTION_ITEMS_KEY,
   saveDismissedActionItemIds,
@@ -369,8 +370,16 @@ describe("MissionControlView", () => {
     expect(screen.getByTestId("mc-section-busy")).toHaveTextContent("Search");
     expect(screen.getByTestId("mc-section-idle")).toHaveTextContent("Docs");
     expect(screen.getByTestId("mc-section-paused-archived")).toHaveTextContent("Legacy");
+    expect(screen.getByTestId("mc-project-card-p-busy")).toHaveAttribute(
+      "data-mc-card-density",
+      "rich",
+    );
+    expect(screen.getByTestId("mc-project-card-p-idle")).toHaveAttribute(
+      "data-mc-card-density",
+      "compact",
+    );
 
-    // Toggle Auto-run on Search project
+    // Toggle Auto-run on Search project (visible because queuedTasksCount > 0)
     await user.click(
       screen.getByRole("switch", { name: "Auto-run queue for Search" }),
     );
@@ -378,7 +387,11 @@ describe("MissionControlView", () => {
       autoStart: true,
     });
 
-    // Quick enqueue inline prompt on Docs project
+    // Quick enqueue input is hidden on compact idle cards until "+" is clicked
+    expect(screen.queryByLabelText("Quick enqueue for Docs")).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Quick queue task in Docs" }),
+    );
     const enqueueInput = screen.getByLabelText("Quick enqueue for Docs");
     await user.type(enqueueInput, "Update API reference docs");
     await user.click(screen.getByRole("button", { name: "Enqueue task in Docs" }));
@@ -439,7 +452,7 @@ describe("MissionControlView", () => {
     expect(api.approveQueuedTask).toHaveBeenCalledWith("t-rev-1", false);
   });
 
-  it("shows Pick from Issues on idle project cards and calls onOpenProjectIssues", async () => {
+  it("exposes Issues / PRs in the card overflow menu on idle project cards and calls onOpenProjectIssues", async () => {
     const user = userEvent.setup();
     const onOpenProjectIssues = vi.fn();
 
@@ -454,10 +467,13 @@ describe("MissionControlView", () => {
     );
 
     const idleCard = await screen.findByTestId("mc-project-card-p-idle");
-    const pickBtn = within(idleCard).getByRole("button", {
-      name: /Pick from Issues/i,
+    await user.click(
+      within(idleCard).getByRole("button", { name: "More actions for Docs" }),
+    );
+    const issuesMenuItem = within(idleCard).getByRole("menuitem", {
+      name: /Issues \/ PRs/i,
     });
-    await user.click(pickBtn);
+    await user.click(issuesMenuItem);
     expect(onOpenProjectIssues).toHaveBeenCalledWith("p-idle");
   });
 
@@ -710,8 +726,12 @@ describe("MissionControlView", () => {
     const teamworkBtn = screen.getByTestId(
       "mc-card-attention-p-attn-teamwork_blocked",
     );
-    expect(screen.getByTestId("mc-status-pill-p-attn")).toHaveTextContent(
-      "Needs You",
+    expect(screen.getByTestId("mc-section-needs-attention")).toHaveTextContent(
+      "Payments",
+    );
+    expect(screen.getByTestId("mc-project-card-p-attn")).toHaveAttribute(
+      "data-mc-card-density",
+      "rich",
     );
 
     fireEvent.click(questionBtn);
@@ -720,7 +740,7 @@ describe("MissionControlView", () => {
     fireEvent.click(teamworkBtn);
     expect(onOpenSession).toHaveBeenCalledWith("s-tw1", "p-attn");
 
-    // Dismiss both items -> Needs You strip disappears AND project transitions to Idle
+    // Dismiss both items -> Needs You strip disappears AND project transitions to Idle compact tile
     await act(async () => {
       saveDismissedActionItemIds(
         new Set(["question:s-q1:m-1", "teamwork:run:r-1"]),
@@ -730,8 +750,10 @@ describe("MissionControlView", () => {
     expect(
       screen.queryByTestId("mc-needs-you-strip"),
     ).not.toBeInTheDocument();
-    expect(screen.getByTestId("mc-status-pill-p-attn")).toHaveTextContent(
-      "Idle",
+    expect(screen.getByTestId("mc-section-idle")).toHaveTextContent("Payments");
+    expect(screen.getByTestId("mc-project-card-p-attn")).toHaveAttribute(
+      "data-mc-card-density",
+      "compact",
     );
     expect(
       screen.queryByTestId("mc-card-attention-p-attn-pending_question"),
@@ -827,9 +849,12 @@ describe("MissionControlView", () => {
       screen.queryByTestId("mc-section-needs-attention"),
     ).not.toBeInTheDocument();
     expect(screen.queryByTestId("mc-needs-you-strip")).not.toBeInTheDocument();
-    expect(screen.getByTestId("mc-status-pill-p-busy")).toHaveTextContent(
-      "Busy",
+    expect(screen.getByTestId("mc-section-busy")).toHaveTextContent("Search");
+    expect(screen.getByTestId("mc-project-card-p-busy")).toHaveAttribute(
+      "data-mc-card-density",
+      "rich",
     );
+    expect(screen.queryByTestId("mc-status-pill-p-busy")).not.toBeInTheDocument();
     expect(
       screen.getByTestId("mc-teamwork-status-s-tw-parent"),
     ).toHaveTextContent("Running");
@@ -882,5 +907,67 @@ describe("MissionControlView", () => {
     expect(tableChild2).toHaveTextContent("Update Mission Control UI");
     await user.click(tableChild2);
     expect(onOpenSession).toHaveBeenCalledWith("s-tw-child-2", "p-busy");
+  });
+
+  it("sorts idle cards by recency, disambiguates hyphenated monograms, and polishes Table view columns", async () => {
+    const user = userEvent.setup();
+
+    expect(projectMonogram("helix-acp").initials).toBe("HA");
+    expect(projectMonogram("Health").initials).toBe("HE");
+    expect(projectMonogram("SKYWARD SALVAGE").initials).toBe("SS");
+
+    const idleProjects: Project[] = [
+      {
+        ...sampleProjects[2],
+        id: "p-older",
+        name: "SKYWARD SALVAGE",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        ...sampleProjects[2],
+        id: "p-recent",
+        name: "Health",
+        updated_at: "2026-01-05T12:00:00Z",
+      },
+    ];
+    vi.mocked(api.getProjectActivityRollup).mockResolvedValue([
+      {
+        ...sampleRollup[2],
+        projectId: "p-older",
+        lastActivityAt: "2026-01-01T00:00:00Z",
+        queuedTasksCount: 0,
+        autoStart: false,
+      },
+      {
+        ...sampleRollup[2],
+        projectId: "p-recent",
+        lastActivityAt: "2026-01-05T12:00:00Z",
+        queuedTasksCount: 0,
+        autoStart: false,
+      },
+    ]);
+
+    render(
+      <MissionControlView
+        projects={idleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    const idleSection = await screen.findByTestId("mc-section-idle");
+    const cards = within(idleSection).getAllByTestId(/^mc-project-card-/);
+    expect(cards[0]).toHaveAttribute("data-testid", "mc-project-card-p-recent");
+    expect(cards[1]).toHaveAttribute("data-testid", "mc-project-card-p-older");
+
+    // Table view replaces redundant Status with Last Active and disables Start Queue when 0 queued
+    await user.click(screen.getByRole("button", { name: "Table view" }));
+    expect(screen.getByText("Last Active")).toBeInTheDocument();
+    expect(screen.queryByText("Status")).not.toBeInTheDocument();
+    const recentRow = screen.getByTestId("mc-project-row-p-recent");
+    expect(
+      within(recentRow).getByRole("button", { name: /Start Queue/i }),
+    ).toBeDisabled();
   });
 });

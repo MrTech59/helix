@@ -201,6 +201,15 @@ import type {
   WorktreeRepoTrustRecord,
   CheckpointRestorePreview,
   CheckpointRestoreResult,
+  AddConnectorAllowedSenderInput,
+  ConnectorAllowedSender,
+  ConnectorEvent,
+  ConnectorPairingCode,
+  ConnectorStatus,
+  ConnectorTestResult,
+  CreateMessagingConnectorInput,
+  MessagingConnectorRecord,
+  UpdateMessagingConnectorInput,
 } from "./types";
 import type { SessionStats } from "./utils/sessionStats";
 import type {
@@ -2863,3 +2872,85 @@ export const onSessionSnoozeUpdated = (
       }
     },
   );
+
+// Messaging Connectors Framework & Telegram Bot (#40)
+export const CONNECTOR_STATUS_CHANGED_EVENT = "connector-status-changed";
+export const CONNECTOR_EVENT_LOGGED_EVENT = "connector-event-logged";
+
+export const listMessagingConnectors = (): Promise<MessagingConnectorRecord[]> =>
+  invoke("list_messaging_connectors");
+
+export const createMessagingConnector = (
+  input: CreateMessagingConnectorInput,
+): Promise<MessagingConnectorRecord> =>
+  invoke("create_messaging_connector", { input });
+
+export const updateMessagingConnector = (
+  id: string,
+  input: UpdateMessagingConnectorInput,
+): Promise<MessagingConnectorRecord> =>
+  invoke("update_messaging_connector", { id, input });
+
+export const deleteMessagingConnector = (id: string): Promise<void> =>
+  invoke("delete_messaging_connector", { id });
+
+export const testMessagingConnector = (
+  id: string,
+): Promise<ConnectorTestResult> =>
+  invoke("test_messaging_connector", { id });
+
+export const startConnectorPairing = (
+  connectorId: string,
+  ttlSeconds?: number,
+): Promise<ConnectorPairingCode> =>
+  invoke(
+    "start_connector_pairing",
+    ttlSeconds !== undefined ? { connectorId, ttlSeconds } : { connectorId },
+  );
+
+export const listConnectorAllowedSenders = (
+  connectorId: string,
+): Promise<ConnectorAllowedSender[]> =>
+  invoke("list_connector_allowed_senders", { connectorId });
+
+export const addConnectorAllowedSender = (
+  connectorId: string,
+  input: AddConnectorAllowedSenderInput,
+): Promise<ConnectorAllowedSender> =>
+  invoke("add_connector_allowed_sender", { connectorId, input });
+
+export const removeConnectorAllowedSender = (
+  connectorId: string,
+  senderId: string,
+): Promise<void> =>
+  invoke("remove_connector_allowed_sender", { connectorId, senderId });
+
+export const listConnectorEvents = (
+  connectorId: string,
+  limit?: number,
+): Promise<ConnectorEvent[]> =>
+  invoke(
+    "list_connector_events",
+    limit !== undefined ? { connectorId, limit } : { connectorId },
+  );
+
+export const listConnectorStatuses = (): Promise<ConnectorStatus[]> =>
+  invoke("list_connector_statuses");
+
+export const onConnectorStatusChanged = (
+  handler: (status: ConnectorStatus) => void,
+): Promise<() => void> =>
+  backendListen<ConnectorStatus>(CONNECTOR_STATUS_CHANGED_EVENT, (event) => {
+    if (event.payload) {
+      handler(event.payload);
+    }
+  });
+
+export const onConnectorEventLogged = (
+  handler: (event: ConnectorEvent) => void,
+): Promise<() => void> =>
+  backendListen<ConnectorEvent>(CONNECTOR_EVENT_LOGGED_EVENT, (event) => {
+    if (event.payload) {
+      handler(event.payload);
+    }
+  });

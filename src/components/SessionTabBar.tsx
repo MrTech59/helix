@@ -24,6 +24,7 @@ import type {
   SourceControlProviderKind,
 } from "../types";
 import type { SessionActivity } from "./ProjectSidebar";
+import OriginPlatformBadge, { getOriginPlatform } from "./OriginPlatformBadge";
 import { cn } from "../lib/utils";
 
 export interface PullRequestWorkspaceTab {
@@ -1188,8 +1189,15 @@ export default function SessionTabBar({
                     }
                     onSelectSession(s);
                   }}
-                  className="h-full flex items-center flex-1 min-w-0 text-left cursor-pointer"
+                  className="h-full flex items-center gap-1.5 flex-1 min-w-0 text-left cursor-pointer"
                 >
+                  {getOriginPlatform(s) && (
+                    <OriginPlatformBadge
+                      platform={getOriginPlatform(s)}
+                      iconOnly
+                      testId={`tab-origin-badge-${s.id}`}
+                    />
+                  )}
                   <span className="truncate">{s.title}</span>
                 </button>
                 <button
@@ -1962,7 +1970,16 @@ export default function SessionTabBar({
                         ) : null}
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate">{s.title}</span>
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          {getOriginPlatform(s) && (
+                            <OriginPlatformBadge
+                              platform={getOriginPlatform(s)}
+                              iconOnly
+                              testId={`sheet-tab-origin-badge-${s.id}`}
+                            />
+                          )}
+                          <span className="block truncate">{s.title}</span>
+                        </span>
                         <span className="block truncate text-[11px] text-muted-foreground font-normal">
                           {proj ? proj.name : "Quick chat"}
                         </span>

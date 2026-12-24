@@ -1095,7 +1095,20 @@ pub async fn resolve_permission_action(
         .await
         .unwrap_or((None, String::new()));
 
-    service::respond_permission(db, acp_manager, request_id.to_string(), option_id, scope).await?;
+    service::respond_permission(db, acp_manager, request_id.to_string(), option_id, scope.clone()).await?;
+
+    if let Some(s) = sink {
+        s.emit(
+            crate::connectors::manager::ACP_PERMISSION_RESOLVED_EVENT,
+            serde_json::json!({
+                "requestId": request_id,
+                "sessionId": if session_id.is_empty() { None } else { Some(session_id.as_str()) },
+                "isAllow": is_allow,
+                "scope": scope,
+                "decision": normalized,
+            }),
+        );
+    }
 
     emit_inbox_updated(
         sink,
