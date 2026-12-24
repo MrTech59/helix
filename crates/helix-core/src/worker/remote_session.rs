@@ -1113,6 +1113,32 @@ pub async fn send_remote_bound_prompt_with_outcome(
     )
     .await?;
 
+    let had_default_title = service::is_default_session_title(&session.title);
+    let provisional_title: Option<String> = if had_default_title {
+        let prov = service::shorten_session_title(&content);
+        if !prov.is_empty() && !service::is_default_session_title(&prov) {
+            if let Ok(updated) =
+                service::update_session_title(db, session.id.clone(), prov.clone()).await
+            {
+                if let Some(ref s) = sink {
+                    if let Ok(val) = serde_json::to_value(updated) {
+                        s.emit("session-updated", val);
+                    }
+                }
+            }
+            Some(prov)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let title_ctx = RemoteTitleContext {
+        had_default_title,
+        provisional_title,
+        acp_title: Arc::new(StdMutex::new(None)),
+    };
+
     let active_turn = ActiveTurnEntry {
         started_at_ms: Utc::now().timestamp_millis(),
         streaming_text: Arc::new(StdMutex::new(String::new())),
@@ -1138,6 +1164,7 @@ pub async fn send_remote_bound_prompt_with_outcome(
         .await
         .insert(session.id.clone(), cancel_tx.clone());
 
+    let mut resolved_endpoint: Option<ResolvedPeerEndpoint> = None;
     let result = async {
         let Some(endpoint) = await_or_cancel(
             resolve_peer_endpoint_for_session(db, acp_manager, &node, &session.id),
@@ -1147,6 +1174,7 @@ pub async fn send_remote_bound_prompt_with_outcome(
         else {
             return Ok(RemoteTurnOutcome::cancelled());
         };
+        resolved_endpoint = Some(endpoint.clone());
 
         run_remote_bound_turn(
             sink.clone(),
@@ -1158,6 +1186,7 @@ pub async fn send_remote_bound_prompt_with_outcome(
             attachments.as_deref(),
             &user_msg.id,
             &active_turn,
+            &title_ctx,
             &mut cancel_rx,
         )
         .await
@@ -1220,6 +1249,7 @@ pub async fn send_remote_bound_prompt_with_outcome(
             if !outcome.file_changes.is_empty() {
                 service::persist_turn_file_changes(db, &session.id, outcome.file_changes).await;
             }
+            let reply_preview: String = outcome.assistant_text.chars().take(400).collect();
             if !outcome.assistant_text.trim().is_empty() {
                 let _ = service::create_message(
                     db,
@@ -1229,6 +1259,127 @@ pub async fn send_remote_bound_prompt_with_outcome(
                     None,
                 )
                 .await;
+            }
+            if title_ctx.had_default_title && !outcome.cancelled {
+                let existing_acp_title = title_ctx
+                    .acp_title
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone());
+                if let Some(acp_t) = existing_acp_title {
+                    apply_remote_acp_title_update(
+                        db,
+                        sink.as_ref(),
+                        &session.id,
+                        &title_ctx,
+                        &acp_t,
+                    )
+                    .await;
+                } else {
+                    let db_bg = db.clone();
+                    let sink_bg = sink.clone();
+                    let secret_store_bg = acp_manager.secret_store.clone();
+                    let session_id_bg = session.id.clone();
+                    let local_agent_id_bg = session.agent_connection_id.clone();
+                    let remote_agent_id_bg = outcome.remote_agent_id.clone();
+                    let remote_working_dir_bg = outcome.remote_working_dir.clone();
+                    let prompt_bg = content.clone();
+                    let reply_bg = reply_preview;
+                    let provisional_bg = title_ctx.provisional_title.clone();
+                    let acp_title_bg = title_ctx.acp_title.clone();
+                    let endpoint_bg = resolved_endpoint.clone();
+                    tokio::spawn(async move {
+                        if acp_title_bg.lock().ok().and_then(|g| g.clone()).is_some() {
+                            return;
+                        }
+                        let current_title =
+                            match service::get_session(&db_bg, session_id_bg.clone()).await {
+                                Ok(s) => s.title,
+                                Err(_) => return,
+                            };
+                        if !service::can_auto_update_session_title(
+                            &current_title,
+                            provisional_bg.as_deref(),
+                        ) {
+                            return;
+                        }
+
+                        // Prefer generating the title on the remote worker (which has the remote agent).
+                        let mut generated_raw: Option<String> = None;
+                        if let Some(ref ep) = endpoint_bg {
+                            let rpc_body = json!({
+                                "userPrompt": prompt_bg,
+                                "assistantReply": reply_bg,
+                                "agentConnectionId": remote_agent_id_bg,
+                                "workingDir": remote_working_dir_bg,
+                            });
+                            if let Ok(resp) = peer_rpc_call_with_timeout::<Value>(
+                                ep,
+                                "generate_session_title",
+                                rpc_body,
+                                Duration::from_secs(25),
+                            )
+                            .await
+                            {
+                                if let Some(t) = resp.get("title").and_then(|v| v.as_str()) {
+                                    if !t.trim().is_empty() {
+                                        generated_raw = Some(t.to_string());
+                                    }
+                                }
+                            }
+                        }
+
+                        // Fallback to a local ephemeral ACP prompt if the peer doesn't support generate_session_title.
+                        if generated_raw.is_none() {
+                            let title_prompt =
+                                service::build_title_generation_prompt(&prompt_bg, &reply_bg);
+                            if let Ok((raw, _)) = service::run_ephemeral_acp_prompt(
+                                &db_bg,
+                                secret_store_bg.as_ref(),
+                                local_agent_id_bg,
+                                None,
+                                title_prompt,
+                                Duration::from_secs(20),
+                            )
+                            .await
+                            {
+                                generated_raw = Some(raw);
+                            }
+                        }
+
+                        let Some(raw) = generated_raw else {
+                            return;
+                        };
+                        let generated = service::sanitize_generated_title(&raw);
+                        if generated.is_empty() || service::is_default_session_title(&generated) {
+                            return;
+                        }
+                        if acp_title_bg.lock().ok().and_then(|g| g.clone()).is_some() {
+                            return;
+                        }
+                        if let Ok(latest) = service::get_session(&db_bg, session_id_bg.clone()).await
+                        {
+                            if service::can_auto_update_session_title(
+                                &latest.title,
+                                provisional_bg.as_deref(),
+                            ) {
+                                if let Ok(updated) = service::update_session_title(
+                                    &db_bg,
+                                    session_id_bg.clone(),
+                                    generated,
+                                )
+                                .await
+                                {
+                                    if let Some(ref s) = sink_bg {
+                                        if let Ok(val) = serde_json::to_value(updated) {
+                                            s.emit("session-updated", val);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
             }
             drop(active_turn_guard);
             if let Some(ref s) = sink {
@@ -1266,10 +1417,53 @@ pub async fn send_remote_bound_prompt_with_outcome(
     }
 }
 
+struct RemoteTitleContext {
+    had_default_title: bool,
+    provisional_title: Option<String>,
+    acp_title: Arc<StdMutex<Option<String>>>,
+}
+
+async fn apply_remote_acp_title_update(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+    title_ctx: &RemoteTitleContext,
+    raw_title: &str,
+) {
+    let clean = service::sanitize_generated_title(raw_title);
+    if clean.is_empty() || service::is_default_session_title(&clean) {
+        return;
+    }
+    if let Ok(mut slot) = title_ctx.acp_title.lock() {
+        *slot = Some(clean.clone());
+    }
+    if !title_ctx.had_default_title {
+        return;
+    }
+    if let Ok(current) = service::get_session(db, session_id.to_string()).await {
+        if service::can_auto_update_session_title(
+            &current.title,
+            title_ctx.provisional_title.as_deref(),
+        ) {
+            if let Ok(updated) =
+                service::update_session_title(db, session_id.to_string(), clean).await
+            {
+                if let Some(s) = sink {
+                    if let Ok(val) = serde_json::to_value(updated) {
+                        s.emit("session-updated", val);
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct RemoteTurnOutcome {
     assistant_text: String,
     file_changes: Vec<FileChangeEntry>,
     cancelled: bool,
+    remote_agent_id: Option<String>,
+    remote_working_dir: Option<String>,
 }
 
 impl RemoteTurnOutcome {
@@ -1278,6 +1472,8 @@ impl RemoteTurnOutcome {
             assistant_text: String::new(),
             file_changes: Vec::new(),
             cancelled: true,
+            remote_agent_id: None,
+            remote_working_dir: None,
         }
     }
 }
@@ -1292,6 +1488,7 @@ async fn run_remote_bound_turn(
     attachments: Option<&[PromptAttachment]>,
     user_msg_id: &str,
     active_turn: &ActiveTurnEntry,
+    title_ctx: &RemoteTitleContext,
     cancel_rx: &mut RemoteCancelRx,
 ) -> Result<RemoteTurnOutcome, String> {
     let pending = drain_pending_cancel_requests(cancel_rx);
@@ -1334,6 +1531,7 @@ async fn run_remote_bound_turn(
                     content,
                     attachments,
                     active_turn,
+                    title_ctx,
                     cancel_rx,
                 )
                 .await;
@@ -1359,6 +1557,7 @@ async fn run_remote_bound_turn(
             rehydration_prefix.as_deref(),
             true,
             active_turn,
+            title_ctx,
             cancel_rx,
         )
         .await;
@@ -1374,6 +1573,7 @@ async fn run_remote_bound_turn(
         None,
         false,
         active_turn,
+        title_ctx,
         cancel_rx,
     )
     .await
@@ -1389,6 +1589,7 @@ async fn send_followup_to_live_remote_session(
     content: &str,
     attachments: Option<&[PromptAttachment]>,
     active_turn: &ActiveTurnEntry,
+    title_ctx: &RemoteTitleContext,
     cancel_rx: &mut RemoteCancelRx,
 ) -> Result<RemoteTurnOutcome, String> {
     let mut effective_content = content.to_string();
@@ -1594,6 +1795,18 @@ async fn send_followup_to_live_remote_session(
                                     }
                                 }
                             }
+                            "sessionInfo" => {
+                                if let Some(title) = update.get("title").and_then(|v| v.as_str()) {
+                                    apply_remote_acp_title_update(
+                                        db,
+                                        sink.as_ref(),
+                                        &session.id,
+                                        title_ctx,
+                                        title,
+                                    )
+                                    .await;
+                                }
+                            }
                             "error" => {
                                 if let Some(msg) = update.get("message").and_then(|v| v.as_str()) {
                                     stream_error = Some(msg.to_string());
@@ -1637,10 +1850,20 @@ async fn send_followup_to_live_remote_session(
         return Err(err);
     }
 
+    let followup_remote_agent_id = session
+        .remote_agent_connection_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| endpoint.node.default_agent_connection_id.clone());
+
     Ok(RemoteTurnOutcome {
         assistant_text: accumulated_text,
         file_changes,
         cancelled: cancel_requested,
+        remote_agent_id: followup_remote_agent_id,
+        remote_working_dir: session.remote_working_dir.clone(),
     })
 }
 
@@ -1654,6 +1877,7 @@ async fn dispatch_initial_remote_bound_turn(
     rehydration_prefix: Option<&str>,
     is_rehydrating: bool,
     active_turn: &ActiveTurnEntry,
+    title_ctx: &RemoteTitleContext,
     cancel_rx: &mut RemoteCancelRx,
 ) -> Result<RemoteTurnOutcome, String> {
     let project = match session.project_id.as_deref() {
@@ -1918,7 +2142,7 @@ async fn dispatch_initial_remote_bound_turn(
         working_dir: resolved_working_dir.clone(),
         sync: sync_spec,
         use_worktree,
-        agent_connection_id: effective_agent_id,
+        agent_connection_id: effective_agent_id.clone(),
         config_options,
         coordinator_mcp_url: String::new(),
         coordinator_mcp_token: String::new(),
@@ -2114,6 +2338,18 @@ async fn dispatch_initial_remote_bound_turn(
                                     }
                                 }
                             }
+                            "worker:session_info" => {
+                                if let Some(title) = payload.get("title").and_then(|v| v.as_str()) {
+                                    apply_remote_acp_title_update(
+                                        db,
+                                        sink.as_ref(),
+                                        &session.id,
+                                        title_ctx,
+                                        title,
+                                    )
+                                    .await;
+                                }
+                            }
                             "worker:finished" => {
                                 finished_error = payload
                                     .get("error")
@@ -2173,6 +2409,8 @@ async fn dispatch_initial_remote_bound_turn(
         assistant_text: accumulated_text,
         file_changes,
         cancelled: cancel_requested,
+        remote_agent_id: effective_agent_id,
+        remote_working_dir: Some(final_working_dir),
     })
 }
 

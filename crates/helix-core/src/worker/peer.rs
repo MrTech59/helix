@@ -157,10 +157,24 @@ pub struct PeerWorkerManager {
     ws_mcp_bridge: Arc<TokioMutex<Option<Arc<WsMcpBridge>>>>,
 }
 
-struct RemoteWorkerEventSink {
+pub struct RemoteWorkerEventSink {
     inner: Arc<dyn EventSink>,
     remote_task_id: String,
     local_session_id: String,
+}
+
+impl RemoteWorkerEventSink {
+    pub fn new(
+        inner: Arc<dyn EventSink>,
+        remote_task_id: String,
+        local_session_id: String,
+    ) -> Self {
+        Self {
+            inner,
+            remote_task_id,
+            local_session_id,
+        }
+    }
 }
 
 impl EventSink for RemoteWorkerEventSink {
@@ -258,6 +272,22 @@ impl EventSink for RemoteWorkerEventSink {
                             }),
                         );
                     }
+                    "sessionInfo" => {
+                        if let Some(title) = update
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            self.inner.emit(
+                                "worker:session_info",
+                                json!({
+                                    "remoteTaskId": self.remote_task_id,
+                                    "title": title,
+                                }),
+                            );
+                        }
+                    }
                     "error" => {
                         let msg = update
                             .get("message")
@@ -280,7 +310,7 @@ impl EventSink for RemoteWorkerEventSink {
     }
 }
 
-fn expand_tilde(path: &str) -> String {
+pub fn expand_tilde(path: &str) -> String {
     let trimmed = path.trim();
     if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
         let home = std::env::var("HOME")

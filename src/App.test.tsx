@@ -109,6 +109,8 @@ vi.mock("./api", () => ({
   createMessage: vi.fn(),
   listTeamPresets: vi.fn().mockResolvedValue([]),
   listWorkerNodes: vi.fn().mockResolvedValue([]),
+  probeWorkerNode: vi.fn().mockResolvedValue({ ok: true, os: "linux", agents: [] }),
+  listProjectNodeMappings: vi.fn().mockResolvedValue([]),
   createTeamPreset: vi.fn(),
   updateTeamPreset: vi.fn(),
   deleteTeamPreset: vi.fn(),
@@ -4375,5 +4377,97 @@ describe("App", () => {
       screen.getByRole("button", { name: "Close tab Chat Alpha" }),
     );
     expect(await screen.findByTestId("tab-mission-control")).toBeInTheDocument();
+  });
+
+  it("propagates session-updated title changes for remote worker chats from New Chat in tab bar and sidebar", async () => {
+    const user = userEvent.setup();
+    const listeners = new Map<
+      string,
+      Set<(event: { payload: unknown }) => void>
+    >();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      const fn = cb as (event: { payload: unknown }) => void;
+      if (!listeners.has(eventName)) listeners.set(eventName, new Set());
+      listeners.get(eventName)!.add(fn);
+      return () => {
+        listeners.get(eventName)?.delete(fn);
+      };
+    });
+
+    const remoteSession = {
+      id: "s-remote-47",
+      project_id: "p1",
+      title: "New Chat",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      worker_node_id: "w-linux-1",
+      remote_working_dir: "~/repos/helix",
+      created_at: "2026-01-03T10:00:00Z",
+      updated_at: "2026-01-03T10:00:00Z",
+    };
+
+    vi.mocked(api.listProjects).mockResolvedValue([
+      {
+        id: "p1",
+        name: "Alpha",
+        description: "",
+        instructions: "",
+        working_dir: "/tmp/alpha",
+        default_agent_connection_id: "a1",
+        default_config_options: "{}",
+        permission_policy: "ask" as const,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([remoteSession]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([]);
+
+    render(<App />);
+
+    // Open the remote worker session currently titled "New Chat"
+    await user.click(await screen.findByText("New Chat"));
+    await waitFor(() => {
+      expect((listeners.get("session-updated")?.size ?? 0) > 0).toBe(true);
+    });
+
+    // Emit provisional session-updated event (as emitted on first remote turn)
+    act(() => {
+      for (const cb of listeners.get("session-updated") ?? []) {
+        cb({
+          payload: {
+            ...remoteSession,
+            title: "Investigate why Linux CI fails",
+            updated_at: "2026-01-03T10:00:05Z",
+          },
+        });
+      }
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getAllByText("Investigate why Linux CI fails").length,
+      ).toBeGreaterThanOrEqual(2);
+    });
+
+    // Emit refined LLM/ACP session-updated event after first response completes
+    act(() => {
+      for (const cb of listeners.get("session-updated") ?? []) {
+        cb({
+          payload: {
+            ...remoteSession,
+            title: "Linux CI Musl Build Fix",
+            updated_at: "2026-01-03T10:00:12Z",
+          },
+        });
+      }
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getAllByText("Linux CI Musl Build Fix").length,
+      ).toBeGreaterThanOrEqual(2);
+      expect(screen.queryByText("New Chat")).not.toBeInTheDocument();
+    });
   });
 });

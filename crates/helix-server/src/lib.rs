@@ -2129,6 +2129,27 @@ async fn dispatch_command_core(
                     .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "generate_session_title" => {
+            let user_prompt = str_arg(args, "userPrompt")?;
+            let assistant_reply = opt_str_arg(args, "assistantReply").unwrap_or_default();
+            let agent_connection_id = opt_str_arg(args, "agentConnectionId");
+            let working_dir = opt_str_arg(args, "workingDir")
+                .map(|d| helix_core::worker::peer::expand_tilde(&d))
+                .filter(|d| !d.trim().is_empty());
+            let title_prompt =
+                service::build_title_generation_prompt(&user_prompt, &assistant_reply);
+            let (generated_raw, _) = service::run_ephemeral_acp_prompt(
+                db,
+                acp.secret_store.as_ref(),
+                agent_connection_id,
+                working_dir,
+                title_prompt,
+                std::time::Duration::from_secs(20),
+            )
+            .await?;
+            let generated = service::sanitize_generated_title(&generated_raw);
+            Ok(json!({ "title": generated }))
+        }
         "update_session_agent" => {
             let res = service::update_session_agent(
                 db,

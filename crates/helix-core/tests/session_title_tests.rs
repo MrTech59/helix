@@ -6,8 +6,12 @@ use helix_core::service::{
 #[test]
 fn detects_default_session_titles() {
     assert!(is_default_session_title("New chat"));
+    assert!(is_default_session_title("New Chat"));
+    assert!(is_default_session_title("  new chat  "));
     assert!(is_default_session_title("Quick chat"));
+    assert!(is_default_session_title("Quick Chat"));
     assert!(is_default_session_title("Team session"));
+    assert!(is_default_session_title("Team Session"));
     assert!(!is_default_session_title("Audit Repository"));
 }
 

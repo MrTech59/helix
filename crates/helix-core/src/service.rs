@@ -2791,6 +2791,10 @@ enum PromptUpdate {
         compaction: PersistedCompaction,
     },
     #[serde(rename_all = "camelCase")]
+    SessionInfo {
+        title: String,
+    },
+    #[serde(rename_all = "camelCase")]
     Stop {
         stop_reason: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -7643,6 +7647,16 @@ async fn send_prompt_inner(
                         if let Ok(mut slot) = acp_title_cb.lock() {
                             *slot = Some(clean.clone());
                         }
+                        emit_event(
+                            sink_cb.as_ref(),
+                            "prompt-update",
+                            PromptUpdateEvent {
+                                session_id: session_id_cb.clone(),
+                                update: PromptUpdate::SessionInfo {
+                                    title: clean.clone(),
+                                },
+                            },
+                        );
                         if had_default_title {
                             let db_mid = db_title_cb.clone();
                             let sink_mid = sink_cb.clone();
@@ -8544,7 +8558,10 @@ async fn send_prompt_inner(
 }
 
 pub fn is_default_session_title(title: &str) -> bool {
-    matches!(title, "New chat" | "Quick chat" | "Team session")
+    let trimmed = title.trim();
+    trimmed.eq_ignore_ascii_case("New chat")
+        || trimmed.eq_ignore_ascii_case("Quick chat")
+        || trimmed.eq_ignore_ascii_case("Team session")
 }
 
 pub fn can_auto_update_session_title(current: &str, provisional: Option<&str>) -> bool {
