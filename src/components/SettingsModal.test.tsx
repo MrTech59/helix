@@ -165,6 +165,7 @@ vi.mock("../api", () => ({
   listConnectorStatuses: vi.fn().mockResolvedValue([]),
   onConnectorStatusChanged: vi.fn().mockResolvedValue(() => {}),
   onConnectorEventLogged: vi.fn().mockResolvedValue(() => {}),
+  onConnectorUpdated: vi.fn().mockResolvedValue(() => {}),
 }));
 
 describe("SettingsModal", () => {

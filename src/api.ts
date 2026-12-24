@@ -2919,6 +2919,11 @@ export const onSessionSnoozeUpdated = (
 // Messaging Connectors Framework & Telegram Bot (#40)
 export const CONNECTOR_STATUS_CHANGED_EVENT = "connector-status-changed";
 export const CONNECTOR_EVENT_LOGGED_EVENT = "connector-event-logged";
+export const CONNECTOR_UPDATED_EVENT = "connector-updated";
+
+export interface ConnectorUpdatedEvent {
+  connectorId: string;
+}
 
 export const listMessagingConnectors = (): Promise<MessagingConnectorRecord[]> =>
   invoke("list_messaging_connectors");
@@ -2993,6 +2998,15 @@ export const onConnectorEventLogged = (
   handler: (event: ConnectorEvent) => void,
 ): Promise<() => void> =>
   backendListen<ConnectorEvent>(CONNECTOR_EVENT_LOGGED_EVENT, (event) => {
+    if (event.payload) {
+      handler(event.payload);
+    }
+  });
+
+export const onConnectorUpdated = (
+  handler: (event: ConnectorUpdatedEvent) => void,
+): Promise<() => void> =>
+  backendListen<ConnectorUpdatedEvent>(CONNECTOR_UPDATED_EVENT, (event) => {
     if (event.payload) {
       handler(event.payload);
     }

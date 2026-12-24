@@ -5169,8 +5169,9 @@ pub async fn update_messaging_connector(
     id: String,
     input: helix_core::connectors::UpdateMessagingConnectorInput,
 ) -> Result<helix_core::connectors::MessagingConnectorRecord, String> {
-    let record = helix_core::connectors::update_connector(&db, &id, input).await?;
     let sink = sink_for(&app);
+    let record =
+        helix_core::connectors::update_connector_with_sink(&db, Some(&sink), &id, input).await?;
     if record.enabled {
         if acp_manager.connector_manager.has_factory(&record.platform).await {
             let _ = acp_manager

@@ -1,12 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { __resetWsStateForTest } from "./backend";
 import * as api from "./api";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
 
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(),
+}));
+
 const mockedInvoke = vi.mocked(invoke);
+const mockedListen = vi.mocked(listen);
 
 describe("api Tauri invoke wrappers", () => {
   beforeEach(() => {
@@ -1577,5 +1584,108 @@ describe("api Tauri invoke wrappers", () => {
       sessionId: "s1",
       paused: true,
     });
+  });
+
+  it("subscribes to connector-updated events over Tauri and remote WebSocket transports", async () => {
+    const origTauri = (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    const origWs = globalThis.WebSocket;
+    try {
+      // 1. Local Tauri transport
+      __resetWsStateForTest();
+      localStorage.clear();
+      (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+      localStorage.setItem("helix_active_backend", "local");
+
+      const tauriUnlisten = vi.fn();
+      let capturedCallback: ((event: { payload: unknown }) => void) | undefined;
+      mockedListen.mockImplementationOnce(async (_event, cb) => {
+        capturedCallback = cb as (event: { payload: unknown }) => void;
+        return tauriUnlisten;
+      });
+
+      const localHandler = vi.fn();
+      const unlistenLocal = await api.onConnectorUpdated(localHandler);
+      expect(mockedListen).toHaveBeenCalledWith(
+        "connector-updated",
+        expect.any(Function),
+      );
+      expect(capturedCallback).toBeDefined();
+
+      capturedCallback!({ payload: { connectorId: "conn-1" } });
+      expect(localHandler).toHaveBeenCalledWith({ connectorId: "conn-1" });
+
+      capturedCallback!({ payload: null });
+      expect(localHandler).toHaveBeenCalledTimes(1);
+
+      unlistenLocal();
+      expect(tauriUnlisten).toHaveBeenCalledTimes(1);
+
+      // 2. Remote WebSocket transport
+      localStorage.setItem("helix_device_id", "dev-ws-test");
+      localStorage.setItem(
+        "helix_remote_backends",
+        JSON.stringify([
+          {
+            id: "remote-1",
+            name: "Remote",
+            url: "https://helix.example.com",
+            token: "tok-123",
+          },
+        ]),
+      );
+      localStorage.setItem("helix_active_backend", "remote-1");
+
+      let lastWs: {
+        onmessage: ((msg: { data: string }) => void) | null;
+        readyState: number;
+        close: ReturnType<typeof vi.fn>;
+      } | null = null;
+      class MockWebSocket {
+        static OPEN = 1;
+        static CONNECTING = 0;
+        static CLOSED = 3;
+        readyState = 1;
+        onopen: (() => void) | null = null;
+        onmessage: ((msg: { data: string }) => void) | null = null;
+        onclose: (() => void) | null = null;
+        close = vi.fn();
+        constructor(_url: string) {
+          lastWs = this;
+        }
+      }
+      globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+
+      const remoteHandler = vi.fn();
+      const unlistenRemote = await api.onConnectorUpdated(remoteHandler);
+      expect(lastWs).not.toBeNull();
+
+      lastWs!.onmessage?.({
+        data: JSON.stringify({
+          event: "connector-updated",
+          payload: { connectorId: "conn-remote-1" },
+        }),
+      });
+      expect(remoteHandler).toHaveBeenCalledWith({
+        connectorId: "conn-remote-1",
+      });
+
+      unlistenRemote();
+      lastWs!.onmessage?.({
+        data: JSON.stringify({
+          event: "connector-updated",
+          payload: { connectorId: "conn-remote-2" },
+        }),
+      });
+      expect(remoteHandler).toHaveBeenCalledTimes(1);
+    } finally {
+      __resetWsStateForTest();
+      localStorage.clear();
+      globalThis.WebSocket = origWs;
+      if (origTauri === undefined) {
+        delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+      } else {
+        (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = origTauri;
+      }
+    }
   });
 });

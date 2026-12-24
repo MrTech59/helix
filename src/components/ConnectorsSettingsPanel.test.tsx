@@ -28,6 +28,7 @@ const apiMocks = vi.hoisted(() => ({
   listConnectorStatuses: vi.fn(),
   onConnectorStatusChanged: vi.fn(),
   onConnectorEventLogged: vi.fn(),
+  onConnectorUpdated: vi.fn(),
   listProjects: vi.fn(),
   listAgentConnections: vi.fn(),
   probeAgentConfigOptions: vi.fn(),
@@ -37,6 +38,7 @@ const apiMocks = vi.hoisted(() => ({
 
 let statusListener: ((status: ConnectorStatus) => void) | null = null;
 let eventListener: ((event: ConnectorEvent) => void) | null = null;
+let updatedListener: ((event: { connectorId: string }) => void) | null = null;
 
 vi.mock("../api", () => ({
   listMessagingConnectors: apiMocks.listMessagingConnectors,
@@ -52,6 +54,7 @@ vi.mock("../api", () => ({
   listConnectorStatuses: apiMocks.listConnectorStatuses,
   onConnectorStatusChanged: apiMocks.onConnectorStatusChanged,
   onConnectorEventLogged: apiMocks.onConnectorEventLogged,
+  onConnectorUpdated: apiMocks.onConnectorUpdated,
   listProjects: apiMocks.listProjects,
   listAgentConnections: apiMocks.listAgentConnections,
   probeAgentConfigOptions: apiMocks.probeAgentConfigOptions,
@@ -59,7 +62,10 @@ vi.mock("../api", () => ({
   upsertSecret: apiMocks.upsertSecret,
 }));
 
-import ConnectorsSettingsPanel from "./ConnectorsSettingsPanel";
+import ConnectorsSettingsPanel, {
+  getConnectorMode,
+  withConnectorConfig,
+} from "./ConnectorsSettingsPanel";
 
 const SAMPLE_CONNECTOR: MessagingConnectorRecord = {
   id: "conn-1",
@@ -105,6 +111,7 @@ describe("ConnectorsSettingsPanel", () => {
     vi.clearAllMocks();
     statusListener = null;
     eventListener = null;
+    updatedListener = null;
 
     apiMocks.listMessagingConnectors.mockResolvedValue([SAMPLE_CONNECTOR]);
     apiMocks.listConnectorStatuses.mockResolvedValue([SAMPLE_STATUS]);
@@ -212,6 +219,12 @@ describe("ConnectorsSettingsPanel", () => {
       eventListener = cb;
       return () => {
         eventListener = null;
+      };
+    });
+    apiMocks.onConnectorUpdated.mockImplementation(async (cb) => {
+      updatedListener = cb;
+      return () => {
+        updatedListener = null;
       };
     });
   });
@@ -550,6 +563,145 @@ describe("ConnectorsSettingsPanel", () => {
           defaultAgentConnectionId: null,
         }),
       );
+    });
+  });
+
+  it("refreshes connector list live on connector-updated event without clobbering an open edit modal", async () => {
+    render(<ConnectorsSettingsPanel />);
+
+    expect(await screen.findByText("Personal Telegram")).toBeInTheDocument();
+    expect(screen.getByTestId("connector-card-conn-1")).toHaveTextContent(
+      "Dispatcher",
+    );
+    expect(screen.getByTestId("connector-card-conn-1")).toHaveTextContent(
+      "interactive",
+    );
+
+    // Open Edit modal and type an unsaved draft name
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit Personal Telegram" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Edit connector" });
+    const nameInput = within(dialog).getByLabelText("Connector Name");
+    fireEvent.change(nameInput, { target: { value: "My Unsaved Draft" } });
+    expect(nameInput).toHaveValue("My Unsaved Draft");
+
+    // Backend updates connector (e.g., via Telegram /mode and /permissions slash commands)
+    apiMocks.listMessagingConnectors.mockResolvedValueOnce([
+      {
+        ...SAMPLE_CONNECTOR,
+        permissionPolicy: "safe",
+        configJson: JSON.stringify({
+          executionMode: "direct",
+          defaultConfigOptions: { model: "claude-opus-4-1" },
+        }),
+      },
+    ]);
+
+    act(() => {
+      updatedListener?.({ connectorId: "conn-1" });
+    });
+
+    await waitFor(() => {
+      const card = screen.getByTestId("connector-card-conn-1");
+      expect(card).toHaveTextContent("Direct");
+      expect(card).toHaveTextContent("safe");
+      expect(card).toHaveTextContent("Model: claude-opus-4-1");
+    });
+
+    // Open edit modal must remain open with unsaved user edits intact
+    expect(
+      screen.getByRole("dialog", { name: "Edit connector" }),
+    ).toBeInTheDocument();
+    expect(nameInput).toHaveValue("My Unsaved Draft");
+  });
+
+  it("reads and writes both mode and executionMode in config_json helpers and edit saves", async () => {
+    // Unit-level checks for getConnectorMode and withConnectorConfig
+    expect(getConnectorMode(JSON.stringify({ executionMode: "direct" }))).toBe(
+      "direct",
+    );
+    expect(
+      getConnectorMode(JSON.stringify({ executionMode: "direct_session" })),
+    ).toBe("direct");
+    expect(
+      getConnectorMode(JSON.stringify({ execution_mode: "direct_task" })),
+    ).toBe("direct");
+    expect(getConnectorMode(JSON.stringify({ mode: "direct" }))).toBe("direct");
+    expect(
+      getConnectorMode(
+        JSON.stringify({ mode: "direct", executionMode: "dispatcher" }),
+      ),
+    ).toBe("dispatcher");
+    expect(
+      getConnectorMode(
+        JSON.stringify({ mode: "dispatcher", executionMode: "direct" }),
+      ),
+    ).toBe("direct");
+    expect(getConnectorMode("{}")).toBe("dispatcher");
+
+    const written = JSON.parse(
+      withConnectorConfig(
+        JSON.stringify({
+          execution_mode: "dispatcher",
+          topicProjectBindings: { "42": "proj-1" },
+        }),
+        "direct",
+        { model: "claude-opus-4-1" },
+      ),
+    );
+    expect(written).toEqual({
+      mode: "direct",
+      executionMode: "direct",
+      topicProjectBindings: { "42": "proj-1" },
+      defaultConfigOptions: { model: "claude-opus-4-1" },
+    });
+
+    // UI-level check: connector with only executionMode="direct" loads as Direct and saves both keys
+    apiMocks.listMessagingConnectors.mockResolvedValueOnce([
+      {
+        ...SAMPLE_CONNECTOR,
+        configJson: JSON.stringify({ executionMode: "direct" }),
+      },
+    ]);
+
+    render(<ConnectorsSettingsPanel />);
+    await screen.findByText("Personal Telegram");
+    expect(screen.getByTestId("connector-card-conn-1")).toHaveTextContent(
+      "Direct",
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit Personal Telegram" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Edit connector" });
+    expect(
+      within(dialog).getByRole("button", { name: "Routing mode" }),
+    ).toHaveTextContent("Direct Session");
+
+    // Switch back to Dispatcher and save
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Routing mode" }),
+    );
+    fireEvent.click(screen.getByRole("option", { name: /Dispatcher/i }));
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /save changes/i }),
+    );
+
+    await waitFor(() => {
+      expect(apiMocks.updateMessagingConnector).toHaveBeenCalledWith(
+        "conn-1",
+        expect.objectContaining({
+          configJson: expect.any(String),
+        }),
+      );
+    });
+
+    const updateCalls = apiMocks.updateMessagingConnector.mock.calls;
+    const savedPayload = updateCalls[updateCalls.length - 1]?.[1];
+    expect(JSON.parse(savedPayload.configJson)).toMatchObject({
+      mode: "dispatcher",
+      executionMode: "dispatcher",
     });
   });
 });

@@ -172,6 +172,7 @@ async fn start_mock_telegram_server(
                     } else if path.ends_with("/editMessageText")
                         || path.ends_with("/sendChatAction")
                         || path.ends_with("/answerCallbackQuery")
+                        || path.ends_with("/setMyCommands")
                     {
                         MockHttpReply {
                             status: 200,
@@ -456,13 +457,37 @@ async fn telegram_adapter_get_me_chunking_html_fallback_polling_persistence_and_
         });
     }
 
-    // 2. Start connector via ConnectorManager (runs getMe + spawns getUpdates loop)
+    // 2. Start connector via ConnectorManager (runs getMe + setMyCommands + spawns getUpdates loop)
     let start_status = acp_manager
         .connector_manager
         .start_connector(&db, acp_manager.secret_store.clone(), &record.id, None)
         .await
         .expect("start_connector");
     assert_eq!(start_status.state, ConnectorRuntimeState::Connected);
+
+    // Verify setMyCommands was posted to Telegram with the new slash commands
+    {
+        let st = state.lock().unwrap();
+        let set_cmd_req = st
+            .requests
+            .iter()
+            .find(|r| r.path.ends_with("/setMyCommands"))
+            .expect("expected TelegramConnector::start to call setMyCommands");
+        let names: Vec<&str> = set_cmd_req.body["commands"]
+            .as_array()
+            .expect("commands array")
+            .iter()
+            .filter_map(|c| c["command"].as_str())
+            .collect();
+        for expected in ["model", "agent", "acp", "config", "thinking", "permissions", "mode", "project", "tasks"] {
+            assert!(
+                names.contains(&expected),
+                "setMyCommands missing '/{}': {:?}",
+                expected,
+                names
+            );
+        }
+    }
 
     // Wait for 409 Conflict + recovery + update 42 persistence
     let mut persisted_update_id = None;

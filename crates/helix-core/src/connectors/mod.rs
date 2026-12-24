@@ -3,7 +3,9 @@ pub mod manager;
 pub mod router;
 pub mod telegram;
 
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration as StdDuration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
@@ -35,6 +37,16 @@ pub const MESSAGE_DIRECTION_OUTBOUND: &str = "outbound";
 
 pub const CONNECTOR_STATUS_CHANGED_EVENT: &str = "connector-status-changed";
 pub const CONNECTOR_EVENT_LOGGED_EVENT: &str = "connector-event-logged";
+pub const CONNECTOR_UPDATED_EVENT: &str = "connector-updated";
+
+pub const CONNECTOR_MODE_DISPATCHER: &str = "dispatcher";
+pub const CONNECTOR_MODE_DIRECT: &str = "direct";
+pub const CONNECTOR_MODE_TASK_QUEUE: &str = "task_queue";
+
+pub const CALLBACK_TOKEN_PREFIX: &str = "cb:";
+pub const MAX_CALLBACK_DATA_BYTES: usize = 64;
+const DEFAULT_CALLBACK_TOKEN_CAPACITY: usize = 4096;
+const DEFAULT_CALLBACK_TOKEN_TTL_SECS: u64 = 86_400;
 
 pub const DEFAULT_PAIRING_TTL_SECS: i64 = 600;
 const MIN_PAIRING_TTL_SECS: i64 = 30;
@@ -109,6 +121,392 @@ pub fn normalize_binding_kind(kind: &str) -> Result<String, String> {
             "Invalid binding_kind '{}'. Expected 'session' or 'dispatcher'.",
             other
         )),
+    }
+}
+
+fn normalize_connector_mode_opt(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "dispatcher" => Some(CONNECTOR_MODE_DISPATCHER),
+        "direct" | "direct_session" | "direct-session" | "session" => Some(CONNECTOR_MODE_DIRECT),
+        "task_queue" | "task-queue" | "direct_task" | "direct-task" | "task" => {
+            Some(CONNECTOR_MODE_TASK_QUEUE)
+        }
+        _ => None,
+    }
+}
+
+/// Normalize a connector execution mode string into its canonical value
+/// (`"dispatcher"`, `"direct"`, or `"task_queue"`).
+pub fn normalize_connector_mode(raw: &str) -> Result<String, String> {
+    normalize_connector_mode_opt(raw)
+        .map(str::to_string)
+        .ok_or_else(|| {
+            format!(
+                "Invalid connector mode '{}'. Expected 'dispatcher', 'direct', or 'task_queue'.",
+                raw.trim()
+            )
+        })
+}
+
+/// Parse the canonical connector execution mode from `config_json`, checking
+/// `executionMode`, `execution_mode`, and `mode`.
+pub fn parse_connector_mode(config_json: &str) -> Option<String> {
+    let val = serde_json::from_str::<Value>(config_json).ok()?;
+    let obj = val.as_object()?;
+    for key in ["executionMode", "execution_mode", "mode"] {
+        if let Some(raw) = obj.get(key).and_then(|v| v.as_str()) {
+            if let Some(canonical) = normalize_connector_mode_opt(raw) {
+                return Some(canonical.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Update `config_json` with a validated connector mode, writing both `mode` and
+/// `executionMode` in sync (and clearing legacy `execution_mode`).
+pub fn set_connector_mode_in_config_json(config_json: &str, mode: &str) -> Result<String, String> {
+    let canonical = normalize_connector_mode(mode)?;
+    let mut obj = parse_json_object(config_json)?;
+    obj.insert("mode".to_string(), Value::String(canonical.clone()));
+    obj.insert("executionMode".to_string(), Value::String(canonical));
+    obj.remove("execution_mode");
+    serde_json::to_string(&Value::Object(obj)).map_err(|e| e.to_string())
+}
+
+/// Set or remove a single key/value pair in `config_json.defaultConfigOptions`
+/// (migrating any legacy `default_config_options` entries and removing the legacy key).
+pub fn set_connector_default_config_option_in_config_json(
+    config_json: &str,
+    option_id: &str,
+    value: &str,
+) -> Result<String, String> {
+    let key = option_id.trim();
+    if key.is_empty() {
+        return Err("Config option ID cannot be empty".to_string());
+    }
+    let val = value.trim();
+    let mut obj = parse_json_object(config_json)?;
+    let mut merged = serde_json::Map::new();
+    for legacy_key in ["default_config_options", "defaultConfigOptions"] {
+        if let Some(existing) = obj.get(legacy_key).and_then(|v| v.as_object()) {
+            for (k, v) in existing {
+                let clean_k = k.trim();
+                if clean_k.is_empty() {
+                    continue;
+                }
+                if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    merged.insert(clean_k.to_string(), Value::String(s.to_string()));
+                }
+            }
+        }
+    }
+    if val.is_empty() {
+        merged.remove(key);
+    } else {
+        merged.insert(key.to_string(), Value::String(val.to_string()));
+    }
+    obj.remove("default_config_options");
+    if merged.is_empty() {
+        obj.remove("defaultConfigOptions");
+    } else {
+        obj.insert("defaultConfigOptions".to_string(), Value::Object(merged));
+    }
+    serde_json::to_string(&Value::Object(obj)).map_err(|e| e.to_string())
+}
+
+/// Clear `defaultConfigOptions` (and legacy `default_config_options`) from `config_json`.
+pub fn clear_connector_default_config_options_in_config_json(
+    config_json: &str,
+) -> Result<String, String> {
+    let mut obj = parse_json_object(config_json)?;
+    obj.remove("defaultConfigOptions");
+    obj.remove("default_config_options");
+    serde_json::to_string(&Value::Object(obj)).map_err(|e| e.to_string())
+}
+
+fn sync_connector_mode_object(
+    obj: &mut serde_json::Map<String, Value>,
+    prev_obj: Option<&serde_json::Map<String, Value>>,
+) {
+    let new_exec = obj
+        .get("executionMode")
+        .or_else(|| obj.get("execution_mode"))
+        .and_then(|v| v.as_str())
+        .and_then(normalize_connector_mode_opt);
+    let new_mode = obj
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .and_then(normalize_connector_mode_opt);
+
+    let resolved = if let Some(prev) = prev_obj {
+        let prev_exec = prev
+            .get("executionMode")
+            .or_else(|| prev.get("execution_mode"))
+            .and_then(|v| v.as_str())
+            .and_then(normalize_connector_mode_opt);
+        let prev_mode = prev
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .and_then(normalize_connector_mode_opt);
+
+        if new_mode.is_some() && new_mode != prev_mode && new_exec == prev_exec {
+            new_mode
+        } else if new_exec.is_some() && new_exec != prev_exec && new_mode == prev_mode {
+            new_exec
+        } else {
+            new_exec.or(new_mode)
+        }
+    } else {
+        new_exec.or(new_mode)
+    };
+
+    if let Some(canonical) = resolved {
+        obj.insert("mode".to_string(), Value::String(canonical.to_string()));
+        obj.insert(
+            "executionMode".to_string(),
+            Value::String(canonical.to_string()),
+        );
+        obj.remove("execution_mode");
+    }
+}
+
+/// Emit a `"connector-updated"` event with payload `{ "connectorId": "<id>" }`.
+pub fn emit_connector_updated(sink: Option<&Arc<dyn EventSink>>, connector_id: &str) {
+    if let Some(s) = sink {
+        s.emit(
+            CONNECTOR_UPDATED_EVENT,
+            json!({ "connectorId": connector_id }),
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// <=64-Byte Inline Callback Token Store
+// ---------------------------------------------------------------------------
+
+/// Structured action payload stored behind a short (`<= 64`-byte) inline
+/// keyboard callback token (`"cb:<hex>"`) so arbitrarily long ACP agent,
+/// model, config option, value, or project IDs never get truncated by
+/// Telegram's 64-byte `callback_data` limit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConnectorCallbackAction {
+    SetConfigOption {
+        option_id: String,
+        value: String,
+        #[serde(default)]
+        thread_id: Option<String>,
+    },
+    PickConfigOption {
+        option_id: String,
+        #[serde(default)]
+        thread_id: Option<String>,
+    },
+    SetAgent {
+        agent_connection_id: String,
+        #[serde(default)]
+        thread_id: Option<String>,
+    },
+    SetPermissionPolicy {
+        policy: String,
+    },
+    SetMode {
+        mode: String,
+    },
+    SetProject {
+        project_id: Option<String>,
+    },
+    CancelTask {
+        task_id: String,
+    },
+    RetryTask {
+        task_id: String,
+    },
+    SwitchSession {
+        session_id: String,
+        #[serde(default)]
+        thread_id: Option<String>,
+    },
+    Custom {
+        action: String,
+        payload: Value,
+    },
+}
+
+struct CallbackTokenEntry {
+    connector_id: String,
+    action: ConnectorCallbackAction,
+    created_at: Instant,
+}
+
+struct CallbackTokenStoreInner {
+    entries: HashMap<String, CallbackTokenEntry>,
+    order: VecDeque<String>,
+}
+
+/// Thread-safe, bounded, TTL-expiring registry mapping compact `cb:<hex>`
+/// callback tokens (15 bytes, well under Telegram's 64-byte limit) to
+/// arbitrary-length [`ConnectorCallbackAction`] payloads.
+pub struct CallbackTokenStore {
+    inner: Mutex<CallbackTokenStoreInner>,
+    max_entries: usize,
+    ttl: StdDuration,
+}
+
+impl Default for CallbackTokenStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CallbackTokenStore {
+    pub fn new() -> Self {
+        Self::with_limits(
+            DEFAULT_CALLBACK_TOKEN_CAPACITY,
+            StdDuration::from_secs(DEFAULT_CALLBACK_TOKEN_TTL_SECS),
+        )
+    }
+
+    pub fn with_limits(max_entries: usize, ttl: StdDuration) -> Self {
+        Self {
+            inner: Mutex::new(CallbackTokenStoreInner {
+                entries: HashMap::new(),
+                order: VecDeque::new(),
+            }),
+            max_entries: max_entries.max(1),
+            ttl,
+        }
+    }
+
+    /// Returns `true` if `callback_data` uses the short-token prefix (`"cb:"`).
+    pub fn is_token(callback_data: &str) -> bool {
+        callback_data.trim().starts_with(CALLBACK_TOKEN_PREFIX)
+    }
+
+    fn prune_expired_locked(&self, guard: &mut CallbackTokenStoreInner, now: Instant) {
+        while let Some(front_key) = guard.order.front() {
+            let expired = match guard.entries.get(front_key) {
+                Some(entry) => now.saturating_duration_since(entry.created_at) >= self.ttl,
+                None => true,
+            };
+            if expired {
+                if let Some(key) = guard.order.pop_front() {
+                    guard.entries.remove(&key);
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Store `action` scoped to `connector_id` and return a `<= 64`-byte
+    /// callback token (`"cb:<12-hex-chars>"`).
+    pub fn register(&self, connector_id: &str, action: ConnectorCallbackAction) -> String {
+        let now = Instant::now();
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.prune_expired_locked(&mut guard, now);
+
+        while guard.entries.len() >= self.max_entries {
+            if let Some(oldest) = guard.order.pop_front() {
+                guard.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+
+        let token = loop {
+            let simple = Uuid::new_v4().simple().to_string();
+            let candidate = format!("{}{}", CALLBACK_TOKEN_PREFIX, &simple[..12]);
+            if !guard.entries.contains_key(&candidate) {
+                break candidate;
+            }
+        };
+        debug_assert!(token.len() <= MAX_CALLBACK_DATA_BYTES);
+
+        guard.entries.insert(
+            token.clone(),
+            CallbackTokenEntry {
+                connector_id: connector_id.to_string(),
+                action,
+                created_at: now,
+            },
+        );
+        guard.order.push_back(token.clone());
+        token
+    }
+
+    /// Resolve a token for `connector_id` without consuming it (so multiple
+    /// buttons on the same message remain clickable until TTL/eviction).
+    pub fn resolve(
+        &self,
+        connector_id: &str,
+        callback_data: &str,
+    ) -> Option<ConnectorCallbackAction> {
+        let key = callback_data.trim();
+        if !Self::is_token(key) {
+            return None;
+        }
+        let now = Instant::now();
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.prune_expired_locked(&mut guard, now);
+        let entry = guard.entries.get(key)?;
+        if entry.connector_id != connector_id {
+            return None;
+        }
+        if now.saturating_duration_since(entry.created_at) >= self.ttl {
+            guard.entries.remove(key);
+            return None;
+        }
+        Some(entry.action.clone())
+    }
+
+    /// Resolve and remove a token for `connector_id` (single-use lookup).
+    pub fn take(
+        &self,
+        connector_id: &str,
+        callback_data: &str,
+    ) -> Option<ConnectorCallbackAction> {
+        let key = callback_data.trim();
+        if !Self::is_token(key) {
+            return None;
+        }
+        let now = Instant::now();
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.prune_expired_locked(&mut guard, now);
+        let matches = guard
+            .entries
+            .get(key)
+            .map(|e| {
+                e.connector_id == connector_id
+                    && now.saturating_duration_since(e.created_at) < self.ttl
+            })
+            .unwrap_or(false);
+        if !matches {
+            return None;
+        }
+        guard.entries.remove(key).map(|e| e.action)
+    }
+
+    pub fn len(&self) -> usize {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -566,7 +964,9 @@ pub async fn create_connector(
         return Err("Connector name cannot be empty".to_string());
     }
     let permission_policy = normalize_permission_policy(&input.permission_policy)?;
-    let config_json = validate_json_object_str(&input.config_json)?;
+    let mut cfg_obj = parse_json_object(&input.config_json)?;
+    sync_connector_mode_object(&mut cfg_obj, None);
+    let config_json = serde_json::to_string(&Value::Object(cfg_obj)).map_err(|e| e.to_string())?;
     let token_secret_id = resolve_token_secret_id(db, input.token_secret_id).await?;
     let default_project_id = validate_default_project_id(db, input.default_project_id).await?;
     let default_agent_connection_id =
@@ -643,7 +1043,12 @@ pub async fn update_connector(
         .mirror_desktop_updates
         .unwrap_or(existing.mirror_desktop_updates);
     let config_json = match input.config_json {
-        Some(raw) => validate_json_object_str(&raw)?,
+        Some(raw) => {
+            let prev_obj = parse_json_object(&existing.config_json).unwrap_or_default();
+            let mut next_obj = parse_json_object(&raw)?;
+            sync_connector_mode_object(&mut next_obj, Some(&prev_obj));
+            serde_json::to_string(&Value::Object(next_obj)).map_err(|e| e.to_string())?
+        }
         None => existing.config_json,
     };
     let now = Utc::now();
@@ -674,6 +1079,18 @@ pub async fn update_connector(
     get_connector(db, id).await
 }
 
+/// Update a connector's settings and emit a `"connector-updated"` event via `sink`.
+pub async fn update_connector_with_sink(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    id: &str,
+    input: UpdateMessagingConnectorInput,
+) -> Result<MessagingConnectorRecord, String> {
+    let record = update_connector(db, id, input).await?;
+    emit_connector_updated(sink, &record.id);
+    Ok(record)
+}
+
 pub async fn delete_connector(db: &Db, id: &str) -> Result<(), String> {
     let res = query("DELETE FROM messaging_connectors WHERE id = ?")
         .bind(id)
@@ -688,19 +1105,22 @@ pub async fn delete_connector(db: &Db, id: &str) -> Result<(), String> {
 
 /// Merge key-value pairs into a connector's `config_json` object in SQLite without
 /// overwriting unrelated keys (used e.g. to persist Telegram `lastUpdateId`).
+/// Keeps `mode` and `executionMode` synchronized when either is updated.
 pub async fn patch_connector_config_json(
     db: &Db,
     id: &str,
     patch: serde_json::Map<String, Value>,
 ) -> Result<Value, String> {
     let existing = get_connector(db, id).await?;
-    let mut obj = serde_json::from_str::<Value>(&existing.config_json)
+    let prev_obj = serde_json::from_str::<Value>(&existing.config_json)
         .ok()
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
+    let mut obj = prev_obj.clone();
     for (k, v) in patch {
         obj.insert(k, v);
     }
+    sync_connector_mode_object(&mut obj, Some(&prev_obj));
     let merged = Value::Object(obj);
     let serialized = serde_json::to_string(&merged).map_err(|e| e.to_string())?;
     let now = Utc::now();
@@ -711,6 +1131,19 @@ pub async fn patch_connector_config_json(
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
+    Ok(merged)
+}
+
+/// Merge key-value pairs into a connector's `config_json` object and emit a
+/// `"connector-updated"` event via `sink`.
+pub async fn patch_connector_config_json_with_sink(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    id: &str,
+    patch: serde_json::Map<String, Value>,
+) -> Result<Value, String> {
+    let merged = patch_connector_config_json(db, id, patch).await?;
+    emit_connector_updated(sink, id);
     Ok(merged)
 }
 
@@ -1445,15 +1878,15 @@ pub async fn list_connector_events(
     .map_err(|e| e.to_string())
 }
 
-fn validate_json_object_str(raw: &str) -> Result<String, String> {
+fn parse_json_object(raw: &str) -> Result<serde_json::Map<String, Value>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Ok("{}".to_string());
+        return Ok(serde_json::Map::new());
     }
     let val: Value =
         serde_json::from_str(trimmed).map_err(|e| format!("Invalid configJson: {}", e))?;
-    if !val.is_object() {
-        return Err("configJson must be a JSON object".to_string());
+    match val {
+        Value::Object(map) => Ok(map),
+        _ => Err("configJson must be a JSON object".to_string()),
     }
-    serde_json::to_string(&val).map_err(|e| e.to_string())
 }

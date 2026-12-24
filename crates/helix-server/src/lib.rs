@@ -5406,7 +5406,13 @@ async fn dispatch_command_tail(
             let id = str_arg(args, "id")?;
             let input: helix_core::connectors::UpdateMessagingConnectorInput =
                 json_arg(args, "input")?;
-            let record = helix_core::connectors::update_connector(db, &id, input).await?;
+            let record = helix_core::connectors::update_connector_with_sink(
+                db,
+                Some(&state.event_sink),
+                &id,
+                input,
+            )
+            .await?;
             if record.enabled {
                 if acp.connector_manager.has_factory(&record.platform).await {
                     let _ = acp

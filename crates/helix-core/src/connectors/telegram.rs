@@ -21,7 +21,44 @@ use super::{
 
 pub const TELEGRAM_DEFAULT_API_BASE: &str = "https://api.telegram.org";
 pub const TELEGRAM_MAX_MESSAGE_LEN: usize = 4096;
-const TELEGRAM_MAX_CALLBACK_DATA_BYTES: usize = 64;
+pub const TELEGRAM_MAX_CALLBACK_DATA_BYTES: usize = 64;
+
+/// Slash commands registered via Telegram's `setMyCommands` API on startup.
+pub const TELEGRAM_BOT_COMMANDS: &[(&str, &str)] = &[
+    ("new", "Start a new session (optional: project)"),
+    ("clear", "Clear chat context and start fresh"),
+    ("model", "View or switch the ACP model"),
+    ("agent", "View or switch the ACP agent connection"),
+    ("acp", "Alias for /agent (switch ACP agent)"),
+    ("config", "View or change ACP config options"),
+    ("thinking", "View or set reasoning/thought level"),
+    ("permissions", "View or change tool permission policy"),
+    ("mode", "Switch execution mode (dispatcher/direct/task_queue)"),
+    ("project", "View or set the default project"),
+    ("tasks", "List active and recent background tasks"),
+    ("task", "Enqueue a background task with worktree"),
+    ("projects", "List configured Helix projects"),
+    ("sessions", "List recent Helix sessions"),
+    ("switch", "Switch this chat to an existing session"),
+    ("status", "Show active sessions, settings, and queue status"),
+    ("cancel", "Cancel a running prompt or task"),
+    ("help", "Show available Helix bot commands"),
+    ("pair", "Pair your Telegram account with Helix"),
+];
+
+/// Build the JSON payload for Telegram's `setMyCommands` endpoint.
+pub fn telegram_bot_commands_payload() -> Value {
+    let commands: Vec<Value> = TELEGRAM_BOT_COMMANDS
+        .iter()
+        .map(|(command, description)| {
+            json!({
+                "command": command,
+                "description": description,
+            })
+        })
+        .collect();
+    json!({ "commands": commands })
+}
 const DEFAULT_POLL_TIMEOUT_SECS: u64 = 30;
 const DEFAULT_RETRY_BASE_MS: u64 = 1000;
 const DEFAULT_RETRY_MAX_MS: u64 = 30_000;
@@ -224,20 +261,7 @@ impl TelegramConnector {
         let Ok(url) = self.endpoint("setMyCommands") else {
             return;
         };
-        let payload = json!({
-            "commands": [
-                { "command": "new", "description": "Start a new session (optional: project)" },
-                { "command": "clear", "description": "Clear chat context and start fresh" },
-                { "command": "task", "description": "Enqueue a background task with worktree" },
-                { "command": "projects", "description": "List configured Helix projects" },
-                { "command": "sessions", "description": "List recent Helix sessions" },
-                { "command": "switch", "description": "Switch this chat to an existing session" },
-                { "command": "status", "description": "Show active sessions and queue status" },
-                { "command": "cancel", "description": "Cancel a running prompt or task" },
-                { "command": "help", "description": "Show available Helix bot commands" },
-                { "command": "pair", "description": "Pair your Telegram account with Helix" }
-            ]
-        });
+        let payload = telegram_bot_commands_payload();
         let _ = self.inner.http.post(&url).json(&payload).send().await;
     }
 

@@ -7,12 +7,13 @@ use serde_json::{json, Value};
 use sqlx::{query_as, query_scalar};
 use tokio::sync::{mpsc, watch};
 
+use crate::acp::protocol::SessionConfigOption;
 use crate::activity;
 use crate::attachments;
 use crate::automations::EXECUTION_MODE_PROMPT;
 use crate::db::Db;
 use crate::events::EventSink;
-use crate::models::{Project, Session};
+use crate::models::{AgentConnection, Project, Session};
 use crate::service::{self, AcpSessionManager, PromptAttachment};
 use crate::task_queue::{
     self, CreateQueuedTaskInput, QueuedTask, TASK_STATUS_CANCELLED, TASK_STATUS_DONE,
@@ -25,14 +26,20 @@ use super::audio::{
 };
 use super::telegram::{escape_telegram_html, markdown_to_telegram_html, TELEGRAM_MAX_MESSAGE_LEN};
 use super::{
-    consume_pairing_code, create_message_link, find_message_link_by_external_id, get_connector,
-    get_thread_binding, is_dispatcher_session, is_sender_allowed,
-    parse_connector_default_config_options, record_connector_event, set_session_origin,
-    touch_allowed_sender, upsert_thread_binding, CreateMessageLinkInput, InboundAttachment,
-    InboundCallbackAction, InboundHandler, InboundMessage, MessagingConnector,
-    MessagingConnectorRecord, OutboundActionButton, OutboundMessage, UpsertThreadBindingInput,
-    BINDING_KIND_DISPATCHER, BINDING_KIND_SESSION, MESSAGE_DIRECTION_INBOUND,
-    MESSAGE_DIRECTION_OUTBOUND,
+    clear_connector_default_config_options_in_config_json, consume_pairing_code,
+    create_message_link, emit_connector_updated, find_message_link_by_external_id, get_connector,
+    get_thread_binding, is_dispatcher_session, is_sender_allowed, normalize_connector_mode,
+    normalize_permission_policy, parse_connector_default_config_options, parse_connector_mode,
+    record_connector_event, set_connector_default_config_option_in_config_json,
+    set_connector_mode_in_config_json, set_session_origin, touch_allowed_sender,
+    update_connector_with_sink, upsert_thread_binding, CallbackTokenStore, ConnectorCallbackAction,
+    CreateMessageLinkInput, InboundAttachment, InboundCallbackAction, InboundHandler,
+    InboundMessage, MessagingConnector, MessagingConnectorRecord, OutboundActionButton,
+    OutboundMessage, UpdateMessagingConnectorInput, UpsertThreadBindingInput,
+    BINDING_KIND_DISPATCHER, BINDING_KIND_SESSION, CONNECTOR_MODE_DIRECT,
+    CONNECTOR_MODE_DISPATCHER, CONNECTOR_MODE_TASK_QUEUE, MESSAGE_DIRECTION_INBOUND,
+    MESSAGE_DIRECTION_OUTBOUND, PERMISSION_POLICY_ALLOW_ALL, PERMISSION_POLICY_DENY_ALL,
+    PERMISSION_POLICY_INTERACTIVE, PERMISSION_POLICY_SAFE,
 };
 
 const DEFAULT_TYPING_INTERVAL_MS: u64 = 4_000;
@@ -217,6 +224,7 @@ impl RouterConnectorConfig {
         let execution_mode_override = val
             .get("executionMode")
             .or_else(|| val.get("execution_mode"))
+            .or_else(|| val.get("mode"))
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty());
@@ -264,6 +272,7 @@ pub struct ConnectorRouter {
     event_sink: Option<Arc<dyn EventSink>>,
     executor: Arc<dyn PromptExecutor>,
     voice_transcriber: Option<Arc<dyn VoiceTranscriber>>,
+    callback_tokens: Arc<CallbackTokenStore>,
     typing_interval_ms: u64,
     milestone_throttle_ms: u64,
 }
@@ -280,9 +289,34 @@ impl ConnectorRouter {
             event_sink,
             executor: Arc::new(ServicePromptExecutor),
             voice_transcriber: None,
+            callback_tokens: Arc::new(CallbackTokenStore::new()),
             typing_interval_ms: DEFAULT_TYPING_INTERVAL_MS,
             milestone_throttle_ms: DEFAULT_MILESTONE_THROTTLE_MS,
         }
+    }
+
+    pub fn callback_tokens(&self) -> &Arc<CallbackTokenStore> {
+        &self.callback_tokens
+    }
+
+    pub fn register_callback_action(
+        &self,
+        connector_id: &str,
+        action: ConnectorCallbackAction,
+    ) -> String {
+        self.callback_tokens.register(connector_id, action)
+    }
+
+    pub fn resolve_callback_action(
+        &self,
+        connector_id: &str,
+        callback_data: &str,
+    ) -> Option<ConnectorCallbackAction> {
+        self.callback_tokens.resolve(connector_id, callback_data)
+    }
+
+    pub fn emit_connector_updated(&self, connector_id: &str) {
+        emit_connector_updated(self.event_sink.as_ref(), connector_id);
     }
 
     pub fn with_executor(mut self, executor: Arc<dyn PromptExecutor>) -> Self {
@@ -433,15 +467,26 @@ impl ConnectorRouter {
         let text = format!(
             "<b>Helix Bot Commands</b>\n\
              Mode: <code>{}</code>\n\n\
-             <code>/pair &lt;code&gt;</code> — Pair your account with Helix\n\
-             <code>/task [project] &lt;prompt&gt;</code> — Enqueue a background task (with worktree)\n\
-             <code>/projects</code> — List Helix projects\n\
-             <code>/sessions [project]</code> — List recent sessions\n\
-             <code>/switch &lt;id&gt;</code> — Switch this chat/topic to a session\n\
+             <b>Sessions &amp; Tasks</b>\n\
              <code>/new [project]</code> — Start a new session in this chat/topic\n\
              <code>/clear</code> — Clear context and start a fresh session\n\
-             <code>/status</code> — Show active sessions, binding, and task queue status\n\
+             <code>/sessions [project]</code> — List recent sessions\n\
+             <code>/switch &lt;id&gt;</code> — Switch this chat/topic to a session\n\
+             <code>/task [project] &lt;prompt&gt;</code> — Enqueue a background task (with worktree)\n\
+             <code>/tasks</code> — List active and recent background tasks\n\
              <code>/cancel [id]</code> — Cancel a running prompt or queued task\n\
+             <code>/projects</code> — List Helix projects\n\
+             <code>/status</code> — Show active sessions, settings, and task queue status\n\n\
+             <b>Agent &amp; Connector Settings</b>\n\
+             <code>/model [value]</code> — View or switch the ACP model\n\
+             <code>/agent [name|id]</code> (<code>/acp</code>) — View or switch the ACP agent\n\
+             <code>/config [option] [value]</code> — View or change ACP config options\n\
+             <code>/thinking [value]</code> — View or set reasoning/thought level\n\
+             <code>/permissions [policy]</code> — View or change tool permission policy\n\
+             <code>/mode [dispatcher|direct|task_queue]</code> — Switch execution mode\n\
+             <code>/project [name|id|none]</code> — View or set default project\n\n\
+             <b>Account &amp; Help</b>\n\
+             <code>/pair &lt;code&gt;</code> — Pair your account with Helix\n\
              <code>/help</code> — Show this help message",
             escape_telegram_html(mode_label)
         );
@@ -1015,12 +1060,19 @@ impl ConnectorRouter {
         )
         .await?;
 
-        let binding_line = match binding {
+        let bound_session = match binding.as_ref() {
+            Some(b) => service::get_session(&self.db, b.session_id.clone())
+                .await
+                .ok(),
+            None => None,
+        };
+
+        let binding_line = match binding.as_ref() {
             Some(b) => {
-                let title = service::get_session(&self.db, b.session_id.clone())
-                    .await
-                    .map(|s| s.title)
-                    .unwrap_or_else(|_| "(deleted)".to_string());
+                let title = bound_session
+                    .as_ref()
+                    .map(|s| s.title.clone())
+                    .unwrap_or_else(|| "(deleted)".to_string());
                 format!(
                     "Bound session: <b>{}</b> (<code>{}</code>, <i>{}</i>)",
                     escape_telegram_html(&title),
@@ -1029,6 +1081,112 @@ impl ConnectorRouter {
                 )
             }
             None => "Bound session: <i>none (will auto-bind on next message)</i>".to_string(),
+        };
+
+        let (active_agent, _, _) = self
+            .resolve_active_agent_and_cwd(
+                record,
+                &msg.external_chat_id,
+                msg.external_thread_id.as_deref(),
+            )
+            .await?;
+
+        let agent_line = match active_agent.as_ref() {
+            Some(agent) => {
+                let scope = if bound_session
+                    .as_ref()
+                    .and_then(|s| s.agent_connection_id.as_deref())
+                    == Some(agent.id.as_str())
+                {
+                    "session"
+                } else if record.default_agent_connection_id.as_deref() == Some(agent.id.as_str()) {
+                    "connector default"
+                } else {
+                    "system default"
+                };
+                format!(
+                    "ACP Agent: <b>{}</b> (<i>{}</i>)",
+                    escape_telegram_html(&agent.name),
+                    scope
+                )
+            }
+            None => "ACP Agent: <i>none configured</i>".to_string(),
+        };
+
+        let saved_opts = parse_connector_default_config_options(&record.config_json);
+        let session_overrides: HashMap<String, String> = match (bound_session.as_ref(), self.acp_manager()) {
+            (Some(sess), Ok(acp)) => acp
+                .session_config_overrides
+                .lock()
+                .await
+                .get(&sess.id)
+                .cloned()
+                .unwrap_or_default(),
+            _ => HashMap::new(),
+        };
+        let cached_probed: Vec<SessionConfigOption> = match (active_agent.as_ref(), self.acp_manager()) {
+            (Some(agent), Ok(acp)) => acp
+                .probed_options
+                .lock()
+                .await
+                .get(&agent.id)
+                .cloned()
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+
+        let model_opt = find_model_config_option(&cached_probed);
+        let model_key = model_opt.map(|o| o.id.as_str()).unwrap_or("model");
+        let resolved_model = session_overrides
+            .get(model_key)
+            .or_else(|| saved_opts.get(model_key))
+            .or_else(|| saved_opts.get("model"))
+            .cloned()
+            .or_else(|| {
+                model_opt
+                    .map(|o| o.current_value.clone())
+                    .filter(|v| !v.is_empty())
+            });
+        let model_display = match resolved_model {
+            Some(ref val) => {
+                let label = model_opt
+                    .and_then(|o| o.options.iter().find(|c| c.value == *val))
+                    .map(|c| c.name.as_str())
+                    .unwrap_or(val.as_str());
+                format!("<code>{}</code>", escape_telegram_html(label))
+            }
+            None => "<i>(agent default)</i>".to_string(),
+        };
+
+        let mut sorted_opts: Vec<(&String, &String)> = saved_opts.iter().collect();
+        sorted_opts.sort_by(|a, b| a.0.cmp(b.0));
+        let config_opts_display = if sorted_opts.is_empty() {
+            "<i>none</i>".to_string()
+        } else {
+            sorted_opts
+                .into_iter()
+                .map(|(k, v)| {
+                    format!(
+                        "<code>{}={}</code>",
+                        escape_telegram_html(k),
+                        escape_telegram_html(v)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+
+        let mode_slug = effective_connector_mode_slug(record, msg.external_thread_id.as_deref());
+        let default_project_display = match record.default_project_id.as_deref() {
+            Some(pid) => match service::get_project(&self.db, pid.to_string()).await {
+                Ok(p) => format!(
+                    "<b>{}</b> (<code>{}</code>)",
+                    escape_telegram_html(&p.name),
+                    short_id(&p.id)
+                ),
+                Err(_) => format!("<code>{}</code> <i>(missing)</i>", short_id(pid)),
+            },
+            None => "<i>none</i>".to_string(),
         };
 
         let active_summary = match self.acp_manager() {
@@ -1073,11 +1231,23 @@ impl ConnectorRouter {
             "<b>Helix Status</b>\n\
              Connector: <b>{}</b> (<code>{}</code>)\n\
              {}\n\
+             {}\n\
+             Model: {}\n\
+             Saved Config Options: {}\n\
+             Permission Policy: <code>{}</code>\n\
+             Execution Mode: <code>{}</code>\n\
+             Default Project: {}\n\
              Active prompts: <code>{}</code> | Pending approvals: <code>{}</code>\n\
              Task Queue: <code>{}</code> queued, <code>{}</code> running, <code>{}</code> needs review, <code>{}</code> failed",
             escape_telegram_html(&record.name),
             escape_telegram_html(&record.platform),
             binding_line,
+            agent_line,
+            model_display,
+            config_opts_display,
+            escape_telegram_html(&record.permission_policy),
+            escape_telegram_html(mode_slug),
+            default_project_display,
             active_prompts,
             pending_perms,
             queued_count,
@@ -1086,6 +1256,1289 @@ impl ConnectorRouter {
             failed_count,
         );
         let _ = self.send_reply(connector, msg, text, vec![]).await;
+        Ok(())
+    }
+
+    async fn resolve_active_agent_and_cwd(
+        &self,
+        record: &MessagingConnectorRecord,
+        chat_id: &str,
+        thread_id: Option<&str>,
+    ) -> Result<(Option<AgentConnection>, Option<String>, Option<Session>), String> {
+        let binding = get_thread_binding(&self.db, &record.id, chat_id, thread_id).await?;
+        let bound_session = match binding {
+            Some(b) => service::get_session(&self.db, b.session_id).await.ok(),
+            None => None,
+        };
+
+        let explicit_agent_id = bound_session
+            .as_ref()
+            .and_then(|s| s.agent_connection_id.clone())
+            .or_else(|| record.default_agent_connection_id.clone());
+
+        let agent = match explicit_agent_id {
+            Some(aid) => match service::get_agent_connection(&self.db, aid).await {
+                Ok(a) => Some(a),
+                Err(_) => service::resolve_agent_by_id_or_name(&self.db, None)
+                    .await
+                    .ok(),
+            },
+            None => service::resolve_agent_by_id_or_name(&self.db, None)
+                .await
+                .ok(),
+        };
+
+        let project_id = bound_session
+            .as_ref()
+            .and_then(|s| s.project_id.clone())
+            .or_else(|| record.default_project_id.clone());
+
+        let working_dir = match project_id {
+            Some(pid) => service::get_project(&self.db, pid)
+                .await
+                .ok()
+                .map(|p| p.working_dir)
+                .filter(|d| !d.trim().is_empty()),
+            None => None,
+        };
+
+        Ok((agent, working_dir, bound_session))
+    }
+
+    async fn probe_active_config_options(
+        &self,
+        record: &MessagingConnectorRecord,
+        chat_id: &str,
+        thread_id: Option<&str>,
+    ) -> Result<(AgentConnection, Vec<SessionConfigOption>, Option<Session>), String> {
+        let (agent_opt, working_dir, bound_session) = self
+            .resolve_active_agent_and_cwd(record, chat_id, thread_id)
+            .await?;
+        let Some(agent) = agent_opt else {
+            return Err(
+                "No ACP agent connection is configured. Add one in Helix Settings -> Agents or select one with /agent."
+                    .to_string(),
+            );
+        };
+
+        let acp_manager = self.acp_manager()?;
+        let mut options = service::probe_agent_config_options(
+            &self.db,
+            &acp_manager,
+            agent.id.clone(),
+            working_dir,
+        )
+        .await?;
+
+        let saved_defaults = parse_connector_default_config_options(&record.config_json);
+        let session_overrides: HashMap<String, String> = match bound_session.as_ref() {
+            Some(sess) => acp_manager
+                .session_config_overrides
+                .lock()
+                .await
+                .get(&sess.id)
+                .cloned()
+                .unwrap_or_default(),
+            None => HashMap::new(),
+        };
+
+        for opt in &mut options {
+            if let Some(val) = session_overrides
+                .get(&opt.id)
+                .or_else(|| saved_defaults.get(&opt.id))
+            {
+                opt.current_value = val.clone();
+            }
+        }
+
+        Ok((agent, options, bound_session))
+    }
+
+    fn build_config_choice_buttons(
+        &self,
+        connector_id: &str,
+        opt: &SessionConfigOption,
+        current_value: &str,
+        thread_id: Option<String>,
+    ) -> Vec<Vec<OutboundActionButton>> {
+        let use_two_cols = opt
+            .options
+            .iter()
+            .all(|c| c.name.chars().count() <= 20);
+        let mut rows: Vec<Vec<OutboundActionButton>> = Vec::new();
+        let mut current_row: Vec<OutboundActionButton> = Vec::new();
+
+        for choice in &opt.options {
+            let label = if choice.value == current_value {
+                format!("✓ {}", choice.name)
+            } else {
+                choice.name.clone()
+            };
+            let token = self.register_callback_action(
+                connector_id,
+                ConnectorCallbackAction::SetConfigOption {
+                    option_id: opt.id.clone(),
+                    value: choice.value.clone(),
+                    thread_id: thread_id.clone(),
+                },
+            );
+            let btn = OutboundActionButton {
+                label,
+                callback_data: token,
+            };
+            if use_two_cols {
+                current_row.push(btn);
+                if current_row.len() >= 2 {
+                    rows.push(std::mem::take(&mut current_row));
+                }
+            } else {
+                rows.push(vec![btn]);
+            }
+        }
+        if !current_row.is_empty() {
+            rows.push(current_row);
+        }
+        rows
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn apply_config_option_change(
+        &self,
+        record: &MessagingConnectorRecord,
+        chat_id: &str,
+        thread_id: Option<&str>,
+        sender_id: &str,
+        option_id: &str,
+        option_name: &str,
+        value: &str,
+        value_label: &str,
+        source: &str,
+    ) -> Result<String, String> {
+        let next_cfg =
+            set_connector_default_config_option_in_config_json(&record.config_json, option_id, value)?;
+        let _updated = update_connector_with_sink(
+            &self.db,
+            self.event_sink.as_ref(),
+            &record.id,
+            UpdateMessagingConnectorInput {
+                config_json: Some(next_cfg),
+                ..Default::default()
+            },
+        )
+        .await?;
+
+        let mut applied_session_id: Option<String> = None;
+        let mut session_apply_note = String::new();
+        if let Some(binding) = get_thread_binding(&self.db, &record.id, chat_id, thread_id).await? {
+            if let Ok(acp_manager) = self.acp_manager() {
+                match service::set_session_config_option(
+                    self.event_sink.clone(),
+                    &self.db,
+                    &acp_manager,
+                    binding.session_id.clone(),
+                    option_id.to_string(),
+                    value.to_string(),
+                )
+                .await
+                {
+                    Ok(_) => {
+                        applied_session_id = Some(binding.session_id.clone());
+                        session_apply_note = format!(
+                            "\nApplied immediately to bound session <code>{}</code>.",
+                            short_id(&binding.session_id)
+                        );
+                    }
+                    Err(err) => {
+                        session_apply_note = format!(
+                            "\nSaved as connector default (could not apply to bound session: {}).",
+                            escape_telegram_html(&err)
+                        );
+                    }
+                }
+            }
+        }
+
+        let _ = record_connector_event(
+            &self.db,
+            self.event_sink.as_ref(),
+            &record.id,
+            "config_option_updated",
+            "info",
+            &format!("Updated ACP config option '{}' to '{}'", option_id, value),
+            json!({
+                "optionId": option_id,
+                "optionName": option_name,
+                "value": value,
+                "valueLabel": value_label,
+                "appliedSessionId": applied_session_id,
+                "senderId": sender_id,
+                "chatId": chat_id,
+                "threadId": thread_id,
+                "source": source,
+            }),
+        )
+        .await;
+
+        let display = if value_label != value {
+            format!(
+                "<b>{}</b> (<code>{}</code>)",
+                escape_telegram_html(value_label),
+                escape_telegram_html(value)
+            )
+        } else {
+            format!("<code>{}</code>", escape_telegram_html(value))
+        };
+
+        Ok(format!(
+            "✅ Updated <b>{}</b> to {}.{}",
+            escape_telegram_html(option_name),
+            display,
+            session_apply_note
+        ))
+    }
+
+    async fn apply_agent_change(
+        &self,
+        record: &MessagingConnectorRecord,
+        chat_id: &str,
+        thread_id: Option<&str>,
+        sender_id: &str,
+        agent: &AgentConnection,
+        source: &str,
+    ) -> Result<String, String> {
+        let cleared_cfg = clear_connector_default_config_options_in_config_json(&record.config_json)?;
+        let _updated = update_connector_with_sink(
+            &self.db,
+            self.event_sink.as_ref(),
+            &record.id,
+            UpdateMessagingConnectorInput {
+                default_agent_connection_id: Some(Some(agent.id.clone())),
+                config_json: Some(cleared_cfg),
+                ..Default::default()
+            },
+        )
+        .await?;
+
+        let mut updated_session_id: Option<String> = None;
+        let mut session_note = String::new();
+        if let Some(binding) = get_thread_binding(&self.db, &record.id, chat_id, thread_id).await? {
+            if let Ok(acp_manager) = self.acp_manager() {
+                match service::update_session_agent(
+                    &self.db,
+                    &acp_manager,
+                    binding.session_id.clone(),
+                    Some(agent.id.clone()),
+                )
+                .await
+                {
+                    Ok(sess) => {
+                        updated_session_id = Some(sess.id.clone());
+                        self.emit_session_updated(&sess.id).await;
+                        session_note = format!(
+                            "\nUpdated bound session <b>{}</b> (<code>{}</code>) in-place.",
+                            escape_telegram_html(&sess.title),
+                            short_id(&sess.id)
+                        );
+                    }
+                    Err(err) => {
+                        session_note = format!(
+                            "\nSaved as connector default (could not update bound session: {}).",
+                            escape_telegram_html(&err)
+                        );
+                    }
+                }
+            }
+        }
+
+        let _ = record_connector_event(
+            &self.db,
+            self.event_sink.as_ref(),
+            &record.id,
+            "agent_updated",
+            "info",
+            &format!("Switched ACP agent to '{}' ({})", agent.name, short_id(&agent.id)),
+            json!({
+                "agentConnectionId": agent.id,
+                "agentName": agent.name,
+                "clearedDefaultConfigOptions": true,
+                "updatedSessionId": updated_session_id,
+                "senderId": sender_id,
+                "chatId": chat_id,
+                "threadId": thread_id,
+                "source": source,
+            }),
+        )
+        .await;
+
+        Ok(format!(
+            "✅ Switched ACP agent to <b>{}</b> (<code>{}</code>).\nCleared previous saved config options.{}",
+            escape_telegram_html(&agent.name),
+            short_id(&agent.id),
+            session_note
+        ))
+    }
+
+    async fn apply_permission_policy_change(
+        &self,
+        record: &MessagingConnectorRecord,
+        chat_id: &str,
+        sender_id: &str,
+        policy: &str,
+        source: &str,
+    ) -> Result<String, String> {
+        let normalized = normalize_permission_policy(policy)?;
+        let _updated = update_connector_with_sink(
+            &self.db,
+            self.event_sink.as_ref(),
+            &record.id,
+            UpdateMessagingConnectorInput {
+                permission_policy: Some(normalized.clone()),
+                ..Default::default()
+            },
+        )
+        .await?;
+
+        let _ = record_connector_event(
+            &self.db,
+            self.event_sink.as_ref(),
+            &record.id,
+            "permission_policy_updated",
+            "info",
+            &format!("Updated permission policy to '{}'", normalized),
+            json!({
+                "permissionPolicy": normalized,
+                "senderId": sender_id,
+                "chatId": chat_id,
+                "source": source,
+            }),
+        )
+        .await;
+
+        Ok(format!(
+            "✅ Permission policy set to <code>{}</code>.",
+            escape_telegram_html(&normalized)
+        ))
+    }
+
+    async fn apply_mode_change(
+        &self,
+        record: &MessagingConnectorRecord,
+        chat_id: &str,
+        sender_id: &str,
+        mode: &str,
+        source: &str,
+    ) -> Result<String, String> {
+        let canonical = normalize_connector_mode(mode)?;
+        let next_cfg = set_connector_mode_in_config_json(&record.config_json, &canonical)?;
+        let _updated = update_connector_with_sink(
+            &self.db,
+            self.event_sink.as_ref(),
+            &record.id,
+            UpdateMessagingConnectorInput {
+                config_json: Some(next_cfg),
+                ..Default::default()
+            },
+        )
+        .await?;
+
+        let _ = record_connector_event(
+            &self.db,
+            self.event_sink.as_ref(),
+            &record.id,
+            "mode_updated",
+            "info",
+            &format!("Updated execution mode to '{}'", canonical),
+            json!({
+                "mode": canonical,
+                "senderId": sender_id,
+                "chatId": chat_id,
+                "source": source,
+            }),
+        )
+        .await;
+
+        Ok(format!(
+            "✅ Execution mode set to <code>{}</code>.\nYour current bound session was left unchanged — send <code>/new</code> to start a fresh session in this mode.",
+            escape_telegram_html(&canonical)
+        ))
+    }
+
+    async fn apply_project_change(
+        &self,
+        record: &MessagingConnectorRecord,
+        chat_id: &str,
+        sender_id: &str,
+        project: Option<&Project>,
+        source: &str,
+    ) -> Result<String, String> {
+        let project_id = project.map(|p| p.id.clone());
+        let _updated = update_connector_with_sink(
+            &self.db,
+            self.event_sink.as_ref(),
+            &record.id,
+            UpdateMessagingConnectorInput {
+                default_project_id: Some(project_id.clone()),
+                ..Default::default()
+            },
+        )
+        .await?;
+
+        let summary = match project {
+            Some(p) => format!("Updated default project to '{}' ({})", p.name, short_id(&p.id)),
+            None => "Cleared default project".to_string(),
+        };
+        let _ = record_connector_event(
+            &self.db,
+            self.event_sink.as_ref(),
+            &record.id,
+            "project_updated",
+            "info",
+            &summary,
+            json!({
+                "defaultProjectId": project_id,
+                "projectName": project.map(|p| p.name.as_str()),
+                "senderId": sender_id,
+                "chatId": chat_id,
+                "source": source,
+            }),
+        )
+        .await;
+
+        let confirmation = match project {
+            Some(p) => format!(
+                "✅ Default project set to <b>{}</b> (<code>{}</code>).\nYour current bound session was left unchanged — send <code>/new</code> to start a fresh session in this project.",
+                escape_telegram_html(&p.name),
+                short_id(&p.id)
+            ),
+            None => "✅ Default project cleared (<code>none</code>).\nYour current bound session was left unchanged — send <code>/new</code> to start a fresh session.".to_string(),
+        };
+        Ok(confirmation)
+    }
+
+    async fn handle_model_command(
+        &self,
+        connector: &Arc<dyn MessagingConnector>,
+        record: &MessagingConnectorRecord,
+        msg: &InboundMessage,
+        args: &str,
+    ) -> Result<(), String> {
+        let (agent, options, _) = match self
+            .probe_active_config_options(
+                record,
+                &msg.external_chat_id,
+                msg.external_thread_id.as_deref(),
+            )
+            .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                let _ = self
+                    .send_reply(
+                        connector,
+                        msg,
+                        format!("<b>Could not load models:</b> {}", escape_telegram_html(&err)),
+                        vec![],
+                    )
+                    .await;
+                return Ok(());
+            }
+        };
+
+        let Some(model_opt) = find_model_config_option(&options) else {
+            let _ = self
+                .send_reply(
+                    connector,
+                    msg,
+                    format!(
+                        "Agent <b>{}</b> does not expose a configurable model option.",
+                        escape_telegram_html(&agent.name)
+                    ),
+                    vec![],
+                )
+                .await;
+            return Ok(());
+        };
+
+        let trimmed = args.trim();
+        if trimmed.is_empty() {
+            let buttons = self.build_config_choice_buttons(
+                &record.id,
+                model_opt,
+                &model_opt.current_value,
+                msg.external_thread_id.clone(),
+            );
+            let current_display = config_option_current_label(model_opt);
+            let text = if buttons.is_empty() {
+                format!(
+                    "<b>ACP Model</b> (Agent: <b>{}</b>)\nCurrent: <code>{}</code>\nUse <code>/model &lt;value&gt;</code> to set a model.",
+                    escape_telegram_html(&agent.name),
+                    escape_telegram_html(&current_display)
+                )
+            } else {
+                format!(
+                    "<b>Select ACP Model</b> (Agent: <b>{}</b>)\nCurrent: <code>{}</code>",
+                    escape_telegram_html(&agent.name),
+                    escape_telegram_html(&current_display)
+                )
+            };
+            let _ = self.send_reply(connector, msg, text, buttons).await;
+            return Ok(());
+        }
+
+        match resolve_config_option_choice(model_opt, trimmed) {
+            Ok((canonical, label)) => {
+                let confirmation = self
+                    .apply_config_option_change(
+                        record,
+                        &msg.external_chat_id,
+                        msg.external_thread_id.as_deref(),
+                        &msg.sender_id,
+                        &model_opt.id,
+                        &model_opt.name,
+                        &canonical,
+                        &label,
+                        "command",
+                    )
+                    .await?;
+                let _ = self.send_reply(connector, msg, confirmation, vec![]).await;
+            }
+            Err(err) => {
+                let buttons = self.build_config_choice_buttons(
+                    &record.id,
+                    model_opt,
+                    &model_opt.current_value,
+                    msg.external_thread_id.clone(),
+                );
+                let _ = self
+                    .send_reply(connector, msg, escape_telegram_html(&err), buttons)
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_agent_command(
+        &self,
+        connector: &Arc<dyn MessagingConnector>,
+        record: &MessagingConnectorRecord,
+        msg: &InboundMessage,
+        args: &str,
+    ) -> Result<(), String> {
+        let agents = service::list_agent_connections(&self.db).await?;
+        if agents.is_empty() {
+            let _ = self
+                .send_reply(
+                    connector,
+                    msg,
+                    "No ACP agents are configured in Helix yet. Add one in Settings &rarr; Agents."
+                        .to_string(),
+                    vec![],
+                )
+                .await;
+            return Ok(());
+        }
+
+        let (active_agent, _, _) = self
+            .resolve_active_agent_and_cwd(
+                record,
+                &msg.external_chat_id,
+                msg.external_thread_id.as_deref(),
+            )
+            .await?;
+        let current_agent_id = active_agent.as_ref().map(|a| a.id.as_str());
+
+        let build_agent_buttons = || -> Vec<Vec<OutboundActionButton>> {
+            agents
+                .iter()
+                .map(|a| {
+                    let is_current = current_agent_id == Some(a.id.as_str());
+                    let label = if is_current {
+                        format!("✓ {}", a.name)
+                    } else {
+                        a.name.clone()
+                    };
+                    let token = self.register_callback_action(
+                        &record.id,
+                        ConnectorCallbackAction::SetAgent {
+                            agent_connection_id: a.id.clone(),
+                            thread_id: msg.external_thread_id.clone(),
+                        },
+                    );
+                    vec![OutboundActionButton {
+                        label,
+                        callback_data: token,
+                    }]
+                })
+                .collect()
+        };
+
+        let trimmed = args.trim();
+        if trimmed.is_empty() {
+            let current_label = active_agent
+                .as_ref()
+                .map(|a| format!("<b>{}</b> (<code>{}</code>)", escape_telegram_html(&a.name), short_id(&a.id)))
+                .unwrap_or_else(|| "<i>none</i>".to_string());
+            let _ = self
+                .send_reply(
+                    connector,
+                    msg,
+                    format!(
+                        "<b>Select ACP Agent</b>\nCurrent: {}",
+                        current_label
+                    ),
+                    build_agent_buttons(),
+                )
+                .await;
+            return Ok(());
+        }
+
+        let Some(matched) = find_agent_by_selector(&agents, trimmed) else {
+            let _ = self
+                .send_reply(
+                    connector,
+                    msg,
+                    format!(
+                        "No ACP agent matched <code>{}</code>. Pick one below:",
+                        escape_telegram_html(trimmed)
+                    ),
+                    build_agent_buttons(),
+                )
+                .await;
+            return Ok(());
+        };
+
+        let confirmation = self
+            .apply_agent_change(
+                record,
+                &msg.external_chat_id,
+                msg.external_thread_id.as_deref(),
+                &msg.sender_id,
+                matched,
+                "command",
+            )
+            .await?;
+        let _ = self.send_reply(connector, msg, confirmation, vec![]).await;
+        Ok(())
+    }
+
+    async fn handle_config_command(
+        &self,
+        connector: &Arc<dyn MessagingConnector>,
+        record: &MessagingConnectorRecord,
+        msg: &InboundMessage,
+        args: &str,
+    ) -> Result<(), String> {
+        let (agent, options, _) = match self
+            .probe_active_config_options(
+                record,
+                &msg.external_chat_id,
+                msg.external_thread_id.as_deref(),
+            )
+            .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                let _ = self
+                    .send_reply(
+                        connector,
+                        msg,
+                        format!(
+                            "<b>Could not load ACP config options:</b> {}",
+                            escape_telegram_html(&err)
+                        ),
+                        vec![],
+                    )
+                    .await;
+                return Ok(());
+            }
+        };
+
+        let non_model: Vec<SessionConfigOption> = options
+            .into_iter()
+            .filter(|o| !is_model_config_option(o))
+            .collect();
+
+        if non_model.is_empty() {
+            let _ = self
+                .send_reply(
+                    connector,
+                    msg,
+                    format!(
+                        "Agent <b>{}</b> does not expose any non-model config options.",
+                        escape_telegram_html(&agent.name)
+                    ),
+                    vec![],
+                )
+                .await;
+            return Ok(());
+        }
+
+        let trimmed = args.trim();
+        if trimmed.is_empty() {
+            let mut lines = vec![format!(
+                "<b>ACP Config Options</b> (Agent: <b>{}</b>)",
+                escape_telegram_html(&agent.name)
+            )];
+            let mut buttons = Vec::new();
+            for opt in &non_model {
+                let current_label = config_option_current_label(opt);
+                lines.push(format!(
+                    "• <b>{}</b> (<code>{}</code>): <code>{}</code>",
+                    escape_telegram_html(&opt.name),
+                    escape_telegram_html(&opt.id),
+                    escape_telegram_html(&current_label),
+                ));
+                let token = self.register_callback_action(
+                    &record.id,
+                    ConnectorCallbackAction::PickConfigOption {
+                        option_id: opt.id.clone(),
+                        thread_id: msg.external_thread_id.clone(),
+                    },
+                );
+                buttons.push(vec![OutboundActionButton {
+                    label: format!("{}: {}", opt.name, current_label),
+                    callback_data: token,
+                }]);
+            }
+            lines.push("\nSelect an option below or run <code>/config &lt;option&gt; &lt;value&gt;</code>.".to_string());
+            let _ = self.send_reply(connector, msg, lines.join("\n"), buttons).await;
+            return Ok(());
+        }
+
+        let (opt_selector, value_arg) = split_first_token(trimmed);
+        let Some(opt) = find_config_option_by_selector(&non_model, opt_selector) else {
+            let available = non_model
+                .iter()
+                .map(|o| format!("<code>{}</code>", escape_telegram_html(&o.id)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = self
+                .send_reply(
+                    connector,
+                    msg,
+                    format!(
+                        "No config option matched <code>{}</code>.\nAvailable options: {}",
+                        escape_telegram_html(opt_selector),
+                        available
+                    ),
+                    vec![],
+                )
+                .await;
+            return Ok(());
+        };
+
+        if value_arg.is_empty() {
+            let buttons = self.build_config_choice_buttons(
+                &record.id,
+                opt,
+                &opt.current_value,
+                msg.external_thread_id.clone(),
+            );
+            let current_label = config_option_current_label(opt);
+            let text = format!(
+                "<b>{}</b> (<code>{}</code>)\nCurrent: <code>{}</code>",
+                escape_telegram_html(&opt.name),
+                escape_telegram_html(&opt.id),
+                escape_telegram_html(&current_label)
+            );
+            let _ = self.send_reply(connector, msg, text, buttons).await;
+            return Ok(());
+        }
+
+        match resolve_config_option_choice(opt, value_arg) {
+            Ok((canonical, label)) => {
+                let confirmation = self
+                    .apply_config_option_change(
+                        record,
+                        &msg.external_chat_id,
+                        msg.external_thread_id.as_deref(),
+                        &msg.sender_id,
+                        &opt.id,
+                        &opt.name,
+                        &canonical,
+                        &label,
+                        "command",
+                    )
+                    .await?;
+                let _ = self.send_reply(connector, msg, confirmation, vec![]).await;
+            }
+            Err(err) => {
+                let buttons = self.build_config_choice_buttons(
+                    &record.id,
+                    opt,
+                    &opt.current_value,
+                    msg.external_thread_id.clone(),
+                );
+                let _ = self
+                    .send_reply(connector, msg, escape_telegram_html(&err), buttons)
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_thinking_command(
+        &self,
+        connector: &Arc<dyn MessagingConnector>,
+        record: &MessagingConnectorRecord,
+        msg: &InboundMessage,
+        args: &str,
+    ) -> Result<(), String> {
+        let (agent, options, _) = match self
+            .probe_active_config_options(
+                record,
+                &msg.external_chat_id,
+                msg.external_thread_id.as_deref(),
+            )
+            .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                let _ = self
+                    .send_reply(
+                        connector,
+                        msg,
+                        format!(
+                            "<b>Could not load thinking options:</b> {}",
+                            escape_telegram_html(&err)
+                        ),
+                        vec![],
+                    )
+                    .await;
+                return Ok(());
+            }
+        };
+
+        let Some(opt) = find_thinking_config_option(&options) else {
+            let _ = self
+                .send_reply(
+                    connector,
+                    msg,
+                    format!(
+                        "Agent <b>{}</b> does not expose a thinking/reasoning config option.",
+                        escape_telegram_html(&agent.name)
+                    ),
+                    vec![],
+                )
+                .await;
+            return Ok(());
+        };
+
+        let trimmed = args.trim();
+        if trimmed.is_empty() {
+            let buttons = self.build_config_choice_buttons(
+                &record.id,
+                opt,
+                &opt.current_value,
+                msg.external_thread_id.clone(),
+            );
+            let current_label = config_option_current_label(opt);
+            let text = format!(
+                "<b>Select {}</b> (Agent: <b>{}</b>)\nCurrent: <code>{}</code>",
+                escape_telegram_html(&opt.name),
+                escape_telegram_html(&agent.name),
+                escape_telegram_html(&current_label)
+            );
+            let _ = self.send_reply(connector, msg, text, buttons).await;
+            return Ok(());
+        }
+
+        match resolve_config_option_choice(opt, trimmed) {
+            Ok((canonical, label)) => {
+                let confirmation = self
+                    .apply_config_option_change(
+                        record,
+                        &msg.external_chat_id,
+                        msg.external_thread_id.as_deref(),
+                        &msg.sender_id,
+                        &opt.id,
+                        &opt.name,
+                        &canonical,
+                        &label,
+                        "command",
+                    )
+                    .await?;
+                let _ = self.send_reply(connector, msg, confirmation, vec![]).await;
+            }
+            Err(err) => {
+                let buttons = self.build_config_choice_buttons(
+                    &record.id,
+                    opt,
+                    &opt.current_value,
+                    msg.external_thread_id.clone(),
+                );
+                let _ = self
+                    .send_reply(connector, msg, escape_telegram_html(&err), buttons)
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_permissions_command(
+        &self,
+        connector: &Arc<dyn MessagingConnector>,
+        record: &MessagingConnectorRecord,
+        msg: &InboundMessage,
+        args: &str,
+    ) -> Result<(), String> {
+        let policies = [
+            (PERMISSION_POLICY_INTERACTIVE, "Interactive"),
+            (PERMISSION_POLICY_SAFE, "Safe"),
+            (PERMISSION_POLICY_ALLOW_ALL, "Allow All"),
+            (PERMISSION_POLICY_DENY_ALL, "Deny All"),
+        ];
+
+        let build_buttons = || -> Vec<Vec<OutboundActionButton>> {
+            let mut rows = Vec::new();
+            let mut row = Vec::new();
+            for (policy_id, label) in policies {
+                let btn_label = if record.permission_policy == policy_id {
+                    format!("✓ {}", label)
+                } else {
+                    label.to_string()
+                };
+                let token = self.register_callback_action(
+                    &record.id,
+                    ConnectorCallbackAction::SetPermissionPolicy {
+                        policy: policy_id.to_string(),
+                    },
+                );
+                row.push(OutboundActionButton {
+                    label: btn_label,
+                    callback_data: token,
+                });
+                if row.len() == 2 {
+                    rows.push(std::mem::take(&mut row));
+                }
+            }
+            if !row.is_empty() {
+                rows.push(row);
+            }
+            rows
+        };
+
+        let trimmed = args.trim();
+        if trimmed.is_empty() {
+            let text = format!(
+                "<b>Tool Permission Policy</b>\nCurrent: <code>{}</code>",
+                escape_telegram_html(&record.permission_policy)
+            );
+            let _ = self.send_reply(connector, msg, text, build_buttons()).await;
+            return Ok(());
+        }
+
+        match self
+            .apply_permission_policy_change(
+                record,
+                &msg.external_chat_id,
+                &msg.sender_id,
+                trimmed,
+                "command",
+            )
+            .await
+        {
+            Ok(confirmation) => {
+                let _ = self.send_reply(connector, msg, confirmation, vec![]).await;
+            }
+            Err(err) => {
+                let _ = self
+                    .send_reply(connector, msg, escape_telegram_html(&err), build_buttons())
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_mode_command(
+        &self,
+        connector: &Arc<dyn MessagingConnector>,
+        record: &MessagingConnectorRecord,
+        msg: &InboundMessage,
+        args: &str,
+    ) -> Result<(), String> {
+        let current_mode =
+            effective_connector_mode_slug(record, msg.external_thread_id.as_deref());
+        let modes = [
+            (CONNECTOR_MODE_DISPATCHER, "Dispatcher"),
+            (CONNECTOR_MODE_DIRECT, "Direct Session"),
+            (CONNECTOR_MODE_TASK_QUEUE, "Task Queue"),
+        ];
+
+        let build_buttons = || -> Vec<Vec<OutboundActionButton>> {
+            modes
+                .iter()
+                .map(|(mode_id, label)| {
+                    let btn_label = if current_mode == *mode_id {
+                        format!("✓ {}", label)
+                    } else {
+                        (*label).to_string()
+                    };
+                    let token = self.register_callback_action(
+                        &record.id,
+                        ConnectorCallbackAction::SetMode {
+                            mode: (*mode_id).to_string(),
+                        },
+                    );
+                    vec![OutboundActionButton {
+                        label: btn_label,
+                        callback_data: token,
+                    }]
+                })
+                .collect()
+        };
+
+        let trimmed = args.trim();
+        if trimmed.is_empty() {
+            let text = format!(
+                "<b>Execution Mode</b>\nCurrent: <code>{}</code>\n<i>Changing mode affects new sessions; send <code>/new</code> to start one.</i>",
+                escape_telegram_html(current_mode)
+            );
+            let _ = self.send_reply(connector, msg, text, build_buttons()).await;
+            return Ok(());
+        }
+
+        match self
+            .apply_mode_change(
+                record,
+                &msg.external_chat_id,
+                &msg.sender_id,
+                trimmed,
+                "command",
+            )
+            .await
+        {
+            Ok(confirmation) => {
+                let _ = self.send_reply(connector, msg, confirmation, vec![]).await;
+            }
+            Err(err) => {
+                let _ = self
+                    .send_reply(connector, msg, escape_telegram_html(&err), build_buttons())
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_project_command(
+        &self,
+        connector: &Arc<dyn MessagingConnector>,
+        record: &MessagingConnectorRecord,
+        msg: &InboundMessage,
+        args: &str,
+    ) -> Result<(), String> {
+        let projects = service::list_projects(&self.db).await?;
+
+        let build_buttons = || -> Vec<Vec<OutboundActionButton>> {
+            let mut rows: Vec<Vec<OutboundActionButton>> = projects
+                .iter()
+                .map(|p| {
+                    let is_current = record.default_project_id.as_deref() == Some(p.id.as_str());
+                    let label = if is_current {
+                        format!("✓ {}", p.name)
+                    } else {
+                        p.name.clone()
+                    };
+                    let token = self.register_callback_action(
+                        &record.id,
+                        ConnectorCallbackAction::SetProject {
+                            project_id: Some(p.id.clone()),
+                        },
+                    );
+                    vec![OutboundActionButton {
+                        label,
+                        callback_data: token,
+                    }]
+                })
+                .collect();
+
+            let none_label = if record.default_project_id.is_none() {
+                "✓ None (no default project)".to_string()
+            } else {
+                "None (clear default project)".to_string()
+            };
+            let none_token = self.register_callback_action(
+                &record.id,
+                ConnectorCallbackAction::SetProject { project_id: None },
+            );
+            rows.push(vec![OutboundActionButton {
+                label: none_label,
+                callback_data: none_token,
+            }]);
+            rows
+        };
+
+        let trimmed = args.trim();
+        if trimmed.is_empty() {
+            let current_display = match record.default_project_id.as_deref() {
+                Some(pid) => projects
+                    .iter()
+                    .find(|p| p.id == pid)
+                    .map(|p| format!("<b>{}</b> (<code>{}</code>)", escape_telegram_html(&p.name), short_id(&p.id)))
+                    .unwrap_or_else(|| format!("<code>{}</code>", short_id(pid))),
+                None => "<i>none</i>".to_string(),
+            };
+            let text = format!(
+                "<b>Default Project</b>\nCurrent: {}\n<i>Changing default project affects new sessions; send <code>/new</code> to start one.</i>",
+                current_display
+            );
+            let _ = self.send_reply(connector, msg, text, build_buttons()).await;
+            return Ok(());
+        }
+
+        if matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "none" | "clear" | "unset"
+        ) {
+            let confirmation = self
+                .apply_project_change(
+                    record,
+                    &msg.external_chat_id,
+                    &msg.sender_id,
+                    None,
+                    "command",
+                )
+                .await?;
+            let _ = self.send_reply(connector, msg, confirmation, vec![]).await;
+            return Ok(());
+        }
+
+        let Some(matched) = find_project_by_selector(&projects, trimmed) else {
+            let _ = self
+                .send_reply(
+                    connector,
+                    msg,
+                    format!(
+                        "No project matched <code>{}</code>. Pick one below or pass <code>none</code>:",
+                        escape_telegram_html(trimmed)
+                    ),
+                    build_buttons(),
+                )
+                .await;
+            return Ok(());
+        };
+
+        let confirmation = self
+            .apply_project_change(
+                record,
+                &msg.external_chat_id,
+                &msg.sender_id,
+                Some(matched),
+                "command",
+            )
+            .await?;
+        let _ = self.send_reply(connector, msg, confirmation, vec![]).await;
+        Ok(())
+    }
+
+    async fn handle_tasks_command(
+        &self,
+        connector: &Arc<dyn MessagingConnector>,
+        record: &MessagingConnectorRecord,
+        msg: &InboundMessage,
+    ) -> Result<(), String> {
+        let tasks = query_as::<_, QueuedTask>(
+            "SELECT * FROM queued_tasks
+             WHERE status IN (?, ?, ?, ?)
+             ORDER BY
+               CASE status
+                 WHEN ? THEN 0
+                 WHEN ? THEN 1
+                 WHEN ? THEN 2
+                 ELSE 3
+               END,
+               updated_at DESC
+             LIMIT 15",
+        )
+        .bind(TASK_STATUS_QUEUED)
+        .bind(TASK_STATUS_RUNNING)
+        .bind(TASK_STATUS_NEEDS_REVIEW)
+        .bind(TASK_STATUS_FAILED)
+        .bind(TASK_STATUS_RUNNING)
+        .bind(TASK_STATUS_QUEUED)
+        .bind(TASK_STATUS_NEEDS_REVIEW)
+        .fetch_all(&self.db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        if tasks.is_empty() {
+            let _ = self
+                .send_reply(
+                    connector,
+                    msg,
+                    "No active or failed background tasks. Use <code>/task [project] &lt;prompt&gt;</code> to enqueue one."
+                        .to_string(),
+                    vec![],
+                )
+                .await;
+            return Ok(());
+        }
+
+        let projects = service::list_projects(&self.db).await.unwrap_or_default();
+        let project_names: HashMap<String, String> = projects
+            .into_iter()
+            .map(|p| (p.id, p.name))
+            .collect();
+
+        let mut lines = vec!["<b>Background Tasks</b>".to_string()];
+        let mut buttons: Vec<Vec<OutboundActionButton>> = Vec::new();
+
+        for task in &tasks {
+            let proj_label = project_names
+                .get(&task.project_id)
+                .map(|n| format!(" ({})", escape_telegram_html(n)))
+                .unwrap_or_default();
+            let err_suffix = if task.status == TASK_STATUS_FAILED {
+                task.error
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|e| format!("\n  <i>Error: {}</i>", escape_telegram_html(&summarize_title(e, 100))))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            lines.push(format!(
+                "• [<code>{}</code>] <code>{}</code> — <b>{}</b>{}{}",
+                escape_telegram_html(&task.status),
+                short_id(&task.id),
+                escape_telegram_html(&task.title),
+                proj_label,
+                err_suffix
+            ));
+
+            match task.status.as_str() {
+                TASK_STATUS_QUEUED | TASK_STATUS_RUNNING | TASK_STATUS_NEEDS_REVIEW => {
+                    let token = self.register_callback_action(
+                        &record.id,
+                        ConnectorCallbackAction::CancelTask {
+                            task_id: task.id.clone(),
+                        },
+                    );
+                    buttons.push(vec![OutboundActionButton {
+                        label: format!("Cancel {} — {}", short_id(&task.id), summarize_title(&task.title, 24)),
+                        callback_data: token,
+                    }]);
+                }
+                TASK_STATUS_FAILED => {
+                    let token = self.register_callback_action(
+                        &record.id,
+                        ConnectorCallbackAction::RetryTask {
+                            task_id: task.id.clone(),
+                        },
+                    );
+                    buttons.push(vec![OutboundActionButton {
+                        label: format!("Retry {} — {}", short_id(&task.id), summarize_title(&task.title, 24)),
+                        callback_data: token,
+                    }]);
+                }
+                _ => {}
+            }
+        }
+
+        let _ = self
+            .send_reply(connector, msg, lines.join("\n"), buttons)
+            .await;
         Ok(())
     }
 
@@ -2029,13 +3482,42 @@ impl InboundHandler for ConnectorRouter {
             return match cmd {
                 "help" | "start" => self.handle_help_command(&connector, &record, &msg).await,
                 "projects" => self.handle_projects_command(&connector, &record, &msg).await,
+                "project" => {
+                    self.handle_project_command(&connector, &record, &msg, args)
+                        .await
+                }
                 "sessions" => self.handle_sessions_command(&connector, &msg, args).await,
                 "switch" => self.handle_switch_command(&connector, &msg, args).await,
                 "new" => self.handle_new_command(&connector, &record, &msg, args).await,
                 "clear" | "reset" => self.handle_clear_command(&connector, &record, &msg).await,
                 "task" => self.handle_task_command(&connector, &record, &msg, args).await,
+                "tasks" => self.handle_tasks_command(&connector, &record, &msg).await,
                 "status" => self.handle_status_command(&connector, &record, &msg).await,
                 "cancel" => self.handle_cancel_command(&connector, &msg, args).await,
+                "model" => {
+                    self.handle_model_command(&connector, &record, &msg, args)
+                        .await
+                }
+                "agent" | "acp" => {
+                    self.handle_agent_command(&connector, &record, &msg, args)
+                        .await
+                }
+                "config" => {
+                    self.handle_config_command(&connector, &record, &msg, args)
+                        .await
+                }
+                "thinking" => {
+                    self.handle_thinking_command(&connector, &record, &msg, args)
+                        .await
+                }
+                "permissions" => {
+                    self.handle_permissions_command(&connector, &record, &msg, args)
+                        .await
+                }
+                "mode" => {
+                    self.handle_mode_command(&connector, &record, &msg, args)
+                        .await
+                }
                 other => {
                     let _ = self
                         .send_reply(
@@ -2101,6 +3583,21 @@ impl InboundHandler for ConnectorRouter {
         let _ = touch_allowed_sender(&self.db, &callback.connector_id, &callback.sender_id).await;
 
         let data = callback.data.trim();
+        if CallbackTokenStore::is_token(data) {
+            let Some(action) = self.resolve_callback_action(&callback.connector_id, data) else {
+                let _ = connector
+                    .answer_callback(
+                        &callback.callback_id,
+                        Some("This menu has expired. Please run the command again."),
+                    )
+                    .await;
+                return Ok(());
+            };
+            return self
+                .handle_tokenized_callback(&connector, &callback, action)
+                .await;
+        }
+
         if let Some(rest) = data.strip_prefix("perm:") {
             let mut parts = rest.splitn(2, ':');
             let request_id = parts.next().unwrap_or("").trim();
@@ -2286,6 +3783,468 @@ impl InboundHandler for ConnectorRouter {
     }
 }
 
+impl ConnectorRouter {
+    async fn handle_tokenized_callback(
+        &self,
+        connector: &Arc<dyn MessagingConnector>,
+        callback: &InboundCallbackAction,
+        action: ConnectorCallbackAction,
+    ) -> Result<(), String> {
+        match action {
+            ConnectorCallbackAction::PickConfigOption {
+                option_id,
+                thread_id,
+            } => {
+                let record = get_connector(&self.db, &callback.connector_id).await?;
+                match self
+                    .probe_active_config_options(
+                        &record,
+                        &callback.external_chat_id,
+                        thread_id.as_deref(),
+                    )
+                    .await
+                {
+                    Ok((_, options, _)) => {
+                        if let Some(opt) = options.iter().find(|o| o.id == option_id) {
+                            let buttons = self.build_config_choice_buttons(
+                                &record.id,
+                                opt,
+                                &opt.current_value,
+                                thread_id,
+                            );
+                            let current_label = config_option_current_label(opt);
+                            let text = format!(
+                                "<b>Select {}</b> (<code>{}</code>)\nCurrent: <code>{}</code>",
+                                escape_telegram_html(&opt.name),
+                                escape_telegram_html(&opt.id),
+                                escape_telegram_html(&current_label)
+                            );
+                            let _ = connector
+                                .answer_callback(&callback.callback_id, Some("Select a value"))
+                                .await;
+                            if let Some(ref mid) = callback.external_message_id {
+                                let _ = connector
+                                    .edit_message(
+                                        &callback.external_chat_id,
+                                        mid,
+                                        &text,
+                                        Some(buttons),
+                                    )
+                                    .await;
+                            }
+                        } else {
+                            let _ = connector
+                                .answer_callback(
+                                    &callback.callback_id,
+                                    Some("Config option is no longer available"),
+                                )
+                                .await;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = connector
+                            .answer_callback(&callback.callback_id, Some(&err))
+                            .await;
+                    }
+                }
+                Ok(())
+            }
+            ConnectorCallbackAction::SetConfigOption {
+                option_id,
+                value,
+                thread_id,
+            } => {
+                let record = get_connector(&self.db, &callback.connector_id).await?;
+                let (option_name, value_label) = match self
+                    .resolve_active_agent_and_cwd(
+                        &record,
+                        &callback.external_chat_id,
+                        thread_id.as_deref(),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|(agent, _, _)| agent)
+                {
+                    Some(agent) => {
+                        let cached = match self.acp_manager() {
+                            Ok(acp) => acp
+                                .probed_options
+                                .lock()
+                                .await
+                                .get(&agent.id)
+                                .cloned()
+                                .unwrap_or_default(),
+                            Err(_) => Vec::new(),
+                        };
+                        if let Some(opt) = cached.iter().find(|o| o.id == option_id) {
+                            let lbl = opt
+                                .options
+                                .iter()
+                                .find(|c| c.value == value)
+                                .map(|c| c.name.clone())
+                                .unwrap_or_else(|| value.clone());
+                            (opt.name.clone(), lbl)
+                        } else {
+                            (option_id.clone(), value.clone())
+                        }
+                    }
+                    None => (option_id.clone(), value.clone()),
+                };
+
+                match self
+                    .apply_config_option_change(
+                        &record,
+                        &callback.external_chat_id,
+                        thread_id.as_deref(),
+                        &callback.sender_id,
+                        &option_id,
+                        &option_name,
+                        &value,
+                        &value_label,
+                        "callback",
+                    )
+                    .await
+                {
+                    Ok(confirmation) => {
+                        let _ = connector
+                            .answer_callback(&callback.callback_id, Some("Updated"))
+                            .await;
+                        if let Some(ref mid) = callback.external_message_id {
+                            let _ = connector
+                                .edit_message(
+                                    &callback.external_chat_id,
+                                    mid,
+                                    &confirmation,
+                                    Some(vec![]),
+                                )
+                                .await;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = connector
+                            .answer_callback(&callback.callback_id, Some(&err))
+                            .await;
+                    }
+                }
+                Ok(())
+            }
+            ConnectorCallbackAction::SetAgent {
+                agent_connection_id,
+                thread_id,
+            } => {
+                let record = get_connector(&self.db, &callback.connector_id).await?;
+                match service::get_agent_connection(&self.db, agent_connection_id).await {
+                    Ok(agent) => {
+                        match self
+                            .apply_agent_change(
+                                &record,
+                                &callback.external_chat_id,
+                                thread_id.as_deref(),
+                                &callback.sender_id,
+                                &agent,
+                                "callback",
+                            )
+                            .await
+                        {
+                            Ok(confirmation) => {
+                                let _ = connector
+                                    .answer_callback(&callback.callback_id, Some("Agent updated"))
+                                    .await;
+                                if let Some(ref mid) = callback.external_message_id {
+                                    let _ = connector
+                                        .edit_message(
+                                            &callback.external_chat_id,
+                                            mid,
+                                            &confirmation,
+                                            Some(vec![]),
+                                        )
+                                        .await;
+                                }
+                            }
+                            Err(err) => {
+                                let _ = connector
+                                    .answer_callback(&callback.callback_id, Some(&err))
+                                    .await;
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let _ = connector
+                            .answer_callback(&callback.callback_id, Some(&err))
+                            .await;
+                    }
+                }
+                Ok(())
+            }
+            ConnectorCallbackAction::SetPermissionPolicy { policy } => {
+                let record = get_connector(&self.db, &callback.connector_id).await?;
+                match self
+                    .apply_permission_policy_change(
+                        &record,
+                        &callback.external_chat_id,
+                        &callback.sender_id,
+                        &policy,
+                        "callback",
+                    )
+                    .await
+                {
+                    Ok(confirmation) => {
+                        let _ = connector
+                            .answer_callback(&callback.callback_id, Some("Permissions updated"))
+                            .await;
+                        if let Some(ref mid) = callback.external_message_id {
+                            let _ = connector
+                                .edit_message(
+                                    &callback.external_chat_id,
+                                    mid,
+                                    &confirmation,
+                                    Some(vec![]),
+                                )
+                                .await;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = connector
+                            .answer_callback(&callback.callback_id, Some(&err))
+                            .await;
+                    }
+                }
+                Ok(())
+            }
+            ConnectorCallbackAction::SetMode { mode } => {
+                let record = get_connector(&self.db, &callback.connector_id).await?;
+                match self
+                    .apply_mode_change(
+                        &record,
+                        &callback.external_chat_id,
+                        &callback.sender_id,
+                        &mode,
+                        "callback",
+                    )
+                    .await
+                {
+                    Ok(confirmation) => {
+                        let _ = connector
+                            .answer_callback(&callback.callback_id, Some("Mode updated"))
+                            .await;
+                        if let Some(ref mid) = callback.external_message_id {
+                            let _ = connector
+                                .edit_message(
+                                    &callback.external_chat_id,
+                                    mid,
+                                    &confirmation,
+                                    Some(vec![]),
+                                )
+                                .await;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = connector
+                            .answer_callback(&callback.callback_id, Some(&err))
+                            .await;
+                    }
+                }
+                Ok(())
+            }
+            ConnectorCallbackAction::SetProject { project_id } => {
+                let record = get_connector(&self.db, &callback.connector_id).await?;
+                let project = match project_id {
+                    Some(pid) => match service::get_project(&self.db, pid).await {
+                        Ok(p) => Some(p),
+                        Err(err) => {
+                            let _ = connector
+                                .answer_callback(&callback.callback_id, Some(&err))
+                                .await;
+                            return Ok(());
+                        }
+                    },
+                    None => None,
+                };
+                match self
+                    .apply_project_change(
+                        &record,
+                        &callback.external_chat_id,
+                        &callback.sender_id,
+                        project.as_ref(),
+                        "callback",
+                    )
+                    .await
+                {
+                    Ok(confirmation) => {
+                        let _ = connector
+                            .answer_callback(&callback.callback_id, Some("Project updated"))
+                            .await;
+                        if let Some(ref mid) = callback.external_message_id {
+                            let _ = connector
+                                .edit_message(
+                                    &callback.external_chat_id,
+                                    mid,
+                                    &confirmation,
+                                    Some(vec![]),
+                                )
+                                .await;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = connector
+                            .answer_callback(&callback.callback_id, Some(&err))
+                            .await;
+                    }
+                }
+                Ok(())
+            }
+            ConnectorCallbackAction::CancelTask { task_id } => {
+                let result = self.cancel_target_by_selector(task_id.trim()).await?;
+                let _ = record_connector_event(
+                    &self.db,
+                    self.event_sink.as_ref(),
+                    &callback.connector_id,
+                    "task_cancelled",
+                    "info",
+                    &format!("Cancelled task '{}' via callback", short_id(task_id.trim())),
+                    json!({
+                        "taskId": task_id.trim(),
+                        "senderId": callback.sender_id,
+                        "chatId": callback.external_chat_id,
+                    }),
+                )
+                .await;
+                let _ = connector
+                    .answer_callback(&callback.callback_id, Some("Cancelled"))
+                    .await;
+                if let Some(ref mid) = callback.external_message_id {
+                    let _ = connector
+                        .edit_message(&callback.external_chat_id, mid, &result, Some(vec![]))
+                        .await;
+                }
+                Ok(())
+            }
+            ConnectorCallbackAction::RetryTask { task_id } => {
+                match task_queue::retry_queued_task(
+                    &self.db,
+                    self.event_sink.as_ref(),
+                    task_id.trim(),
+                )
+                .await
+                {
+                    Ok(retried) => {
+                        let _ = record_connector_event(
+                            &self.db,
+                            self.event_sink.as_ref(),
+                            &callback.connector_id,
+                            "task_retried",
+                            "info",
+                            &format!(
+                                "Retried task '{}' ({})",
+                                retried.title,
+                                short_id(&retried.id)
+                            ),
+                            json!({
+                                "taskId": retried.id,
+                                "senderId": callback.sender_id,
+                                "chatId": callback.external_chat_id,
+                            }),
+                        )
+                        .await;
+                        let _ = connector
+                            .answer_callback(&callback.callback_id, Some("Task re-queued"))
+                            .await;
+                        if let Some(ref mid) = callback.external_message_id {
+                            let _ = connector
+                                .edit_message(
+                                    &callback.external_chat_id,
+                                    mid,
+                                    &format!(
+                                        "✅ Retried task <b>{}</b> (<code>{}</code>) — status is now <code>{}</code>.",
+                                        escape_telegram_html(&retried.title),
+                                        short_id(&retried.id),
+                                        escape_telegram_html(&retried.status)
+                                    ),
+                                    Some(vec![]),
+                                )
+                                .await;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = connector
+                            .answer_callback(&callback.callback_id, Some(&err))
+                            .await;
+                    }
+                }
+                Ok(())
+            }
+            ConnectorCallbackAction::SwitchSession {
+                session_id,
+                thread_id,
+            } => {
+                match find_session_by_id_or_prefix(&self.db, session_id.trim()).await? {
+                    Ok(session) => {
+                        let binding_kind = if is_dispatcher_session(&self.db, &session.id).await {
+                            BINDING_KIND_DISPATCHER
+                        } else {
+                            BINDING_KIND_SESSION
+                        };
+                        upsert_thread_binding(
+                            &self.db,
+                            UpsertThreadBindingInput {
+                                connector_id: callback.connector_id.clone(),
+                                external_chat_id: callback.external_chat_id.clone(),
+                                external_thread_id: thread_id,
+                                session_id: session.id.clone(),
+                                binding_kind: Some(binding_kind.to_string()),
+                            },
+                        )
+                        .await?;
+                        let _ = connector
+                            .answer_callback(&callback.callback_id, Some("Switched session"))
+                            .await;
+                        if let Some(ref mid) = callback.external_message_id {
+                            let _ = connector
+                                .edit_message(
+                                    &callback.external_chat_id,
+                                    mid,
+                                    &format!(
+                                        "Switched to session <b>{}</b> (<code>{}</code>).",
+                                        escape_telegram_html(&session.title),
+                                        short_id(&session.id)
+                                    ),
+                                    Some(vec![]),
+                                )
+                                .await;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = connector
+                            .answer_callback(&callback.callback_id, Some(&err))
+                            .await;
+                    }
+                }
+                Ok(())
+            }
+            other => {
+                let _ = record_connector_event(
+                    &self.db,
+                    self.event_sink.as_ref(),
+                    &callback.connector_id,
+                    "callback_received",
+                    "info",
+                    "Received tokenized callback action",
+                    json!({
+                        "senderId": callback.sender_id,
+                        "chatId": callback.external_chat_id,
+                        "action": other,
+                    }),
+                )
+                .await;
+                let _ = connector
+                    .answer_callback(&callback.callback_id, Some("Acknowledged"))
+                    .await;
+                Ok(())
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Parsing & Resolution Helpers
 // ---------------------------------------------------------------------------
@@ -2315,8 +4274,12 @@ fn normalize_known_cmd(cmd: &str) -> &str {
         "pair"
     } else if cmd.eq_ignore_ascii_case("task") {
         "task"
+    } else if cmd.eq_ignore_ascii_case("tasks") {
+        "tasks"
     } else if cmd.eq_ignore_ascii_case("projects") {
         "projects"
+    } else if cmd.eq_ignore_ascii_case("project") {
+        "project"
     } else if cmd.eq_ignore_ascii_case("sessions") {
         "sessions"
     } else if cmd.eq_ignore_ascii_case("switch") {
@@ -2331,6 +4294,20 @@ fn normalize_known_cmd(cmd: &str) -> &str {
         "status"
     } else if cmd.eq_ignore_ascii_case("cancel") {
         "cancel"
+    } else if cmd.eq_ignore_ascii_case("model") {
+        "model"
+    } else if cmd.eq_ignore_ascii_case("agent") {
+        "agent"
+    } else if cmd.eq_ignore_ascii_case("acp") {
+        "acp"
+    } else if cmd.eq_ignore_ascii_case("config") {
+        "config"
+    } else if cmd.eq_ignore_ascii_case("thinking") {
+        "thinking"
+    } else if cmd.eq_ignore_ascii_case("permissions") {
+        "permissions"
+    } else if cmd.eq_ignore_ascii_case("mode") {
+        "mode"
     } else if cmd.eq_ignore_ascii_case("help") {
         "help"
     } else if cmd.eq_ignore_ascii_case("start") {
@@ -2353,17 +4330,20 @@ pub fn resolve_execution_mode(
 
     match cfg.execution_mode_override.as_deref() {
         Some("dispatcher") => ConnectorExecutionMode::Dispatcher,
-        Some("direct_task") | Some("task_queue") | Some("task") => match effective_project {
+        Some("direct_task") | Some("direct-task") | Some("task_queue") | Some("task-queue")
+        | Some("task") => match effective_project {
             Some(project_id) => ConnectorExecutionMode::DirectTaskQueue {
                 project_id,
                 use_worktree: cfg.use_worktree,
             },
             None => ConnectorExecutionMode::Dispatcher,
         },
-        Some("direct_session") | Some("direct") | Some("session") => match effective_project {
-            Some(project_id) => ConnectorExecutionMode::DirectSession { project_id },
-            None => ConnectorExecutionMode::Dispatcher,
-        },
+        Some("direct_session") | Some("direct-session") | Some("direct") | Some("session") => {
+            match effective_project {
+                Some(project_id) => ConnectorExecutionMode::DirectSession { project_id },
+                None => ConnectorExecutionMode::Dispatcher,
+            }
+        }
         _ => match effective_project {
             Some(project_id) if cfg.direct_task_queue => ConnectorExecutionMode::DirectTaskQueue {
                 project_id,
@@ -2538,4 +4518,227 @@ fn summarize_title(prompt: &str, max_chars: usize) -> String {
         let prefix: String = first_line.chars().take(max_chars.saturating_sub(3)).collect();
         format!("{}...", prefix)
     }
+}
+
+fn effective_connector_mode_slug(
+    record: &MessagingConnectorRecord,
+    thread_id: Option<&str>,
+) -> &'static str {
+    if let Some(parsed) = parse_connector_mode(&record.config_json) {
+        return match parsed.as_str() {
+            CONNECTOR_MODE_DIRECT => CONNECTOR_MODE_DIRECT,
+            CONNECTOR_MODE_TASK_QUEUE => CONNECTOR_MODE_TASK_QUEUE,
+            _ => CONNECTOR_MODE_DISPATCHER,
+        };
+    }
+    match resolve_execution_mode(record, thread_id) {
+        ConnectorExecutionMode::Dispatcher => CONNECTOR_MODE_DISPATCHER,
+        ConnectorExecutionMode::DirectSession { .. } => CONNECTOR_MODE_DIRECT,
+        ConnectorExecutionMode::DirectTaskQueue { .. } => CONNECTOR_MODE_TASK_QUEUE,
+    }
+}
+
+fn is_model_config_option(opt: &SessionConfigOption) -> bool {
+    opt.category
+        .as_deref()
+        .map(|c| c.eq_ignore_ascii_case("model"))
+        .unwrap_or(false)
+        || opt.id.eq_ignore_ascii_case("model")
+}
+
+fn find_model_config_option(options: &[SessionConfigOption]) -> Option<&SessionConfigOption> {
+    options
+        .iter()
+        .find(|o| is_model_config_option(o))
+        .or_else(|| {
+            options.iter().find(|o| {
+                o.id.to_ascii_lowercase().contains("model")
+                    || o.name.eq_ignore_ascii_case("model")
+            })
+        })
+}
+
+fn find_thinking_config_option(options: &[SessionConfigOption]) -> Option<&SessionConfigOption> {
+    const THINKING_KEYS: &[&str] = &[
+        "thought_level",
+        "reasoning_effort",
+        "thinking_level",
+        "thinking",
+        "reasoning",
+    ];
+    if let Some(opt) = options.iter().find(|o| {
+        !is_model_config_option(o)
+            && o.category
+                .as_deref()
+                .map(|c| THINKING_KEYS.iter().any(|k| c.eq_ignore_ascii_case(k)))
+                .unwrap_or(false)
+    }) {
+        return Some(opt);
+    }
+    if let Some(opt) = options.iter().find(|o| {
+        !is_model_config_option(o)
+            && THINKING_KEYS.iter().any(|k| o.id.eq_ignore_ascii_case(k))
+    }) {
+        return Some(opt);
+    }
+    options.iter().find(|o| {
+        if is_model_config_option(o) {
+            return false;
+        }
+        let id_l = o.id.to_ascii_lowercase();
+        let name_l = o.name.to_ascii_lowercase();
+        id_l.contains("thought")
+            || id_l.contains("thinking")
+            || id_l.contains("reasoning")
+            || name_l.contains("thought")
+            || name_l.contains("thinking")
+            || name_l.contains("reasoning")
+    })
+}
+
+fn find_config_option_by_selector<'a>(
+    options: &'a [SessionConfigOption],
+    selector: &str,
+) -> Option<&'a SessionConfigOption> {
+    let clean = selector.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let lower = clean.to_ascii_lowercase();
+    options
+        .iter()
+        .find(|o| o.id == clean)
+        .or_else(|| options.iter().find(|o| o.id.eq_ignore_ascii_case(clean)))
+        .or_else(|| {
+            options.iter().find(|o| {
+                o.category
+                    .as_deref()
+                    .map(|c| c.eq_ignore_ascii_case(clean))
+                    .unwrap_or(false)
+            })
+        })
+        .or_else(|| options.iter().find(|o| o.name.eq_ignore_ascii_case(clean)))
+        .or_else(|| {
+            options
+                .iter()
+                .find(|o| o.id.to_ascii_lowercase().starts_with(&lower))
+        })
+        .or_else(|| {
+            options
+                .iter()
+                .find(|o| o.name.to_ascii_lowercase().contains(&lower))
+        })
+}
+
+fn config_option_current_label(opt: &SessionConfigOption) -> String {
+    if opt.current_value.trim().is_empty() {
+        return "(unset)".to_string();
+    }
+    opt.options
+        .iter()
+        .find(|c| c.value == opt.current_value)
+        .map(|c| c.name.clone())
+        .unwrap_or_else(|| opt.current_value.clone())
+}
+
+fn resolve_config_option_choice(
+    opt: &SessionConfigOption,
+    raw_value: &str,
+) -> Result<(String, String), String> {
+    let clean = raw_value.trim();
+    if clean.is_empty() {
+        return Err(format!("Value for '{}' cannot be empty.", opt.name));
+    }
+    if opt.options.is_empty() {
+        return Ok((clean.to_string(), clean.to_string()));
+    }
+    if let Some(c) = opt.options.iter().find(|c| c.value == clean) {
+        return Ok((c.value.clone(), c.name.clone()));
+    }
+    let lower = clean.to_ascii_lowercase();
+    if let Some(c) = opt
+        .options
+        .iter()
+        .find(|c| c.value.to_ascii_lowercase() == lower)
+    {
+        return Ok((c.value.clone(), c.name.clone()));
+    }
+    if let Some(c) = opt
+        .options
+        .iter()
+        .find(|c| c.name.to_ascii_lowercase() == lower)
+    {
+        return Ok((c.value.clone(), c.name.clone()));
+    }
+    let prefix_matches: Vec<_> = opt
+        .options
+        .iter()
+        .filter(|c| {
+            c.value.to_ascii_lowercase().starts_with(&lower)
+                || c.name.to_ascii_lowercase().starts_with(&lower)
+        })
+        .collect();
+    if prefix_matches.len() == 1 {
+        return Ok((prefix_matches[0].value.clone(), prefix_matches[0].name.clone()));
+    }
+    let contains_matches: Vec<_> = opt
+        .options
+        .iter()
+        .filter(|c| {
+            c.value.to_ascii_lowercase().contains(&lower)
+                || c.name.to_ascii_lowercase().contains(&lower)
+        })
+        .collect();
+    if contains_matches.len() == 1 {
+        return Ok((
+            contains_matches[0].value.clone(),
+            contains_matches[0].name.clone(),
+        ));
+    }
+
+    let valid = opt
+        .options
+        .iter()
+        .map(|c| c.value.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(format!(
+        "Invalid value '{}' for {}. Valid values: {}",
+        clean, opt.name, valid
+    ))
+}
+
+fn find_agent_by_selector<'a>(
+    agents: &'a [AgentConnection],
+    selector: &str,
+) -> Option<&'a AgentConnection> {
+    let clean = selector.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    if let Some(a) = agents.iter().find(|a| a.id == clean) {
+        return Some(a);
+    }
+    let lower = clean.to_ascii_lowercase();
+    if let Some(a) = agents
+        .iter()
+        .find(|a| a.name.to_ascii_lowercase() == lower)
+    {
+        return Some(a);
+    }
+    if let Some(a) = agents
+        .iter()
+        .find(|a| a.id.to_ascii_lowercase().starts_with(&lower))
+    {
+        return Some(a);
+    }
+    if let Some(a) = agents
+        .iter()
+        .find(|a| a.name.to_ascii_lowercase().starts_with(&lower))
+    {
+        return Some(a);
+    }
+    agents
+        .iter()
+        .find(|a| a.name.to_ascii_lowercase().contains(&lower))
 }

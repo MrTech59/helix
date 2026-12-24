@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Activity,
@@ -34,6 +34,7 @@ import {
   listSecrets,
   onConnectorEventLogged,
   onConnectorStatusChanged,
+  onConnectorUpdated,
   probeAgentConfigOptions,
   removeConnectorAllowedSender,
   startConnectorPairing,
@@ -139,9 +140,32 @@ function parseConnectorConfig(configJson: string): Record<string, unknown> {
   return {};
 }
 
-function getConnectorMode(configJson: string): ConnectorMode {
+function normalizeConnectorMode(raw: unknown): ConnectorMode | null {
+  if (typeof raw !== "string") return null;
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized) return null;
+  if (normalized === "dispatcher") return "dispatcher";
+  if (
+    normalized === "direct" ||
+    normalized === "direct_session" ||
+    normalized === "session" ||
+    normalized === "direct_task" ||
+    normalized === "task_queue" ||
+    normalized === "task"
+  ) {
+    return "direct";
+  }
+  return null;
+}
+
+export function getConnectorMode(configJson: string): ConnectorMode {
   const cfg = parseConnectorConfig(configJson);
-  return cfg.mode === "direct" ? "direct" : "dispatcher";
+  return (
+    normalizeConnectorMode(cfg.executionMode) ??
+    normalizeConnectorMode(cfg.execution_mode) ??
+    normalizeConnectorMode(cfg.mode) ??
+    "dispatcher"
+  );
 }
 
 function getConnectorDefaultConfigOptions(
@@ -162,7 +186,7 @@ function getConnectorDefaultConfigOptions(
   return out;
 }
 
-function withConnectorConfig(
+export function withConnectorConfig(
   configJson: string,
   mode: ConnectorMode,
   defaultConfigOptions: Record<string, string>,
@@ -174,7 +198,12 @@ function withConnectorConfig(
       cleanedOptions[k.trim()] = v.trim();
     }
   }
-  const next: Record<string, unknown> = { ...cfg, mode };
+  const next: Record<string, unknown> = {
+    ...cfg,
+    mode,
+    executionMode: mode,
+  };
+  delete next.execution_mode;
   delete next.default_config_options;
   if (Object.keys(cleanedOptions).length > 0) {
     next.defaultConfigOptions = cleanedOptions;
@@ -382,6 +411,38 @@ export default function ConnectorsSettingsPanel() {
 
   // Delete confirmation state
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const refreshSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const refreshConnectors = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
+    try {
+      const [connectorList, statusList] = await Promise.all([
+        listMessagingConnectors(),
+        listConnectorStatuses().catch(() => null),
+      ]);
+      if (!mountedRef.current || seq !== refreshSeqRef.current) return;
+      if (Array.isArray(connectorList)) {
+        setConnectors(connectorList);
+      }
+      if (Array.isArray(statusList)) {
+        const nextStatusMap: Record<string, ConnectorStatus> = {};
+        for (const st of statusList) {
+          nextStatusMap[st.connectorId] = st;
+        }
+        setStatusById(nextStatusMap);
+      }
+    } catch {
+      // Ignore transient background refresh failures
+    }
+  }, []);
 
   const loadAll = useCallback(async () => {
     try {
@@ -427,10 +488,11 @@ export default function ConnectorsSettingsPanel() {
     void loadAll();
   }, [loadAll]);
 
-  // Live status & event listeners
+  // Live status, update & event listeners
   useEffect(() => {
     let unlistenStatus: (() => void) | null = null;
     let unlistenEvent: (() => void) | null = null;
+    let unlistenUpdated: (() => void) | null = null;
     let mounted = true;
 
     void onConnectorStatusChanged((status) => {
@@ -461,12 +523,23 @@ export default function ConnectorsSettingsPanel() {
       })
       .catch(() => {});
 
+    void onConnectorUpdated(() => {
+      if (!mounted) return;
+      void refreshConnectors();
+    })
+      .then((fn) => {
+        if (mounted) unlistenUpdated = fn;
+        else fn();
+      })
+      .catch(() => {});
+
     return () => {
       mounted = false;
       unlistenStatus?.();
       unlistenEvent?.();
+      unlistenUpdated?.();
     };
-  }, []);
+  }, [refreshConnectors]);
 
   // Countdown tick while pairing modal is open
   useEffect(() => {
