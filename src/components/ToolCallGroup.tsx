@@ -7,6 +7,7 @@ import {
   Copy,
   FileText,
   Globe,
+  HelpCircle,
   Loader2,
   Pencil,
   RefreshCw,
@@ -82,14 +83,18 @@ function getToolStatusMeta(status: string) {
     statusLower === "pending" ||
     statusLower === "in_progress" ||
     statusLower === "running";
+  const isAwaitingAnswer = statusLower === "awaiting_answer";
+  const displayStatus = isAwaitingAnswer ? "awaiting answer" : status;
   const badgeClass = isSuccess
     ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
     : isFailure
       ? "bg-destructive/15 text-destructive border-destructive/30"
       : isActive
         ? "bg-primary/15 text-primary border-primary/30 animate-pulse"
-        : "bg-muted text-muted-foreground border-border";
-  return { isSuccess, isFailure, isActive, badgeClass };
+        : isAwaitingAnswer
+          ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30"
+          : "bg-muted text-muted-foreground border-border";
+  return { isSuccess, isFailure, isActive, isAwaitingAnswer, displayStatus, badgeClass };
 }
 
 function normalizePathForPrefix(raw: string): string {
@@ -190,6 +195,9 @@ function ToolKindIcon({ tc }: { tc: ToolCallState }) {
   ) {
     return <Globe className={iconClass} />;
   }
+  if (name.includes("ask_question") || tc.title.toLowerCase().includes("ask_question")) {
+    return <HelpCircle className={iconClass} />;
+  }
   return <Wrench className={iconClass} />;
 }
 
@@ -211,9 +219,8 @@ function ToolCallRow({
   workingDir,
   showStatusBadge = true,
 }: ToolCallRowProps & { showStatusBadge?: boolean }) {
-  const { isSuccess, isFailure, isActive, badgeClass } = getToolStatusMeta(
-    tc.status,
-  );
+  const { isSuccess, isFailure, isActive, displayStatus, badgeClass } =
+    getToolStatusMeta(tc.status);
   const isTerminal = isTerminalToolCall(tc);
   const isPolling = isPollingToolCall(tc);
   const label = formatToolCallLabel(tc, workingDir);
@@ -300,7 +307,7 @@ function ToolCallRow({
                 badgeClass,
               )}
             >
-              {tc.status}
+              {displayStatus}
             </span>
           ))}
       </button>
@@ -575,8 +582,9 @@ export function ToolCallGroup({
     summaryBadgeClass =
       "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30";
   } else {
-    summaryStatusText = currentTc.status;
-    summaryBadgeClass = getToolStatusMeta(currentTc.status).badgeClass;
+    const currentMeta = getToolStatusMeta(currentTc.status);
+    summaryStatusText = currentMeta.displayStatus;
+    summaryBadgeClass = currentMeta.badgeClass;
   }
 
   return (

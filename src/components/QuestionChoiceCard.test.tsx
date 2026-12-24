@@ -2,8 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
+  AnsweredQuestionCard,
+  extractAnsweredQuestionsForUserMessage,
   extractPendingQuestions,
   extractQuestionsForAssistantMessage,
+  matchAnsweredQuestions,
+  normalizePersistedAskQuestionToolCall,
   QuestionChoiceCard,
   stripRenderedQuestionsFromContent,
 } from "./QuestionChoiceCard";
@@ -360,5 +364,133 @@ describe("stripRenderedQuestionsFromContent", () => {
     ).toBe(
       "Coffee is a classic choice! Let me know what you'd like to work on next.",
     );
+  });
+
+  it("normalizes persisted ask_question tool calls to completed once answered and awaiting_answer while pending", () => {
+    const q1Cmd = JSON.stringify({
+      questions: [
+        {
+          question: "Who can run commands?",
+          is_multi_select: false,
+          options: ["(Recommended) Any paired sender", "Admins only"],
+        },
+      ],
+    });
+    const q2Cmd = JSON.stringify({
+      questions: [
+        {
+          question: "Where should settings save?",
+          is_multi_select: false,
+          options: ["(Recommended) Connector settings", "Session only"],
+        },
+      ],
+    });
+    const tc1 = {
+      toolCallId: "tc-q1",
+      name: "ask_question",
+      title: "Run ask_question",
+      status: "in_progress",
+      command: q1Cmd,
+    };
+    const tc2 = {
+      toolCallId: "tc-q2",
+      name: "ask_question",
+      title: "Run ask_question",
+      status: "in_progress",
+      command: q2Cmd,
+    };
+    const messages: Message[] = [
+      mkMsg("t1", "tool", JSON.stringify(tc1)),
+      mkMsg("u1", "user", "(Recommended) Any paired sender"),
+      mkMsg("t2", "tool", JSON.stringify(tc2)),
+    ];
+
+    expect(normalizePersistedAskQuestionToolCall(messages, 0, tc1).status).toBe(
+      "completed",
+    );
+    expect(normalizePersistedAskQuestionToolCall(messages, 2, tc2).status).toBe(
+      "awaiting_answer",
+    );
+  });
+
+  it("extracts answered questions for user messages and renders AnsweredQuestionCard with expandable options", async () => {
+    const user = userEvent.setup();
+    const q1Cmd = JSON.stringify({
+      questions: [
+        {
+          question: "Who can run commands?",
+          is_multi_select: false,
+          options: ["(Recommended) Any paired sender", "Admins only"],
+        },
+      ],
+    });
+    const messages: Message[] = [
+      mkMsg(
+        "t1",
+        "tool",
+        JSON.stringify({
+          toolCallId: "tc-q1",
+          name: "ask_question",
+          title: "Run ask_question",
+          status: "in_progress",
+          command: q1Cmd,
+        }),
+      ),
+      mkMsg("u1", "user", "(Recommended) Any paired sender"),
+    ];
+
+    const questions = extractAnsweredQuestionsForUserMessage(messages, 1);
+    expect(questions).toHaveLength(1);
+    expect(questions[0].question).toBe("Who can run commands?");
+
+    render(
+      <AnsweredQuestionCard
+        questions={questions}
+        answerContent="(Recommended) Any paired sender"
+      />,
+    );
+
+    expect(screen.getByText("Who can run commands?")).toBeInTheDocument();
+    expect(screen.getByText("Answered")).toBeInTheDocument();
+    expect(screen.getByText("Any paired sender")).toBeInTheDocument();
+    expect(screen.getByText("Recommended")).toBeInTheDocument();
+    expect(screen.queryByText("Admins only")).not.toBeInTheDocument();
+
+    // Expanding shows all original options
+    await user.click(screen.getByRole("button", { name: /Show all 2 options/i }));
+    expect(screen.getByText("Admins only")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Hide other options/i }));
+    expect(screen.queryByText("Admins only")).not.toBeInTheDocument();
+  });
+
+  it("matches multi-question and custom answers cleanly", () => {
+    const questions = [
+      {
+        question: "Pick a DB",
+        options: ["(Recommended) SQLite", "Postgres"],
+        isMultiSelect: false,
+      },
+      {
+        question: "Pick features",
+        options: ["Auth", "Metrics", "Search"],
+        isMultiSelect: true,
+      },
+      {
+        question: "Deployment target",
+        options: ["Local", "Cloud"],
+        isMultiSelect: false,
+      },
+    ];
+    const matched = matchAnsweredQuestions(
+      questions,
+      "1. Pick a DB: (Recommended) SQLite\n2. Pick features: Auth, Search\n3. Deployment target: Self-hosted Docker",
+    );
+
+    expect(matched[0].selectedOptions).toEqual(["(Recommended) SQLite"]);
+    expect(matched[0].customAnswer).toBeNull();
+    expect(matched[1].selectedOptions).toEqual(["Auth", "Search"]);
+    expect(matched[1].customAnswer).toBeNull();
+    expect(matched[2].selectedOptions).toEqual([]);
+    expect(matched[2].customAnswer).toBe("Self-hosted Docker");
   });
 });

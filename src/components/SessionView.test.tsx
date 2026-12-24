@@ -1363,6 +1363,78 @@ describe("SessionView", () => {
     });
   });
 
+  it("stops spinning answered ask_question tool groups and renders answered questions in AnsweredQuestionCard", async () => {
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-t1-a",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-read-1",
+          name: "read_file",
+          title: "Read config.ts",
+          status: "completed",
+        }),
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "m-t1-q",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-q1",
+          name: "ask_question",
+          title: "Run ask_question",
+          status: "in_progress",
+          command: JSON.stringify({
+            questions: [
+              {
+                question: "Who can run commands?",
+                is_multi_select: false,
+                options: [
+                  "(Recommended) Any paired sender",
+                  "Admins only",
+                ],
+              },
+            ],
+          }),
+        }),
+        created_at: "2026-01-01T00:00:01Z",
+      },
+      {
+        id: "m-u1",
+        session_id: "s1",
+        role: "user",
+        content: "(Recommended) Any paired sender",
+        created_at: "2026-01-01T00:00:02Z",
+      },
+      {
+        id: "m-a2",
+        session_id: "s1",
+        role: "assistant",
+        content: "Great, I will allow any paired sender.",
+        created_at: "2026-01-01T00:00:03Z",
+      },
+    ]);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("answered-question-card")).toBeInTheDocument();
+    });
+
+    // Answered ask_question tool group must be completed, not spinning "Executing tools / running"
+    expect(screen.getByText("Used 2 tools")).toBeInTheDocument();
+    expect(screen.queryByText("Executing tools")).not.toBeInTheDocument();
+    expect(screen.queryByText("running")).not.toBeInTheDocument();
+
+    // AnsweredQuestionCard renders the question and chosen option cleanly
+    const card = screen.getByTestId("answered-question-card");
+    expect(card).toHaveTextContent("Who can run commands?");
+    expect(card).toHaveTextContent("Any paired sender");
+    expect(card).toHaveTextContent("Answered");
+  });
+
   it("renders Background Tasks / Subagents bar and opens Subagents inspector panel", async () => {
     const user = userEvent.setup();
     vi.mocked(api.listMessagesForSession).mockResolvedValue([

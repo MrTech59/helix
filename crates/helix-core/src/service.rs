@@ -8930,6 +8930,66 @@ async fn create_message_internal(
     create_message_internal_with_attachments(db, session_id, role, content, "[]").await
 }
 
+async fn mark_pending_ask_question_messages_completed(db: &Db, session_id: &str) {
+    let rows: Vec<(String, String)> = match sqlx::query_as(
+        "SELECT id, content FROM messages
+         WHERE session_id = ?
+           AND role = 'tool'
+           AND INSTR(LOWER(content), 'ask_question') > 0",
+    )
+    .bind(session_id)
+    .fetch_all(db)
+    .await
+    {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+
+    for (msg_id, content) in rows {
+        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&content) else {
+            continue;
+        };
+        let Some(obj) = val.as_object_mut() else {
+            continue;
+        };
+        let name = obj
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or_default();
+        let title = obj
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or_default();
+        let is_ask = name.eq_ignore_ascii_case("ask_question")
+            || (name.is_empty()
+                && (title.eq_ignore_ascii_case("ask_question")
+                    || title.eq_ignore_ascii_case("run ask_question")));
+        if !is_ask {
+            continue;
+        }
+        let status = obj
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        if !is_non_terminal_tool_or_subagent_status(status) {
+            continue;
+        }
+        obj.insert(
+            "status".to_string(),
+            serde_json::Value::String("completed".to_string()),
+        );
+        if let Ok(updated_content) = serde_json::to_string(&val) {
+            let _ = query("UPDATE messages SET content = ? WHERE id = ?")
+                .bind(&updated_content)
+                .bind(&msg_id)
+                .execute(db)
+                .await;
+        }
+    }
+}
+
 async fn create_message_internal_with_attachments(
     db: &Db,
     session_id: &str,
@@ -8955,6 +9015,9 @@ async fn create_message_internal_with_attachments(
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
+    if role == "user" {
+        mark_pending_ask_question_messages_completed(db, session_id).await;
+    }
     query_as::<_, Message>("SELECT * FROM messages WHERE id = ?")
         .bind(&id)
         .fetch_one(db)

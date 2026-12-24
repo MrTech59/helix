@@ -1087,3 +1087,115 @@ async fn pending_session_questions_migration_backfill_rebuilds_cleanly() {
     .unwrap();
     assert_eq!(rows, vec![("m-valid".to_string(), s_valid.id)]);
 }
+
+#[tokio::test]
+async fn creating_user_message_marks_prior_pending_ask_question_tool_calls_completed() {
+    let db = init_memory_db().await.unwrap();
+    let proj = make_project(&db, "Ask Question Completion").await;
+    let session = service::create_session(
+        &db,
+        Some(proj.id.clone()),
+        "Multi-question session".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Persist an in_progress ask_question tool call and an unrelated completed tool call
+    let q1 = service::create_message(
+        &db,
+        session.id.clone(),
+        "tool".to_string(),
+        make_ask_question_json("Question 1?", "in_progress"),
+        None,
+    )
+    .await
+    .unwrap();
+    let other_tool = service::create_message(
+        &db,
+        session.id.clone(),
+        "tool".to_string(),
+        json!({
+            "toolCallId": "tc-other",
+            "name": "read_file",
+            "title": "Read file",
+            "status": "in_progress"
+        })
+        .to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    // User answers Question 1
+    service::create_message(
+        &db,
+        session.id.clone(),
+        "user".to_string(),
+        "(Recommended) Option A".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Verify q1 was marked completed while unrelated tool call was left untouched
+    let q1_content: String =
+        sqlx::query_scalar("SELECT content FROM messages WHERE id = ?")
+            .bind(&q1.id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let q1_json: serde_json::Value = serde_json::from_str(&q1_content).unwrap();
+    assert_eq!(q1_json["status"], "completed");
+
+    let other_content: String =
+        sqlx::query_scalar("SELECT content FROM messages WHERE id = ?")
+            .bind(&other_tool.id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let other_json: serde_json::Value = serde_json::from_str(&other_content).unwrap();
+    assert_eq!(other_json["status"], "in_progress");
+
+    // Second question in turn 2 stays pending until answered
+    let q2 = service::create_message(
+        &db,
+        session.id.clone(),
+        "tool".to_string(),
+        make_ask_question_json("Question 2?", "pending"),
+        None,
+    )
+    .await
+    .unwrap();
+    let q2_before: String =
+        sqlx::query_scalar("SELECT content FROM messages WHERE id = ?")
+            .bind(&q2.id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&q2_before).unwrap()["status"],
+        "pending"
+    );
+
+    // User answers Question 2 -> q2 is also marked completed
+    service::create_message(
+        &db,
+        session.id.clone(),
+        "user".to_string(),
+        "Option B".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let q2_after: String =
+        sqlx::query_scalar("SELECT content FROM messages WHERE id = ?")
+            .bind(&q2.id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&q2_after).unwrap()["status"],
+        "completed"
+    );
+}

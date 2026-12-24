@@ -213,8 +213,11 @@ import {
   subscribeWorkerStreamStore,
 } from "./teamwork/workerStreamStore";
 import {
+  AnsweredQuestionCard,
+  extractAnsweredQuestionsForUserMessage,
   extractPendingQuestions,
   extractQuestionsForAssistantMessage,
+  normalizePersistedAskQuestionToolCall,
   QuestionChoiceCard,
   stripRenderedQuestionsFromContent,
 } from "./QuestionChoiceCard";
@@ -7697,13 +7700,18 @@ export default function SessionView({
               if (activeSettings.showToolCalls) {
                 const parsedTc = parsePersistedToolCall(msg.content);
                 if (parsedTc) {
+                  const normalizedTc = normalizePersistedAskQuestionToolCall(
+                    messages,
+                    idx,
+                    parsedTc,
+                  );
                   if (pendingToolItems.length === 0) {
                     pendingToolGroupKey = `tool-group-${msg.id}`;
                     pendingToolFirstIdx = idx;
                   }
                   pendingToolItems.push({
                     key: `msg-${msg.id}`,
-                    toolCall: parsedTc,
+                    toolCall: normalizedTc,
                   });
                 }
               } else if (
@@ -8003,6 +8011,36 @@ export default function SessionView({
                     !cleanContent &&
                     !hasBadges &&
                     msgAttachments.length === 0;
+                  const answeredQuestions =
+                    cleanContent &&
+                    !hasBadges &&
+                    msgAttachments.length === 0 &&
+                    msgComments.length === 0 &&
+                    msgDiffComments.length === 0
+                      ? extractAnsweredQuestionsForUserMessage(messages, idx)
+                      : [];
+                  if (answeredQuestions.length > 0) {
+                    return (
+                      <div className="w-full flex flex-col items-end gap-1">
+                        <AnsweredQuestionCard
+                          questions={answeredQuestions}
+                          answerContent={cleanContent}
+                        />
+                        {turnCheckpointForMsg && (
+                          <button
+                            type="button"
+                            data-testid="timeline-restore-checkpoint-btn"
+                            title={`Restore worktree to before this turn (${turnCheckpointForMsg.commitSha.slice(0, 8)})`}
+                            onClick={() => setRestoringCheckpoint(turnCheckpointForMsg)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-border/70 bg-background/70 hover:bg-accent text-[11px] text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                          >
+                            <RotateCcw className="h-2.5 w-2.5 shrink-0" />
+                            <span>Restore Checkpoint</span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  }
                   return (
                     <>
                     <div

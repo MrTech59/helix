@@ -1,6 +1,16 @@
 import { useState } from "react";
-import { Check, CheckSquare, Circle, Dot, HelpCircle, Send, Square } from "lucide-react";
-import type { Message } from "../types";
+import {
+  Check,
+  CheckSquare,
+  ChevronDown,
+  ChevronUp,
+  Circle,
+  Dot,
+  HelpCircle,
+  Send,
+  Square,
+} from "lucide-react";
+import type { Message, ToolCallState } from "../types";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 
@@ -118,6 +128,20 @@ interface AskQuestionToolInfo {
   questions: ParsedQuestion[];
 }
 
+export function isAskQuestionToolCall(tc: {
+  name?: string;
+  title?: string;
+  command?: string;
+}): boolean {
+  const label = `${tc.name ?? ""} ${tc.title ?? ""}`;
+  return /ask.*question/i.test(label) || Boolean(tc.command?.includes('"questions"'));
+}
+
+function isActiveToolStatus(status?: string): boolean {
+  const lower = (status ?? "").trim().toLowerCase();
+  return lower === "pending" || lower === "in_progress" || lower === "running";
+}
+
 function parseAskQuestionToolPayload(tc: {
   toolCallId?: string;
   name?: string;
@@ -126,8 +150,7 @@ function parseAskQuestionToolPayload(tc: {
   command?: string;
   output?: string;
 }): AskQuestionToolInfo | null {
-  const label = `${tc.name ?? ""} ${tc.title ?? ""}`;
-  if (!/ask.*question/i.test(label) && !tc.command?.includes('"questions"')) {
+  if (!isAskQuestionToolCall(tc)) {
     return null;
   }
   const questions =
@@ -140,6 +163,120 @@ function parseAskQuestionToolPayload(tc: {
     output: typeof tc.output === "string" ? tc.output : undefined,
     questions,
   };
+}
+
+/**
+ * Normalizes a persisted `ask_question` tool call's display status so that:
+ * - Once answered (a subsequent user message, subsequent tool call, or recorded
+ *   answer exists), it renders as `"completed"` instead of spinning forever.
+ * - While awaiting user input at the end of a finished turn, it renders as
+ *   `"awaiting_answer"` instead of a spinning `"running"` indicator.
+ */
+export function normalizePersistedAskQuestionToolCall(
+  messages: Message[],
+  messageIdx: number,
+  tc: ToolCallState,
+): ToolCallState {
+  if (!isAskQuestionToolCall(tc) || !isActiveToolStatus(tc.status)) {
+    return tc;
+  }
+
+  if (hasRecordedQuestionAnswer(tc.output)) {
+    return { ...tc, status: "completed" };
+  }
+
+  const info = parseAskQuestionToolPayload(tc);
+  for (let j = messageIdx + 1; j < messages.length; j++) {
+    const later = messages[j];
+    if (later.role === "user" || later.role === "tool") {
+      return { ...tc, status: "completed" };
+    }
+    if (later.role === "assistant" && later.content.trim()) {
+      const stripped =
+        info && info.questions.length > 0
+          ? stripRenderedQuestionsFromContent(later.content, info.questions)
+          : later.content;
+      if (stripped.trim().length > 0) {
+        return { ...tc, status: "completed" };
+      }
+    }
+  }
+
+  return { ...tc, status: "awaiting_answer" };
+}
+
+/**
+ * Extracts the `ParsedQuestion[]` from the turn immediately preceding a user
+ * message so answered questions can be rendered in `AnsweredQuestionCard`.
+ */
+export function extractAnsweredQuestionsForUserMessage(
+  messages: Message[],
+  userIndex: number,
+): ParsedQuestion[] {
+  if (userIndex <= 0 || messages[userIndex]?.role !== "user") {
+    return [];
+  }
+
+  let prevUserIdx = -1;
+  for (let i = userIndex - 1; i >= 0; i--) {
+    if (messages[i].role === "user") {
+      prevUserIdx = i;
+      break;
+    }
+  }
+
+  const priorToolCallIds = new Set<string>();
+  for (let i = 0; i <= prevUserIdx; i++) {
+    if (messages[i].role !== "tool") continue;
+    try {
+      const parsed = JSON.parse(messages[i].content) as { toolCallId?: unknown };
+      if (typeof parsed?.toolCallId === "string" && parsed.toolCallId) {
+        priorToolCallIds.add(parsed.toolCallId);
+      }
+    } catch {
+      // ignore invalid tool JSON
+    }
+  }
+
+  const prevTurn = messages.slice(prevUserIdx + 1, userIndex);
+
+  for (let i = prevTurn.length - 1; i >= 0; i--) {
+    const msg = prevTurn[i];
+    if (msg.role !== "tool") continue;
+    const info = parseAskQuestionToolMessage(msg.content);
+    if (info && info.questions.length > 0) {
+      const isCompletionOfPriorTurn = Boolean(
+        info.toolCallId && priorToolCallIds.has(info.toolCallId),
+      );
+      const statusLower = (info.status ?? "").toLowerCase();
+      const hasFollowUpAssistantReply =
+        statusLower === "completed" &&
+        prevTurn.slice(i + 1).some((later) => {
+          if (later.role !== "assistant" || !later.content.trim()) return false;
+          const stripped = stripRenderedQuestionsFromContent(
+            later.content,
+            info.questions,
+          );
+          return stripped.trim().length > 0;
+        });
+
+      if (!isCompletionOfPriorTurn && !hasFollowUpAssistantReply) {
+        return info.questions;
+      }
+    }
+    break;
+  }
+
+  for (let i = prevTurn.length - 1; i >= 0; i--) {
+    const msg = prevTurn[i];
+    if (msg.role === "assistant" && msg.content.trim()) {
+      const parsed = parseMarkdownBracketChoices(msg.content);
+      if (parsed.length > 0) return parsed;
+      break;
+    }
+  }
+
+  return [];
 }
 
 function parseAskQuestionToolMessage(content: string): AskQuestionToolInfo | null {
@@ -608,6 +745,272 @@ export function QuestionChoiceCard({
           Submit answer
         </Button>
       </div>
+    </div>
+  );
+}
+
+export interface MatchedQuestionAnswer {
+  question: ParsedQuestion;
+  selectedOptions: string[];
+  customAnswer: string | null;
+  rawAnswer: string;
+}
+
+function normalizeOptionForMatch(value: string): string {
+  return normalizeText(value.replace(/\(recommended\)/gi, ""));
+}
+
+function matchSingleQuestionAnswer(
+  question: ParsedQuestion,
+  rawAnswer: string,
+): MatchedQuestionAnswer {
+  const trimmed = rawAnswer.trim();
+  if (!trimmed) {
+    return { question, selectedOptions: [], customAnswer: null, rawAnswer: trimmed };
+  }
+
+  const normAnswer = normalizeText(trimmed);
+  const normAnswerNoRec = normalizeOptionForMatch(trimmed);
+
+  // 1. Direct single-option match
+  for (const opt of question.options) {
+    if (
+      normalizeText(opt) === normAnswer ||
+      normalizeOptionForMatch(opt) === normAnswerNoRec
+    ) {
+      return {
+        question,
+        selectedOptions: [opt],
+        customAnswer: null,
+        rawAnswer: trimmed,
+      };
+    }
+  }
+
+  // 2. Multi-select (or combined options + custom text) matching longest options first
+  const selectedOptions: string[] = [];
+  let remaining = trimmed;
+  const sortedOptions = [...question.options].sort((a, b) => b.length - a.length);
+  for (const opt of sortedOptions) {
+    const cleanOpt = opt.replace(/\(recommended\)/gi, "").trim();
+    const candidates = [opt.trim(), cleanOpt].filter(Boolean);
+    for (const candidate of candidates) {
+      const re = new RegExp(
+        `(^|,\\s*)${escapeRegExp(candidate)}(?=,\\s*|$)`,
+        "i",
+      );
+      if (re.test(remaining)) {
+        selectedOptions.push(opt);
+        remaining = remaining
+          .replace(re, (_m, lead: string) => (lead ? "" : ""))
+          .replace(/^\s*,\s*|\s*,\s*$/g, "")
+          .replace(/,\s*,/g, ",")
+          .trim();
+        break;
+      }
+    }
+  }
+
+  if (selectedOptions.length > 0) {
+    // Preserve original option order
+    const orderedSelected = question.options.filter((o) =>
+      selectedOptions.includes(o),
+    );
+    return {
+      question,
+      selectedOptions: orderedSelected,
+      customAnswer: remaining || null,
+      rawAnswer: trimmed,
+    };
+  }
+
+  return {
+    question,
+    selectedOptions: [],
+    customAnswer: trimmed,
+    rawAnswer: trimmed,
+  };
+}
+
+export function matchAnsweredQuestions(
+  questions: ParsedQuestion[],
+  answerContent: string,
+): MatchedQuestionAnswer[] {
+  const trimmed = answerContent.trim();
+  if (questions.length === 0) return [];
+  if (questions.length === 1) {
+    return [matchSingleQuestionAnswer(questions[0], trimmed)];
+  }
+
+  // Parse numbered multi-question format: "1. Question text: Answer text"
+  const byNumber = new Map<number, string>();
+  const lines = trimmed.split(/\r?\n/);
+  let currentNum: number | null = null;
+  for (const line of lines) {
+    const numbered = line.match(/^\s*(\d+)\.\s+(.+)$/);
+    if (numbered) {
+      const num = Number.parseInt(numbered[1], 10);
+      if (num >= 1 && num <= questions.length) {
+        const rest = numbered[2];
+        const q = questions[num - 1];
+        const qPrefix = `${q.question}:`;
+        let ans = "";
+        if (rest.toLowerCase().startsWith(qPrefix.toLowerCase())) {
+          ans = rest.slice(qPrefix.length).trim();
+        } else {
+          const colonIdx = rest.indexOf(":");
+          ans = colonIdx >= 0 ? rest.slice(colonIdx + 1).trim() : rest.trim();
+        }
+        byNumber.set(num, ans);
+        currentNum = num;
+        continue;
+      }
+    }
+    if (currentNum !== null && line.trim()) {
+      byNumber.set(currentNum, `${byNumber.get(currentNum) ?? ""}\n${line.trim()}`.trim());
+    }
+  }
+
+  if (byNumber.size > 0) {
+    return questions.map((q, idx) =>
+      matchSingleQuestionAnswer(q, byNumber.get(idx + 1) ?? ""),
+    );
+  }
+
+  // Fallback: unformatted reply to a multi-question prompt
+  return questions.map((q, idx) =>
+    matchSingleQuestionAnswer(q, idx === 0 ? trimmed : ""),
+  );
+}
+
+interface AnsweredQuestionCardProps {
+  questions: ParsedQuestion[];
+  answerContent: string;
+}
+
+export function AnsweredQuestionCard({
+  questions,
+  answerContent,
+}: AnsweredQuestionCardProps) {
+  const [showAllOptions, setShowAllOptions] = useState(false);
+  const matched = matchAnsweredQuestions(questions, answerContent);
+
+  const totalOptions = questions.reduce((sum, q) => sum + q.options.length, 0);
+  const selectedTotal = matched.reduce(
+    (sum, m) => sum + m.selectedOptions.length,
+    0,
+  );
+  const hasHiddenOptions = totalOptions > selectedTotal;
+
+  return (
+    <div
+      data-testid="answered-question-card"
+      className="w-full rounded-xl border border-border/80 bg-card/85 p-3.5 space-y-3 shadow-sm text-xs"
+    >
+      {matched.map((entry, qIdx) => {
+        const { question: q, selectedOptions, customAnswer } = entry;
+        const optionsToRender = showAllOptions ? q.options : selectedOptions;
+
+        return (
+          <div key={`${q.question}-${qIdx}`} className="space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-sm text-foreground">
+                <HelpCircle className="h-4 w-4 text-primary shrink-0" />
+                <span>{q.question}</span>
+              </div>
+              {qIdx === 0 && (
+                <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-medium shrink-0">
+                  <Check className="h-3 w-3" />
+                  Answered
+                </span>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              {optionsToRender.map((opt) => {
+                const isSelected = selectedOptions.includes(opt);
+                const isRecommended = opt.includes("(Recommended)");
+                const cleanLabel = opt.replace("(Recommended)", "").trim();
+
+                return (
+                  <div
+                    key={opt}
+                    className={cn(
+                      "w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-left",
+                      isSelected
+                        ? "border-primary/50 bg-primary/10 text-foreground"
+                        : "border-border/50 bg-background/40 text-muted-foreground opacity-70",
+                    )}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      {q.isMultiSelect ? (
+                        isSelected ? (
+                          <CheckSquare className="h-4 w-4 text-primary shrink-0" />
+                        ) : (
+                          <Square className="h-4 w-4 text-muted-foreground shrink-0" />
+                        )
+                      ) : isSelected ? (
+                        <Check className="h-4 w-4 text-primary shrink-0" />
+                      ) : (
+                        <Circle className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                      )}
+                      <span className="break-words">{cleanLabel || opt}</span>
+                    </span>
+                    {isRecommended && (
+                      <span
+                        className={cn(
+                          "text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0",
+                          isSelected
+                            ? "bg-primary/15 text-primary"
+                            : "bg-muted text-muted-foreground",
+                        )}
+                      >
+                        Recommended
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+
+              {customAnswer && (
+                <div className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-primary/50 bg-primary/10 text-foreground text-left">
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Check className="h-4 w-4 text-primary shrink-0" />
+                    <span className="break-words whitespace-pre-wrap">
+                      {customAnswer}
+                    </span>
+                  </span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-medium shrink-0">
+                    Custom
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })}
+
+      {hasHiddenOptions && (
+        <div className="flex justify-end pt-0.5">
+          <button
+            type="button"
+            onClick={() => setShowAllOptions((v) => !v)}
+            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+          >
+            {showAllOptions ? (
+              <>
+                <ChevronUp className="h-3 w-3" />
+                Hide other options
+              </>
+            ) : (
+              <>
+                <ChevronDown className="h-3 w-3" />
+                Show all {totalOptions} options
+              </>
+            )}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
