@@ -2687,6 +2687,52 @@ async fn dispatch_command_core(
             let res = service::get_session_live_state(acp, str_arg(args, "sessionId")?).await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "get_pending_messages" => {
+            let res = service::get_pending_messages(acp, str_arg(args, "sessionId")?);
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "enqueue_pending_message" => {
+            let session_id = str_arg(args, "sessionId")?;
+            let input_val = args
+                .get("input")
+                .ok_or_else(|| "Missing 'input'".to_string())?;
+            let input: helix_core::pending_messages::PendingMessageInput =
+                serde_json::from_value(input_val.clone())
+                    .map_err(|e| format!("Invalid 'input': {}", e))?;
+            let res = service::enqueue_pending_message(sink, db, acp, session_id, input).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "remove_pending_message" => {
+            let res = service::remove_pending_message(
+                sink,
+                acp,
+                str_arg(args, "sessionId")?,
+                str_arg(args, "messageId")?,
+            )?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "send_pending_message_now" => {
+            let res = service::send_pending_message_now(
+                sink,
+                db,
+                acp,
+                str_arg(args, "sessionId")?,
+                str_arg(args, "messageId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "set_pending_queue_paused" => {
+            let res = service::set_pending_queue_paused(
+                sink,
+                db,
+                acp,
+                str_arg(args, "sessionId")?,
+                bool_arg(args, "paused")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "list_active_sessions" => {
             let res = service::list_active_sessions(db, acp).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

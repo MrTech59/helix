@@ -2699,6 +2699,83 @@ pub async fn get_session_live_state(
 }
 
 #[tauri::command]
+pub async fn get_pending_messages(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<helix_core::pending_messages::PendingQueueState, String> {
+    Ok(service::get_pending_messages(&acp_manager, session_id))
+}
+
+#[tauri::command]
+pub async fn enqueue_pending_message(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    input: helix_core::pending_messages::PendingMessageInput,
+) -> Result<helix_core::pending_messages::PendingQueueState, String> {
+    service::enqueue_pending_message(
+        Some(sink_for(&app)),
+        &db,
+        &acp_manager,
+        session_id,
+        input,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn remove_pending_message(
+    app: AppHandle,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    message_id: String,
+) -> Result<helix_core::pending_messages::PendingQueueState, String> {
+    service::remove_pending_message(
+        Some(sink_for(&app)),
+        &acp_manager,
+        session_id,
+        message_id,
+    )
+}
+
+#[tauri::command]
+pub async fn send_pending_message_now(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    message_id: String,
+) -> Result<helix_core::pending_messages::PendingQueueState, String> {
+    service::send_pending_message_now(
+        Some(sink_for(&app)),
+        &db,
+        &acp_manager,
+        session_id,
+        message_id,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn set_pending_queue_paused(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    paused: bool,
+) -> Result<helix_core::pending_messages::PendingQueueState, String> {
+    service::set_pending_queue_paused(
+        Some(sink_for(&app)),
+        &db,
+        &acp_manager,
+        session_id,
+        paused,
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn list_active_sessions(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,

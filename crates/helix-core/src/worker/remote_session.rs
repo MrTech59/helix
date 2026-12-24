@@ -1078,6 +1078,21 @@ pub async fn send_remote_bound_prompt(
     content: String,
     attachments: Option<Vec<PromptAttachment>>,
 ) -> Result<(), String> {
+    send_remote_bound_prompt_with_outcome(sink, db, acp_manager, session, content, attachments)
+        .await
+        .map(|_| ())
+}
+
+/// Same as `send_remote_bound_prompt`, returning `Ok(true)` if the remote turn ended
+/// because it was cancelled, or `Ok(false)` on normal completion.
+pub async fn send_remote_bound_prompt_with_outcome(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session: Session,
+    content: String,
+    attachments: Option<Vec<PromptAttachment>>,
+) -> Result<bool, String> {
     let worker_node_id = session
         .worker_node_id
         .as_deref()
@@ -1225,7 +1240,7 @@ pub async fn send_remote_bound_prompt(
                     }),
                 );
             }
-            Ok(())
+            Ok(outcome.cancelled)
         }
         Err(err) => {
             drop(active_turn_guard);

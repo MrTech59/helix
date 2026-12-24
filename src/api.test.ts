@@ -1529,4 +1529,47 @@ describe("api Tauri invoke wrappers", () => {
       id: "del-1",
     });
   });
+
+  it("uses camelCase keys for pending message queue RPCs", async () => {
+    const emptyState = { items: [], paused: false, priorityId: null };
+    mockedInvoke.mockResolvedValue(emptyState as never);
+
+    await api.getPendingMessages("s1");
+    expect(mockedInvoke).toHaveBeenCalledWith("get_pending_messages", {
+      sessionId: "s1",
+    });
+
+    const input = {
+      text: "Follow up",
+      persistedUserContent: "Follow up",
+      promptText: "Follow up",
+      attachments: [],
+      quotedSnippets: [],
+      browserComments: [],
+      diffComments: [],
+    };
+    await api.enqueuePendingMessage("s1", input);
+    expect(mockedInvoke).toHaveBeenCalledWith("enqueue_pending_message", {
+      sessionId: "s1",
+      input,
+    });
+
+    await api.removePendingMessage("s1", "pending-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("remove_pending_message", {
+      sessionId: "s1",
+      messageId: "pending-1",
+    });
+
+    await api.sendPendingMessageNow("s1", "pending-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("send_pending_message_now", {
+      sessionId: "s1",
+      messageId: "pending-1",
+    });
+
+    await api.setPendingQueuePaused("s1", true);
+    expect(mockedInvoke).toHaveBeenCalledWith("set_pending_queue_paused", {
+      sessionId: "s1",
+      paused: true,
+    });
+  });
 });

@@ -40,7 +40,9 @@ vi.mock("../api", () => ({
   createTeamPreset: vi.fn(),
   deleteTeamPreset: vi.fn(),
   deleteTeamworkTask: vi.fn(),
+  enqueuePendingMessage: vi.fn(),
   forkSession: vi.fn(),
+  getPendingMessages: vi.fn(),
   getAgentProviderQuota: vi.fn().mockResolvedValue(null),
   generateTeamPreset: vi.fn(),
   getTeamworkRunSnapshot: vi.fn(),
@@ -132,10 +134,13 @@ vi.mock("../api", () => ({
   readSessionWorkspaceFile: vi.fn(),
   readSubagentActivity: vi.fn(),
   readSwarmMembers: vi.fn().mockResolvedValue([]),
+  removePendingMessage: vi.fn(),
   respondPermission: vi.fn(),
   retainMemory: vi.fn(),
+  sendPendingMessageNow: vi.fn(),
   sendPrompt: vi.fn(),
   sessionSupportsImages: vi.fn(),
+  setPendingQueuePaused: vi.fn(),
   setSessionConfigOption: vi.fn(),
   switchSessionContext: vi.fn(),
   updateSessionAgent: vi.fn(),
@@ -182,6 +187,11 @@ describe("SessionView", () => {
     clearPendingMessages();
     vi.mocked(listen).mockResolvedValue(() => {});
     vi.mocked(api.getSessionLiveState).mockResolvedValue(null);
+    vi.mocked(api.getPendingMessages).mockReset();
+    vi.mocked(api.enqueuePendingMessage).mockReset();
+    vi.mocked(api.removePendingMessage).mockReset();
+    vi.mocked(api.sendPendingMessageNow).mockReset();
+    vi.mocked(api.setPendingQueuePaused).mockReset();
     vi.mocked(api.createMessage).mockResolvedValue({
       id: "m-default",
       session_id: "s1",
@@ -5114,6 +5124,491 @@ describe("SessionView", () => {
         2,
         "s1",
         "Second during gap",
+        undefined,
+      );
+    });
+  });
+
+  describe("backend pending message queue sync and reactive idle-drain fallback", () => {
+    it("hydrates from backend RPCs, delegates enqueue/remove/send-now/pause, surfaces cancel errors, and avoids double-sending", async () => {
+      const user = userEvent.setup();
+      let promptUpdateCb:
+        | ((event: { payload: Record<string, unknown> }) => void)
+        | undefined;
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        if (eventName === "prompt-update") {
+          promptUpdateCb = cb as unknown as typeof promptUpdateCb;
+        }
+        return () => {};
+      });
+
+      const initialItem = {
+        id: "backend-1",
+        text: "Hydrated queued task",
+        persistedUserContent: "Hydrated queued task",
+        promptText: "Hydrated queued task",
+        attachments: [],
+        quotedSnippets: [],
+        browserComments: [],
+        diffComments: [],
+        createdAt: 1700000000001,
+      };
+      const secondItem = {
+        id: "backend-2",
+        text: "Second backend task",
+        persistedUserContent: "Second backend task",
+        promptText: "Second backend task",
+        attachments: [],
+        quotedSnippets: [],
+        browserComments: [],
+        diffComments: [],
+        createdAt: 1700000000002,
+      };
+
+      vi.mocked(api.getSessionLiveState).mockResolvedValue({
+        sessionId: "s1",
+        startedAtMs: 1700000000000,
+        isRunning: true,
+        streamingText: "Working...",
+        streamingThought: "",
+        toolCalls: [],
+        plan: [],
+        subagents: [],
+        pendingPermissions: [],
+      });
+      vi.mocked(api.getPendingMessages).mockResolvedValue({
+        items: [initialItem],
+        paused: false,
+        priorityId: null,
+      });
+      vi.mocked(api.enqueuePendingMessage).mockResolvedValue({
+        items: [initialItem, secondItem],
+        paused: false,
+        priorityId: null,
+      });
+      vi.mocked(api.removePendingMessage).mockResolvedValue({
+        items: [secondItem],
+        paused: false,
+        priorityId: null,
+      });
+      vi.mocked(api.setPendingQueuePaused).mockResolvedValue({
+        items: [secondItem],
+        paused: true,
+        priorityId: null,
+      });
+      vi.mocked(api.cancelPrompt).mockResolvedValue(undefined);
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      // Hydrates from getPendingMessages on mount
+      const pendingBar = await screen.findByTestId("pending-messages-bar");
+      expect(api.getPendingMessages).toHaveBeenCalledWith("s1");
+      expect(
+        within(pendingBar).getByText("Hydrated queued task"),
+      ).toBeInTheDocument();
+
+      // Enqueue while busy sends persistedUserContent & promptText to backend RPC
+      const busyInput = screen.getByPlaceholderText(/Working…/i);
+      await user.type(busyInput, "Second backend task{Enter}");
+
+      await waitFor(() => {
+        expect(api.enqueuePendingMessage).toHaveBeenCalledWith(
+          "s1",
+          expect.objectContaining({
+            text: "Second backend task",
+            persistedUserContent: "Second backend task",
+            promptText: "Second backend task",
+          }),
+        );
+      });
+      expect(
+        await within(pendingBar).findByText("Second backend task"),
+      ).toBeInTheDocument();
+
+      // Remove delegates to removePendingMessage RPC
+      const removeButtons = within(pendingBar).getAllByRole("button", {
+        name: "Remove pending message",
+      });
+      await user.click(removeButtons[0]);
+      await waitFor(() => {
+        expect(api.removePendingMessage).toHaveBeenCalledWith("s1", "backend-1");
+      });
+      expect(
+        within(pendingBar).queryByText("Hydrated queued task"),
+      ).not.toBeInTheDocument();
+
+      // Send now failure (#34) surfaces error and preserves queued item
+      vi.mocked(api.sendPendingMessageNow).mockRejectedValueOnce(
+        new Error("Agent failed to cancel"),
+      );
+      vi.mocked(api.getPendingMessages).mockResolvedValueOnce({
+        items: [secondItem],
+        paused: false,
+        priorityId: null,
+      });
+      await user.click(
+        within(pendingBar).getByRole("button", { name: /send now/i }),
+      );
+      await waitFor(() => {
+        expect(api.sendPendingMessageNow).toHaveBeenCalledWith("s1", "backend-2");
+      });
+      expect(
+        await within(pendingBar).findByTestId("pending-cancel-error"),
+      ).toHaveTextContent("Agent failed to cancel");
+      expect(
+        within(pendingBar).getByText("Second backend task"),
+      ).toBeInTheDocument();
+
+      // Stop delegates pause to setPendingQueuePaused RPC
+      await user.click(screen.getByRole("button", { name: "Stop generation" }));
+      await waitFor(() => {
+        expect(api.setPendingQueuePaused).toHaveBeenCalledWith("s1", true);
+      });
+      expect(within(pendingBar).getByText("Paused")).toBeInTheDocument();
+
+      // When turn stops while backend queue is active, frontend does NOT double-send via sendPrompt
+      await act(async () => {
+        promptUpdateCb?.({ payload: { session_id: "s1", type: "stop" } });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(api.sendPrompt).not.toHaveBeenCalled();
+    });
+
+    it("handles pending-messages-updated events, reloads messages on dispatch, and re-hydrates on ws-reconnected", async () => {
+      let pendingUpdatedCb:
+        | ((event: { payload: Record<string, unknown> }) => void)
+        | undefined;
+      let reconnectCb: (() => void) | undefined;
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        if (eventName === "pending-messages-updated") {
+          pendingUpdatedCb = cb as unknown as typeof pendingUpdatedCb;
+        } else if (eventName === "ws-reconnected") {
+          reconnectCb = cb as unknown as typeof reconnectCb;
+        }
+        return () => {};
+      });
+      vi.mocked(api.getPendingMessages).mockResolvedValue({
+        items: [],
+        paused: false,
+        priorityId: null,
+      });
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(api.getPendingMessages).toHaveBeenCalledWith("s1");
+      });
+      expect(
+        screen.queryByTestId("pending-messages-bar"),
+      ).not.toBeInTheDocument();
+
+      // Ignores events for other sessions
+      await act(async () => {
+        pendingUpdatedCb?.({
+          payload: {
+            sessionId: "other-session",
+            items: [
+              {
+                id: "other-1",
+                text: "Other session item",
+                attachments: [],
+                quotedSnippets: [],
+                browserComments: [],
+                diffComments: [],
+                createdAt: 1700000000010,
+              },
+            ],
+            paused: false,
+            priorityId: null,
+            dispatched: false,
+          },
+        });
+      });
+      expect(
+        screen.queryByTestId("pending-messages-bar"),
+      ).not.toBeInTheDocument();
+
+      // Applies update for matching session
+      await act(async () => {
+        pendingUpdatedCb?.({
+          payload: {
+            sessionId: "s1",
+            items: [
+              {
+                id: "p-live-1",
+                text: "Live queued item",
+                attachments: [],
+                quotedSnippets: [],
+                browserComments: [],
+                diffComments: [],
+                createdAt: 1700000000011,
+              },
+            ],
+            paused: false,
+            priorityId: null,
+            dispatched: false,
+          },
+        });
+      });
+      expect(await screen.findByText("Live queued item")).toBeInTheDocument();
+
+      // Dispatch event clears item and reloads messages from backend
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "m-dispatched",
+          session_id: "s1",
+          role: "user",
+          content: "Live queued item",
+          created_at: "2026-01-01T00:01:00Z",
+        },
+      ]);
+      const callsBeforeDispatch = vi.mocked(api.listMessagesForSession).mock.calls
+        .length;
+
+      await act(async () => {
+        pendingUpdatedCb?.({
+          payload: {
+            sessionId: "s1",
+            items: [],
+            paused: false,
+            priorityId: null,
+            dispatched: true,
+            dispatchedMessageId: "m-dispatched",
+          },
+        });
+      });
+
+      await waitFor(() => {
+        expect(
+          vi.mocked(api.listMessagesForSession).mock.calls.length,
+        ).toBeGreaterThan(callsBeforeDispatch);
+      });
+      expect(
+        screen.queryByTestId("pending-messages-bar"),
+      ).not.toBeInTheDocument();
+      expect(await screen.findByText("Live queued item")).toBeInTheDocument();
+
+      // Reconnect re-hydrates pending queue from backend
+      const pendingCallsBeforeReconnect = vi.mocked(api.getPendingMessages).mock
+        .calls.length;
+      vi.mocked(api.getPendingMessages).mockResolvedValueOnce({
+        items: [
+          {
+            id: "p-reconnected",
+            text: "Rehydrated after reconnect",
+            attachments: [],
+            quotedSnippets: [],
+            browserComments: [],
+            diffComments: [],
+            createdAt: 1700000000012,
+          },
+        ],
+        paused: false,
+        priorityId: null,
+      });
+
+      await act(async () => {
+        reconnectCb?.();
+      });
+
+      await waitFor(() => {
+        expect(
+          vi.mocked(api.getPendingMessages).mock.calls.length,
+        ).toBeGreaterThan(pendingCallsBeforeReconnect);
+      });
+      expect(
+        await screen.findByText("Rehydrated after reconnect"),
+      ).toBeInTheDocument();
+    });
+
+    it("recovers and auto-drains queued messages in fallback mode when reconnect reports session is idle", async () => {
+      const user = userEvent.setup();
+      let reconnectCb: (() => void) | undefined;
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        if (eventName === "ws-reconnected") {
+          reconnectCb = cb as unknown as typeof reconnectCb;
+        }
+        return () => {};
+      });
+      vi.mocked(api.getSessionLiveState).mockResolvedValueOnce({
+        sessionId: "s1",
+        startedAtMs: 1700000000000,
+        isRunning: true,
+        streamingText: "Working remotely...",
+        streamingThought: "",
+        toolCalls: [],
+        plan: [],
+        subagents: [],
+        pendingPermissions: [],
+      });
+      vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: "Stop generation" }),
+        ).toBeInTheDocument();
+      });
+
+      const busyInput = screen.getByPlaceholderText(/Working…/i);
+      await user.type(busyInput, "Queued before reconnect idle{Enter}");
+      expect(
+        await screen.findByText("Queued before reconnect idle"),
+      ).toBeInTheDocument();
+      expect(api.sendPrompt).not.toHaveBeenCalled();
+
+      // Reconnect reports turn is no longer running (missed stop event) -> reactive fallback drains queue
+      vi.mocked(api.getSessionLiveState).mockResolvedValueOnce({
+        sessionId: "s1",
+        startedAtMs: 1700000000000,
+        isRunning: false,
+        streamingText: "",
+        streamingThought: "",
+        toolCalls: [],
+        plan: [],
+        subagents: [],
+        pendingPermissions: [],
+      });
+
+      await act(async () => {
+        reconnectCb?.();
+      });
+
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledWith(
+          "s1",
+          "Queued before reconnect idle",
+          undefined,
+        );
+      });
+    });
+
+    it("auto-drains queued messages after remounting once a previously running turn has finished", async () => {
+      const user = userEvent.setup();
+      let resolveTurn!: () => void;
+      let promptCalls = 0;
+      vi.mocked(api.sendPrompt).mockImplementation(() => {
+        promptCalls += 1;
+        if (promptCalls === 1) {
+          return new Promise<void>((resolve) => {
+            resolveTurn = resolve;
+          });
+        }
+        return Promise.resolve();
+      });
+
+      const { unmount } = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+
+      const input = await screen.findByPlaceholderText("Type a message...");
+      await user.type(input, "Initial turn{Enter}");
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: "Stop generation" }),
+        ).toBeInTheDocument();
+      });
+
+      const busyInput = screen.getByPlaceholderText(/Working…/i);
+      await user.type(busyInput, "Queued across unmount{Enter}");
+      expect(
+        await screen.findByText("Queued across unmount"),
+      ).toBeInTheDocument();
+
+      // Unmount while turn is running and finish turn while unmounted
+      unmount();
+      await act(async () => {
+        resolveTurn();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+
+      // Remount when backend reports session is idle -> reactive idle-drain dispatches queued message
+      vi.mocked(api.getSessionLiveState).mockResolvedValueOnce(null);
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledTimes(2);
+      });
+      expect(api.sendPrompt).toHaveBeenNthCalledWith(
+        2,
+        "s1",
+        "Queued across unmount",
+        undefined,
+      );
+    });
+
+    it("does not auto-drain paused queued messages on remount until Send now is clicked", async () => {
+      const user = userEvent.setup();
+      let resolveTurn!: () => void;
+      let promptCalls = 0;
+      vi.mocked(api.sendPrompt).mockImplementation(() => {
+        promptCalls += 1;
+        if (promptCalls === 1) {
+          return new Promise<void>((resolve) => {
+            resolveTurn = resolve;
+          });
+        }
+        return Promise.resolve();
+      });
+      vi.mocked(api.cancelPrompt).mockResolvedValue(undefined);
+
+      const { unmount } = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+
+      const input = await screen.findByPlaceholderText("Type a message...");
+      await user.type(input, "First turn{Enter}");
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: "Stop generation" }),
+        ).toBeInTheDocument();
+      });
+
+      const busyInput = screen.getByPlaceholderText(/Working…/i);
+      await user.type(busyInput, "Paused queued item{Enter}");
+      await user.click(screen.getByRole("button", { name: "Stop generation" }));
+
+      await act(async () => {
+        resolveTurn();
+      });
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("button", { name: "Stop generation" }),
+        ).not.toBeInTheDocument();
+      });
+      expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+
+      // Unmount and remount while paused -> must remain paused and NOT auto-drain
+      unmount();
+      vi.mocked(api.getSessionLiveState).mockResolvedValueOnce(null);
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const pendingBar = await screen.findByTestId("pending-messages-bar");
+      expect(within(pendingBar).getByText("Paused")).toBeInTheDocument();
+      expect(
+        within(pendingBar).getByText("Paused queued item"),
+      ).toBeInTheDocument();
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+
+      // Clicking Send now explicitly dispatches the paused item
+      await user.click(
+        within(pendingBar).getByRole("button", { name: /send now/i }),
+      );
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledTimes(2);
+      });
+      expect(api.sendPrompt).toHaveBeenNthCalledWith(
+        2,
+        "s1",
+        "Paused queued item",
         undefined,
       );
     });

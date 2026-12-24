@@ -275,9 +275,13 @@ import {
   enqueuePendingMessage,
   getPendingQueueState,
   removePendingMessage,
+  replacePendingQueueState,
   setPendingPriorityMessage,
   setPendingQueuePaused,
   usePendingMessages,
+  type PendingMessageInput,
+  type PendingMessagesUpdatedEvent,
+  type PendingQueueState,
 } from "../utils/pendingMessages";
 import { appendConsoleEntry } from "../utils/consoleEntries";
 import { extractDroppedFiles, hasDraggedFiles } from "../utils/fileDrop";
@@ -354,8 +358,10 @@ import {
   createTeamPreset,
   deleteTeamPreset,
   deleteTeamworkTask,
+  enqueuePendingMessage as apiEnqueuePendingMessage,
   forkSession,
   generateSessionHandoffSummary,
+  getPendingMessages,
   getProject,
   getPullRequestCheckFeedback,
   getPullRequestReviewThreads,
@@ -383,12 +389,15 @@ import {
   probeWorkerAgentConfigOptions,
   probeWorkerNode,
   refineTeamworkPlan,
+  removePendingMessage as apiRemovePendingMessage,
   respondPermission,
   resumeTeamworkRun,
   retainMemory,
   retryTeamworkTask,
+  sendPendingMessageNow as apiSendPendingMessageNow,
   sendPrompt,
   sessionSupportsImages,
+  setPendingQueuePaused as apiSetPendingQueuePaused,
   setSessionConfigOption,
   skipTeamworkTask,
   switchSessionContext,
@@ -401,6 +410,16 @@ import {
   updateTeamworkTask,
   upsertTeamworkTask,
 } from "../api";
+
+function isPendingQueueStateResponse(
+  value: unknown,
+): value is PendingQueueState {
+  return (
+    Boolean(value) &&
+    typeof value === "object" &&
+    Array.isArray((value as PendingQueueState).items)
+  );
+}
 
 function parseMcpIdList(raw?: string | null): string[] | null {
   if (raw === undefined || raw === null) return null;
@@ -948,6 +967,11 @@ export default function SessionView({
     seenToolIds: new Set(),
   });
   const isLocalSendInFlightRef = useRef(false);
+  const [isLocalSendInFlight, setIsLocalSendInFlight] = useState(false);
+  const [liveStateHydratedSessionId, setLiveStateHydratedSessionId] = useState<
+    string | null
+  >(null);
+  const backendPendingQueueActiveRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [showAgents, setShowAgents] = useState(false);
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
@@ -2048,6 +2072,8 @@ export default function SessionView({
     setPerfContext(`chat:${session.id} (${session.title})`);
     let active = true;
     let liveStatsUpdated = false;
+    backendPendingQueueActiveRef.current = false;
+    setLiveStateHydratedSessionId(null);
     setInputState(getSessionDraft(session.id));
     setAttachmentsState(getSessionDraftAttachments(session.id));
     setDiffComments([]);
@@ -2082,6 +2108,7 @@ export default function SessionView({
         setAcpLogs(liveState.acpLogs);
       }
       if (liveState?.isRunning) {
+        isLoadingRef.current = true;
         setIsLoading(true);
         setStreamingThought(liveState.streamingThought ?? "");
         const hydratedTools = liveState.toolCalls ?? [];
@@ -2137,6 +2164,7 @@ export default function SessionView({
           setPendingPermissions([]);
         }
         if (!isLocalSendInFlightRef.current) {
+          isLoadingRef.current = false;
           setIsLoading(false);
           setStreamingThought("");
           setLiveActivityPhase("working");
@@ -2148,9 +2176,23 @@ export default function SessionView({
       }
     };
 
+    const hydratePendingMessages = async () => {
+      try {
+        const pendingState = await getPendingMessages?.(session.id);
+        if (!active) return;
+        if (isPendingQueueStateResponse(pendingState)) {
+          backendPendingQueueActiveRef.current = true;
+          replacePendingQueueState(session.id, pendingState);
+        }
+      } catch {
+        // Keep local fallback queue when backend RPC is unavailable
+      }
+    };
+
     const syncSessionState = async () => {
       try {
         await loadMessages();
+        await hydratePendingMessages();
         const runs = await listTeamworkRunsForSession?.(session.id);
         if (active && Array.isArray(runs) && runs.length > 0) {
           const latest = runs[0];
@@ -2171,24 +2213,34 @@ export default function SessionView({
         }
         const live = await getSessionLiveState?.(session.id);
         applyHydratedLiveState(live);
+        if (active) {
+          setLiveStateHydratedSessionId(session.id);
+        }
       } catch {
         // ignore transient sync failures
       }
     };
 
-    void loadMessages()
-      .then(() => getSessionLiveState?.(session.id))
-      .then((live) => {
-        if (
-          live?.isRunning ||
-          (live?.pendingPermissions?.length ?? 0) > 0 ||
-          (live?.consoleEntries?.length ?? 0) > 0 ||
-          (live?.acpLogs?.length ?? 0) > 0
-        ) {
-          applyHydratedLiveState(live);
-        }
-      })
-      .catch(() => {});
+    void Promise.all([
+      loadMessages()
+        .then(() => getSessionLiveState?.(session.id))
+        .then((live) => {
+          if (
+            live?.isRunning ||
+            (live?.pendingPermissions?.length ?? 0) > 0 ||
+            (live?.consoleEntries?.length ?? 0) > 0 ||
+            (live?.acpLogs?.length ?? 0) > 0
+          ) {
+            applyHydratedLiveState(live);
+          }
+        })
+        .catch(() => {}),
+      hydratePendingMessages(),
+    ]).finally(() => {
+      if (active) {
+        setLiveStateHydratedSessionId(session.id);
+      }
+    });
     loadAgents();
     setSessionStats(createEmptySessionStats());
     getSessionStats(session.id)
@@ -2247,6 +2299,7 @@ export default function SessionView({
     let unlistenNativeAgentOpen: UnlistenFn | undefined;
     let unlistenConnected: UnlistenFn | undefined;
     let unlistenReconnect: UnlistenFn | undefined;
+    let unlistenPendingMessages: UnlistenFn | undefined;
 
     const syncRemoteTurnStart = () => {
       if (isLoadingRef.current || isLocalSendInFlightRef.current) return;
@@ -2479,15 +2532,17 @@ export default function SessionView({
           setPlanEntries([]);
           setStreamingThought("");
           setLiveActivityPhase("working");
-          const q = getPendingQueueState(session.id);
-          if (q.priorityId) {
-            queueMicrotask(() => {
-              if (active && sessionIdRef.current === session.id) {
-                drainPendingRef.current({ allowAutoDrain: false });
-              }
-            });
-          } else if (q.items.length > 0) {
-            setPendingQueuePaused(session.id, true);
+          if (!backendPendingQueueActiveRef.current) {
+            const q = getPendingQueueState(session.id);
+            if (q.priorityId) {
+              queueMicrotask(() => {
+                if (active && sessionIdRef.current === session.id) {
+                  drainPendingRef.current({ allowAutoDrain: false });
+                }
+              });
+            } else if (q.items.length > 0) {
+              setPendingQueuePaused(session.id, true);
+            }
           }
         }
       } else if (event.payload.type === "stop" || event.payload.type === "done") {
@@ -2559,7 +2614,11 @@ export default function SessionView({
           setStreamingThought("");
           setLiveActivityPhase("working");
           void loadMessages().finally(() => {
-            if (active && sessionIdRef.current === session.id) {
+            if (
+              active &&
+              sessionIdRef.current === session.id &&
+              !backendPendingQueueActiveRef.current
+            ) {
               drainPendingRef.current({ allowAutoDrain: true });
             }
           });
@@ -2570,6 +2629,31 @@ export default function SessionView({
         fn();
       } else {
         unlistenPrompt = fn;
+      }
+    });
+
+    listen<PendingMessagesUpdatedEvent>("pending-messages-updated", (event) => {
+      const payload = event.payload;
+      if (!payload || payload.sessionId !== session.id) return;
+      backendPendingQueueActiveRef.current = true;
+      replacePendingQueueState(session.id, {
+        items: payload.items,
+        paused: payload.paused,
+        priorityId: payload.priorityId,
+      });
+      if (payload.dispatched) {
+        setPendingCancelError(null);
+        if (sendNowWatchdogRef.current) {
+          clearTimeout(sendNowWatchdogRef.current);
+          sendNowWatchdogRef.current = null;
+        }
+        void loadMessages();
+      }
+    }).then((fn) => {
+      if (!active) {
+        fn();
+      } else {
+        unlistenPendingMessages = fn;
       }
     });
 
@@ -2818,6 +2902,7 @@ export default function SessionView({
       if (unlistenNativeAgentOpen) unlistenNativeAgentOpen();
       if (unlistenConnected) unlistenConnected();
       if (unlistenReconnect) unlistenReconnect();
+      if (unlistenPendingMessages) unlistenPendingMessages();
       if (unlistenTeamworkRun) unlistenTeamworkRun();
       if (unlistenTeamworkTask) unlistenTeamworkTask();
       if (unlistenTeamworkNote) unlistenTeamworkNote();
@@ -3501,6 +3586,8 @@ export default function SessionView({
     | string
     | {
         text: string;
+        persistedUserContent?: string | null;
+        promptText?: string | null;
         attachments: PromptAttachment[];
         quotedSnippets: string[];
         browserComments: BrowserElementComment[];
@@ -3950,6 +4037,60 @@ export default function SessionView({
       }
     }
 
+    const quoteBlock = pendingQuotes.map((q) => `> ${q}`).join("\n\n");
+    const combinedText = quoteBlock
+      ? text
+        ? `${quoteBlock}\n\n${text}`
+        : quoteBlock
+      : text;
+
+    const browserCommentsForAgent = formatBrowserCommentsForAgent(
+      pendingBrowserComments,
+    );
+    const diffCommentsForAgent = formatDiffCommentsForAgent(pendingDiffComments);
+    const commentsForAgent = [browserCommentsForAgent, diffCommentsForAgent]
+      .filter(Boolean)
+      .join("\n\n");
+    let promptTextForAgent =
+      fromQueue &&
+      typeof payloadOverride?.promptText === "string" &&
+      payloadOverride.promptText.length > 0
+        ? payloadOverride.promptText
+        : commentsForAgent
+          ? combinedText
+            ? `${commentsForAgent}\n\n${combinedText}`
+            : commentsForAgent
+          : combinedText;
+
+    const displayCombinedText = quoteBlock
+      ? displayTextAfterMacros
+        ? `${quoteBlock}\n\n${displayTextAfterMacros}`
+        : quoteBlock
+      : displayTextAfterMacros;
+
+    const displayText =
+      displayCombinedText ||
+      pendingAttachments
+        .map((a) =>
+          isImageAttachment(a)
+            ? `[Image: ${a.name ?? a.mimeType}]`
+            : `[File: ${a.name ?? a.mimeType}]`,
+        )
+        .join(" ");
+
+    const persistedUserContent =
+      fromQueue &&
+      typeof payloadOverride?.persistedUserContent === "string" &&
+      payloadOverride.persistedUserContent.length > 0
+        ? payloadOverride.persistedUserContent
+        : encodeBrowserCommentsForMessage(
+            pendingBrowserComments,
+            encodeDiffCommentsForMessage(
+              pendingDiffComments,
+              encodeChatBadgesForMessage(sentChatBadges, displayText),
+            ),
+          );
+
     const isTeamworkPlanningOrSynthesizing = Boolean(
       activeTeamworkRun &&
         (activeTeamworkRun.status === "planning" ||
@@ -3961,13 +4102,16 @@ export default function SessionView({
       !fromQueue &&
       !isTeamworkPlanningOrSynthesizing
     ) {
-      enqueuePendingMessage(session.id, {
+      const queueSessionId = session.id;
+      const queueInput: PendingMessageInput = {
         text,
+        persistedUserContent,
+        promptText: promptTextForAgent,
         attachments: pendingAttachments,
         quotedSnippets: pendingQuotes,
         browserComments: pendingBrowserComments,
         diffComments: pendingDiffComments,
-      });
+      };
       if (!usingOverride) {
         setInput("");
         setAttachments([]);
@@ -3982,10 +4126,24 @@ export default function SessionView({
         setMentionDismissed(false);
       }
       setError(null);
+      try {
+        const nextState = await apiEnqueuePendingMessage?.(
+          queueSessionId,
+          queueInput,
+        );
+        if (isPendingQueueStateResponse(nextState)) {
+          backendPendingQueueActiveRef.current = true;
+          replacePendingQueueState(queueSessionId, nextState);
+          return;
+        }
+      } catch {
+        // Fall back to local store when backend RPC is unavailable
+      }
+      enqueuePendingMessage(queueSessionId, queueInput);
       return;
     }
 
-    if (!fromQueue) {
+    if (!fromQueue && !backendPendingQueueActiveRef.current) {
       setPendingQueuePaused(session.id, false);
     }
 
@@ -4101,25 +4259,6 @@ export default function SessionView({
       return;
     }
 
-    const quoteBlock = pendingQuotes.map((q) => `> ${q}`).join("\n\n");
-    const combinedText = quoteBlock
-      ? text
-        ? `${quoteBlock}\n\n${text}`
-        : quoteBlock
-      : text;
-
-    const browserCommentsForAgent = formatBrowserCommentsForAgent(
-      pendingBrowserComments,
-    );
-    const diffCommentsForAgent = formatDiffCommentsForAgent(pendingDiffComments);
-    const commentsForAgent = [browserCommentsForAgent, diffCommentsForAgent]
-      .filter(Boolean)
-      .join("\n\n");
-    let promptTextForAgent = commentsForAgent
-      ? combinedText
-        ? `${commentsForAgent}\n\n${combinedText}`
-        : commentsForAgent
-      : combinedText;
     const browseMatch = text.match(/^\/(helix:browse|browse)(?:\s+(.+))?$/i);
     if (browseMatch) {
       const cmdName = browseMatch[1].toLowerCase();
@@ -4156,22 +4295,6 @@ export default function SessionView({
       promptTextForAgent = `Context from the parent conversation "${pendingParentContext.title}" (read-only background for this side question):\n\n${pendingParentContext.context}\n\nSide question:\n${promptTextForAgent}`;
       setPendingParentContext(null);
     }
-
-    const displayCombinedText = quoteBlock
-      ? displayTextAfterMacros
-        ? `${quoteBlock}\n\n${displayTextAfterMacros}`
-        : quoteBlock
-      : displayTextAfterMacros;
-
-    const displayText =
-      displayCombinedText ||
-      pendingAttachments
-        .map((a) =>
-          isImageAttachment(a)
-            ? `[Image: ${a.name ?? a.mimeType}]`
-            : `[File: ${a.name ?? a.mimeType}]`,
-        )
-        .join(" ");
 
     if (
       activeTeamworkRun &&
@@ -4211,16 +4334,9 @@ export default function SessionView({
       return;
     }
 
-    const persistedUserContent = encodeBrowserCommentsForMessage(
-      pendingBrowserComments,
-      encodeDiffCommentsForMessage(
-        pendingDiffComments,
-        encodeChatBadgesForMessage(sentChatBadges, displayText),
-      ),
-    );
-
     const turnSessionId = session.id;
     isLocalSendInFlightRef.current = true;
+    setIsLocalSendInFlight(true);
     let startedPromptTurn = false;
     let keepLoadingAfterDrop = false;
     let turnErrored = false;
@@ -4382,23 +4498,26 @@ export default function SessionView({
       }
     } finally {
       isLocalSendInFlightRef.current = false;
+      setIsLocalSendInFlight(false);
       if (startedPromptTurn && !keepLoadingAfterDrop) {
         isLoadingRef.current = false;
         setIsLoading(false);
         setPendingPermissions([]);
-        if (turnErrored) {
-          const q = getPendingQueueState(turnSessionId);
-          if (!q.priorityId && q.items.length > 0) {
-            setPendingQueuePaused(turnSessionId, true);
-          }
-        }
-        if (mountedRef.current && sessionIdRef.current === turnSessionId) {
-          const allowAutoDrain = !turnErrored;
-          queueMicrotask(() => {
-            if (mountedRef.current && sessionIdRef.current === turnSessionId) {
-              drainPendingRef.current({ allowAutoDrain });
+        if (!backendPendingQueueActiveRef.current) {
+          if (turnErrored) {
+            const q = getPendingQueueState(turnSessionId);
+            if (!q.priorityId && q.items.length > 0) {
+              setPendingQueuePaused(turnSessionId, true);
             }
-          });
+          }
+          if (mountedRef.current && sessionIdRef.current === turnSessionId) {
+            const allowAutoDrain = !turnErrored;
+            queueMicrotask(() => {
+              if (mountedRef.current && sessionIdRef.current === turnSessionId) {
+                drainPendingRef.current({ allowAutoDrain });
+              }
+            });
+          }
         }
       }
     }
@@ -4406,11 +4525,15 @@ export default function SessionView({
 
   drainPendingRef.current = ({ allowAutoDrain }) => {
     if (!mountedRef.current) return;
+    if (backendPendingQueueActiveRef.current) return;
     if (isLoadingRef.current || isLocalSendInFlightRef.current) return;
+    if (isConnectingAgent) return;
     const next = dequeueNextPendingMessage(session.id, { allowAutoDrain });
     if (!next) return;
     void send({
       text: next.text,
+      persistedUserContent: next.persistedUserContent ?? undefined,
+      promptText: next.promptText ?? undefined,
       attachments: next.attachments,
       quotedSnippets: next.quotedSnippets,
       browserComments: next.browserComments,
@@ -4419,14 +4542,84 @@ export default function SessionView({
     });
   };
 
-  const handleRemovePending = (id: string) => {
-    removePendingMessage(session.id, id);
+  useEffect(() => {
+    if (backendPendingQueueActiveRef.current) return;
+    if (liveStateHydratedSessionId !== session.id) return;
+    if (isLoading || isLocalSendInFlight || isConnectingAgent) return;
+    if (pendingCancelError) return;
+    if (pendingQueue.items.length === 0) return;
+    if (pendingQueue.paused && !pendingQueue.priorityId) return;
+
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      if (!mountedRef.current || sessionIdRef.current !== session.id) return;
+      if (backendPendingQueueActiveRef.current) return;
+      drainPendingRef.current({ allowAutoDrain: !pendingQueue.paused });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    session.id,
+    liveStateHydratedSessionId,
+    isLoading,
+    isLocalSendInFlight,
+    isConnectingAgent,
+    pendingCancelError,
+    pendingQueue.items.length,
+    pendingQueue.paused,
+    pendingQueue.priorityId,
+  ]);
+
+  const handleRemovePending = async (id: string) => {
+    const removeSessionId = session.id;
+    try {
+      const nextState = await apiRemovePendingMessage?.(removeSessionId, id);
+      if (isPendingQueueStateResponse(nextState)) {
+        backendPendingQueueActiveRef.current = true;
+        replacePendingQueueState(removeSessionId, nextState);
+        return;
+      }
+    } catch {
+      if (backendPendingQueueActiveRef.current) {
+        return;
+      }
+    }
+    removePendingMessage(removeSessionId, id);
   };
 
   const handleSendNow = async (id: string) => {
     if (isConnectingAgent) return;
     const sendNowSessionId = session.id;
     setPendingCancelError(null);
+    try {
+      const nextState = await apiSendPendingMessageNow?.(sendNowSessionId, id);
+      if (isPendingQueueStateResponse(nextState)) {
+        backendPendingQueueActiveRef.current = true;
+        replacePendingQueueState(sendNowSessionId, nextState);
+        return;
+      }
+    } catch (e) {
+      if (backendPendingQueueActiveRef.current) {
+        const errMsg = e instanceof Error ? e.message : String(e);
+        setPendingCancelError(errMsg);
+        setError(errMsg);
+        try {
+          const refreshed = await getPendingMessages?.(sendNowSessionId);
+          if (
+            mountedRef.current &&
+            sessionIdRef.current === sendNowSessionId &&
+            isPendingQueueStateResponse(refreshed)
+          ) {
+            replacePendingQueueState(sendNowSessionId, refreshed);
+          }
+        } catch {
+          setPendingPriorityMessage(sendNowSessionId, null);
+        }
+        return;
+      }
+    }
     const currentlyBusy =
       isLoadingRef.current || isLocalSendInFlightRef.current;
     if (!currentlyBusy) {
@@ -4434,6 +4627,8 @@ export default function SessionView({
       if (next) {
         void send({
           text: next.text,
+          persistedUserContent: next.persistedUserContent ?? undefined,
+          promptText: next.promptText ?? undefined,
           attachments: next.attachments,
           quotedSnippets: next.quotedSnippets,
           browserComments: next.browserComments,
@@ -4541,12 +4736,26 @@ export default function SessionView({
 
   const handleStop = async () => {
     const stopSessionId = session.id;
-    setPendingQueuePaused(stopSessionId, true);
-    setPendingPriorityMessage(stopSessionId, null);
     setPendingCancelError(null);
     if (sendNowWatchdogRef.current) {
       clearTimeout(sendNowWatchdogRef.current);
       sendNowWatchdogRef.current = null;
+    }
+    if (backendPendingQueueActiveRef.current) {
+      try {
+        const pausedState = await apiSetPendingQueuePaused?.(
+          stopSessionId,
+          true,
+        );
+        if (isPendingQueueStateResponse(pausedState)) {
+          replacePendingQueueState(stopSessionId, pausedState);
+        }
+      } catch {
+        // cancelPrompt below will also pause the backend queue
+      }
+    } else {
+      setPendingQueuePaused(stopSessionId, true);
+      setPendingPriorityMessage(stopSessionId, null);
     }
     try {
       await cancelPrompt(stopSessionId);

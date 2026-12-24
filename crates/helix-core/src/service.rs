@@ -208,6 +208,7 @@ pub struct AcpSessionManager {
     pub notifications_mcp:
         TokioMutex<Option<Arc<crate::notifications::mcp::NotificationsMcpServer>>>,
     pub provider_quota: Arc<crate::provider_quota::ProviderQuotaService>,
+    pub pending_messages: Arc<crate::pending_messages::PendingMessageStore>,
 }
 
 impl Default for AcpSessionManager {
@@ -264,6 +265,7 @@ impl Default for AcpSessionManager {
             mcp_oauth_proxy: TokioMutex::new(None),
             notifications_mcp: TokioMutex::new(None),
             provider_quota: Arc::new(crate::provider_quota::ProviderQuotaService::default()),
+            pending_messages: Arc::new(crate::pending_messages::PendingMessageStore::default()),
         }
     }
 }
@@ -1493,6 +1495,7 @@ pub async fn delete_session(
         acp_manager.session_connect_locks.lock().await.remove(child_id);
         acp_manager.clear_session_logs(child_id);
         acp_manager.clear_session_memory_versions(child_id);
+        acp_manager.pending_messages.clear_session(child_id);
         acp_manager.pty_manager.close_for_session(child_id);
     }
 
@@ -1516,6 +1519,7 @@ pub async fn delete_session(
     acp_manager.session_connect_locks.lock().await.remove(&id);
     acp_manager.clear_session_logs(&id);
     acp_manager.clear_session_memory_versions(&id);
+    acp_manager.pending_messages.clear_session(&id);
 
     let mut deleted_session_ids = vec![id.clone()];
     for (child_id,) in &child_ids {
@@ -4534,6 +4538,13 @@ pub async fn cancel_prompt_for_session(
     acp_manager: &AcpSessionManager,
     session_id: String,
 ) -> Result<(), String> {
+    if !acp_manager.pending_messages.has_priority(&session_id) {
+        let (changed, state) = acp_manager.pending_messages.set_paused(&session_id, true);
+        if changed {
+            emit_pending_messages_updated(sink.as_ref(), &session_id, state, false, None);
+        }
+    }
+
     let cleared_perms = acp_manager
         .clear_pending_permissions_for_sessions(&[session_id.clone()])
         .await;
@@ -5739,6 +5750,368 @@ pub async fn switch_session_context(
     })
 }
 
+#[derive(Debug, Clone, Copy)]
+struct TurnCompletion {
+    cancelled: bool,
+}
+
+struct PendingDispatchGuard {
+    store: Arc<crate::pending_messages::PendingMessageStore>,
+    session_id: String,
+    released: bool,
+}
+
+impl Drop for PendingDispatchGuard {
+    fn drop(&mut self) {
+        if !self.released {
+            self.store.release_dispatching(&self.session_id);
+        }
+    }
+}
+
+fn emit_pending_messages_updated(
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+    state: crate::pending_messages::PendingQueueState,
+    dispatched: bool,
+    dispatched_message_id: Option<String>,
+) {
+    emit_event(
+        sink,
+        crate::pending_messages::PENDING_MESSAGES_UPDATED_EVENT,
+        crate::pending_messages::PendingMessagesUpdatedEvent::from_state(
+            session_id.to_string(),
+            state,
+            dispatched,
+            dispatched_message_id,
+        ),
+    );
+}
+
+async fn is_session_busy(acp_manager: &AcpSessionManager, session_id: &str) -> bool {
+    if acp_manager.pending_messages.is_dispatching(session_id) {
+        return true;
+    }
+    if acp_manager
+        .active_turns
+        .lock()
+        .map(|m| m.contains_key(session_id))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let prompt_lock = {
+        let locks = acp_manager.session_prompt_locks.lock().await;
+        locks.get(session_id).cloned()
+    };
+    if let Some(lock) = prompt_lock {
+        if lock.try_lock().is_err() {
+            return true;
+        }
+    }
+    false
+}
+
+fn spawn_pending_message_drain_loop(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    session_id: String,
+    first_message: crate::pending_messages::PendingMessage,
+) {
+    tokio::spawn(async move {
+        let mut dispatch_guard = PendingDispatchGuard {
+            store: Arc::clone(&acp_manager.pending_messages),
+            session_id: session_id.clone(),
+            released: false,
+        };
+
+        let mut current = Some(first_message);
+        while let Some(msg) = current {
+            let persisted_content = msg.effective_persisted_user_content();
+            let prompt_text = msg.effective_prompt_text();
+            let attachments_opt = if msg.attachments.is_empty() {
+                None
+            } else {
+                Some(msg.attachments.clone())
+            };
+
+            if let Err(err) = create_message_with_store(
+                &db,
+                &acp_manager,
+                session_id.clone(),
+                "user".to_string(),
+                persisted_content,
+                attachments_opt.clone(),
+            )
+            .await
+            {
+                emit_console(
+                    sink.as_ref(),
+                    Some(&acp_manager.session_console_logs),
+                    &session_id,
+                    "stderr",
+                    None,
+                    format!("Failed to persist queued user message: {}", err),
+                );
+                let (changed, state) = acp_manager.pending_messages.set_paused(&session_id, true);
+                if changed {
+                    emit_pending_messages_updated(sink.as_ref(), &session_id, state, false, None);
+                }
+                break;
+            }
+
+            let state_after_dequeue = acp_manager.pending_messages.get(&session_id);
+            emit_pending_messages_updated(
+                sink.as_ref(),
+                &session_id,
+                state_after_dequeue,
+                true,
+                Some(msg.id.clone()),
+            );
+
+            let outcome = send_prompt_inner(
+                sink.clone(),
+                &db,
+                &acp_manager,
+                session_id.clone(),
+                prompt_text,
+                attachments_opt,
+                true,
+            )
+            .await;
+
+            let turn_succeeded = match &outcome {
+                Ok(completion) => !completion.cancelled,
+                Err(err) => {
+                    emit_console(
+                        sink.as_ref(),
+                        Some(&acp_manager.session_console_logs),
+                        &session_id,
+                        "stderr",
+                        None,
+                        format!("Queued prompt turn failed: {}", err),
+                    );
+                    false
+                }
+            };
+
+            let (next_msg, next_state, changed) = acp_manager.pending_messages.post_turn_transition(
+                &session_id,
+                turn_succeeded,
+                true,
+            );
+            if next_msg.is_none() {
+                dispatch_guard.released = true;
+                if changed {
+                    emit_pending_messages_updated(
+                        sink.as_ref(),
+                        &session_id,
+                        next_state,
+                        false,
+                        None,
+                    );
+                }
+            }
+            current = next_msg;
+        }
+    });
+}
+
+fn handle_post_turn_pending_queue(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    session_id: String,
+    outcome: &Result<TurnCompletion, String>,
+) {
+    let turn_succeeded = matches!(outcome, Ok(TurnCompletion { cancelled: false }));
+    let (next_msg, next_state, changed) =
+        acp_manager
+            .pending_messages
+            .post_turn_transition(&session_id, turn_succeeded, false);
+
+    if let Some(msg) = next_msg {
+        spawn_pending_message_drain_loop(sink, db, acp_manager, session_id, msg);
+    } else if changed {
+        emit_pending_messages_updated(sink.as_ref(), &session_id, next_state, false, None);
+    }
+}
+
+pub fn get_pending_messages(
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> crate::pending_messages::PendingQueueState {
+    acp_manager.pending_messages.get(&session_id)
+}
+
+pub async fn enqueue_pending_message(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: String,
+    input: crate::pending_messages::PendingMessageInput,
+) -> Result<crate::pending_messages::PendingQueueState, String> {
+    let (_msg, state_after_enqueue) = acp_manager.pending_messages.enqueue(&session_id, input);
+    emit_pending_messages_updated(
+        sink.as_ref(),
+        &session_id,
+        state_after_enqueue.clone(),
+        false,
+        None,
+    );
+
+    if !state_after_enqueue.paused && !is_session_busy(acp_manager, &session_id).await {
+        let (next_msg, next_state, _changed) = acp_manager
+            .pending_messages
+            .try_claim_dispatch_next(&session_id, true);
+        if let Some(msg) = next_msg {
+            spawn_pending_message_drain_loop(
+                sink,
+                db.clone(),
+                Arc::clone(acp_manager),
+                session_id,
+                msg,
+            );
+            return Ok(next_state);
+        }
+    }
+
+    Ok(acp_manager.pending_messages.get(&session_id))
+}
+
+pub fn remove_pending_message(
+    sink: Option<Arc<dyn EventSink>>,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    message_id: String,
+) -> Result<crate::pending_messages::PendingQueueState, String> {
+    let (removed, state) = acp_manager
+        .pending_messages
+        .remove(&session_id, &message_id);
+    if removed {
+        emit_pending_messages_updated(sink.as_ref(), &session_id, state.clone(), false, None);
+    }
+    Ok(state)
+}
+
+pub async fn set_pending_queue_paused(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: String,
+    paused: bool,
+) -> Result<crate::pending_messages::PendingQueueState, String> {
+    let (changed, state) = acp_manager
+        .pending_messages
+        .set_paused(&session_id, paused);
+    if changed {
+        emit_pending_messages_updated(sink.as_ref(), &session_id, state.clone(), false, None);
+    }
+
+    if !paused && !state.items.is_empty() && !is_session_busy(acp_manager, &session_id).await {
+        let (next_msg, next_state, _changed) = acp_manager
+            .pending_messages
+            .try_claim_dispatch_next(&session_id, true);
+        if let Some(msg) = next_msg {
+            spawn_pending_message_drain_loop(
+                sink,
+                db.clone(),
+                Arc::clone(acp_manager),
+                session_id,
+                msg,
+            );
+            return Ok(next_state);
+        }
+    }
+
+    Ok(acp_manager.pending_messages.get(&session_id))
+}
+
+pub async fn send_pending_message_now(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: String,
+    message_id: String,
+) -> Result<crate::pending_messages::PendingQueueState, String> {
+    let current = acp_manager.pending_messages.get(&session_id);
+    if !current.items.iter().any(|item| item.id == message_id) {
+        return Ok(current);
+    }
+
+    if !is_session_busy(acp_manager, &session_id).await {
+        let (claimed, next_state) = acp_manager
+            .pending_messages
+            .try_claim_dispatch_by_id(&session_id, &message_id);
+        if let Some(msg) = claimed {
+            emit_pending_messages_updated(
+                sink.as_ref(),
+                &session_id,
+                next_state.clone(),
+                false,
+                None,
+            );
+            spawn_pending_message_drain_loop(
+                sink,
+                db.clone(),
+                Arc::clone(acp_manager),
+                session_id,
+                msg,
+            );
+            return Ok(next_state);
+        }
+    }
+
+    let (ok, state_with_priority) = acp_manager
+        .pending_messages
+        .set_priority(&session_id, Some(&message_id));
+    if !ok {
+        return Ok(state_with_priority);
+    }
+    emit_pending_messages_updated(
+        sink.as_ref(),
+        &session_id,
+        state_with_priority,
+        false,
+        None,
+    );
+
+    if let Err(err) =
+        cancel_prompt_for_session(sink.clone(), Some(db), acp_manager, session_id.clone()).await
+    {
+        let (_cleared, cleared_state) = acp_manager.pending_messages.set_priority(&session_id, None);
+        emit_pending_messages_updated(sink.as_ref(), &session_id, cleared_state, false, None);
+        return Err(err);
+    }
+
+    // If the active turn already finished before/during cancel, dispatch the priority item now.
+    if !is_session_busy(acp_manager, &session_id).await {
+        let (claimed, next_state) = acp_manager
+            .pending_messages
+            .try_claim_dispatch_by_id(&session_id, &message_id);
+        if let Some(msg) = claimed {
+            emit_pending_messages_updated(
+                sink.as_ref(),
+                &session_id,
+                next_state.clone(),
+                false,
+                None,
+            );
+            spawn_pending_message_drain_loop(
+                sink,
+                db.clone(),
+                Arc::clone(acp_manager),
+                session_id,
+                msg,
+            );
+            return Ok(next_state);
+        }
+    }
+
+    Ok(acp_manager.pending_messages.get(&session_id))
+}
+
 pub async fn send_prompt(
     sink: Option<Arc<dyn EventSink>>,
     db: &Db,
@@ -5747,7 +6120,26 @@ pub async fn send_prompt(
     content: String,
     attachments: Option<Vec<PromptAttachment>>,
 ) -> Result<(), String> {
-    send_prompt_inner(sink, db, acp_manager, session_id, content, attachments, true).await
+    let outcome = send_prompt_inner(
+        sink.clone(),
+        db,
+        acp_manager,
+        session_id.clone(),
+        content,
+        attachments,
+        true,
+    )
+    .await;
+
+    handle_post_turn_pending_queue(
+        sink,
+        db.clone(),
+        Arc::clone(acp_manager),
+        session_id,
+        &outcome,
+    );
+
+    outcome.map(|_| ())
 }
 
 /// Sends a prompt directly through the local ACP session, bypassing remote-bound
@@ -5771,6 +6163,7 @@ pub async fn send_local_prompt(
         false,
     )
     .await
+    .map(|_| ())
 }
 
 async fn send_prompt_inner(
@@ -5781,7 +6174,7 @@ async fn send_prompt_inner(
     content: String,
     attachments: Option<Vec<PromptAttachment>>,
     allow_remote_routing: bool,
-) -> Result<(), String> {
+) -> Result<TurnCompletion, String> {
     let prompt_lock = {
         let mut locks = acp_manager.session_prompt_locks.lock().await;
         locks
@@ -5800,7 +6193,7 @@ async fn send_prompt_inner(
             .filter(|s| !s.is_empty())
             .is_some()
     {
-        return crate::worker::remote_session::send_remote_bound_prompt(
+        let cancelled = crate::worker::remote_session::send_remote_bound_prompt_with_outcome(
             sink,
             db,
             acp_manager,
@@ -5808,7 +6201,8 @@ async fn send_prompt_inner(
             content,
             attachments,
         )
-        .await;
+        .await?;
+        return Ok(TurnCompletion { cancelled });
     }
     if let Some(ref s) = sink {
         if let Some(ref srv) = *acp_manager.app_control_mcp.lock().await {
@@ -7795,6 +8189,8 @@ async fn send_prompt_inner(
 
     drop(active_turn_guard);
 
+    let was_cancelled = stop_reason.eq_ignore_ascii_case("cancelled");
+
     emit_event(
         sink.as_ref(),
         "prompt-update",
@@ -7810,7 +8206,9 @@ async fn send_prompt_inner(
         },
     );
 
-    Ok(())
+    Ok(TurnCompletion {
+        cancelled: was_cancelled,
+    })
 }
 
 pub fn is_default_session_title(title: &str) -> bool {

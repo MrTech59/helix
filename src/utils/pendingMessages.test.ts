@@ -6,6 +6,7 @@ import {
   enqueuePendingMessage,
   getPendingQueueState,
   removePendingMessage,
+  replacePendingQueueState,
   setPendingPriorityMessage,
   setPendingQueuePaused,
 } from "./pendingMessages";
@@ -87,5 +88,55 @@ describe("pendingMessages store", () => {
     expect(popped?.id).toBe(b.id);
     expect(getPendingQueueState("s1").paused).toBe(false);
     expect(getPendingQueueState("s1").items.map((m) => m.id)).toEqual([a.id]);
+  });
+
+  it("replaces and normalizes per-session queue state from backend payloads", () => {
+    enqueuePendingMessage("s1", { text: "stale local item" });
+
+    replacePendingQueueState("s1", {
+      items: [
+        {
+          id: "backend-1",
+          text: "From backend",
+          persistedUserContent: "Persisted backend",
+          promptText: "Prompt backend",
+          attachments: [],
+          quotedSnippets: [],
+          browserComments: [],
+          diffComments: [],
+          createdAt: 1700000000000,
+        },
+      ],
+      paused: true,
+      priorityId: "backend-1",
+    });
+
+    const synced = getPendingQueueState("s1");
+    expect(synced.items).toHaveLength(1);
+    expect(synced.items[0].id).toBe("backend-1");
+    expect(synced.items[0].persistedUserContent).toBe("Persisted backend");
+    expect(synced.items[0].promptText).toBe("Prompt backend");
+    expect(synced.paused).toBe(true);
+    expect(synced.priorityId).toBe("backend-1");
+
+    // Stale priorityId not matching any item is cleared
+    replacePendingQueueState("s1", {
+      items: synced.items,
+      paused: false,
+      priorityId: "missing-id",
+    });
+    expect(getPendingQueueState("s1").priorityId).toBeNull();
+
+    // Empty items clears paused flag
+    replacePendingQueueState("s1", {
+      items: [],
+      paused: true,
+      priorityId: null,
+    });
+    expect(getPendingQueueState("s1")).toEqual({
+      items: [],
+      paused: false,
+      priorityId: null,
+    });
   });
 });

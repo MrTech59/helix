@@ -203,6 +203,10 @@ import type {
   CheckpointRestoreResult,
 } from "./types";
 import type { SessionStats } from "./utils/sessionStats";
+import type {
+  PendingMessageInput,
+  PendingQueueState,
+} from "./utils/pendingMessages";
 import type { AppearanceSettings, CustomTheme } from "./themes";
 import type { AppSettings } from "./settings";
 
@@ -672,6 +676,35 @@ export const getSessionLiveState = (
   sessionId: string,
 ): Promise<SessionLiveState | null> =>
   invoke("get_session_live_state", { sessionId });
+
+export const getPendingMessages = (
+  sessionId: string,
+): Promise<PendingQueueState> =>
+  invoke("get_pending_messages", { sessionId });
+
+export const enqueuePendingMessage = (
+  sessionId: string,
+  input: PendingMessageInput,
+): Promise<PendingQueueState> =>
+  invoke("enqueue_pending_message", { sessionId, input });
+
+export const removePendingMessage = (
+  sessionId: string,
+  messageId: string,
+): Promise<PendingQueueState> =>
+  invoke("remove_pending_message", { sessionId, messageId });
+
+export const sendPendingMessageNow = (
+  sessionId: string,
+  messageId: string,
+): Promise<PendingQueueState> =>
+  invoke("send_pending_message_now", { sessionId, messageId });
+
+export const setPendingQueuePaused = (
+  sessionId: string,
+  paused: boolean,
+): Promise<PendingQueueState> =>
+  invoke("set_pending_queue_paused", { sessionId, paused });
 
 export const listActiveSessions = (): Promise<ActiveSessionsSummary> =>
   invoke("list_active_sessions");

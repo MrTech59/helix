@@ -6,6 +6,8 @@ import type { DiffLineComment } from "./diffComments";
 export interface PendingMessage {
   id: string;
   text: string;
+  persistedUserContent?: string | null;
+  promptText?: string | null;
   attachments: PromptAttachment[];
   quotedSnippets: string[];
   browserComments: BrowserElementComment[];
@@ -15,6 +17,8 @@ export interface PendingMessage {
 
 export interface PendingMessageInput {
   text: string;
+  persistedUserContent?: string | null;
+  promptText?: string | null;
   attachments?: PromptAttachment[];
   quotedSnippets?: string[];
   browserComments?: BrowserElementComment[];
@@ -25,6 +29,15 @@ export interface PendingQueueState {
   items: PendingMessage[];
   paused: boolean;
   priorityId: string | null;
+}
+
+export interface PendingMessagesUpdatedEvent {
+  sessionId: string;
+  items: PendingMessage[];
+  paused: boolean;
+  priorityId: string | null;
+  dispatched?: boolean;
+  dispatchedMessageId?: string | null;
 }
 
 const EMPTY_STATE: PendingQueueState = Object.freeze({
@@ -58,6 +71,53 @@ function setQueueState(sessionId: string, next: PendingQueueState): void {
     queues.set(sessionId, next);
   }
   notify(sessionId);
+}
+
+function normalizePendingMessage(msg: PendingMessage): PendingMessage {
+  return {
+    ...msg,
+    text: typeof msg.text === "string" ? msg.text : "",
+    ...(msg.persistedUserContent !== undefined
+      ? { persistedUserContent: msg.persistedUserContent }
+      : {}),
+    ...(msg.promptText !== undefined ? { promptText: msg.promptText } : {}),
+    attachments: Array.isArray(msg.attachments) ? [...msg.attachments] : [],
+    quotedSnippets: Array.isArray(msg.quotedSnippets)
+      ? [...msg.quotedSnippets]
+      : [],
+    browserComments: Array.isArray(msg.browserComments)
+      ? [...msg.browserComments]
+      : [],
+    diffComments: Array.isArray(msg.diffComments) ? [...msg.diffComments] : [],
+    createdAt:
+      typeof msg.createdAt === "number" && Number.isFinite(msg.createdAt)
+        ? msg.createdAt
+        : Date.now(),
+  };
+}
+
+export function replacePendingQueueState(
+  sessionId: string,
+  state: PendingQueueState | null | undefined,
+): void {
+  if (!state) {
+    setQueueState(sessionId, EMPTY_STATE);
+    return;
+  }
+  const items = Array.isArray(state.items)
+    ? state.items.map(normalizePendingMessage)
+    : [];
+  const paused = items.length === 0 ? false : Boolean(state.paused);
+  const priorityId =
+    typeof state.priorityId === "string" &&
+    items.some((item) => item.id === state.priorityId)
+      ? state.priorityId
+      : null;
+  setQueueState(sessionId, {
+    items,
+    paused,
+    priorityId,
+  });
 }
 
 export function getPendingQueueState(sessionId: string): PendingQueueState {
@@ -100,6 +160,10 @@ export function enqueuePendingMessage(
   const message: PendingMessage = {
     id: createPendingId(),
     text: input.text,
+    ...(input.persistedUserContent !== undefined
+      ? { persistedUserContent: input.persistedUserContent }
+      : {}),
+    ...(input.promptText !== undefined ? { promptText: input.promptText } : {}),
     attachments: input.attachments ? [...input.attachments] : [],
     quotedSnippets: input.quotedSnippets ? [...input.quotedSnippets] : [],
     browserComments: input.browserComments ? [...input.browserComments] : [],
