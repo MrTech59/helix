@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   Archive,
   Check,
@@ -6,7 +7,9 @@ import {
   Copy,
   FileText,
   Globe,
+  Loader2,
   Pencil,
+  RefreshCw,
   Scissors,
   Search,
   Terminal,
@@ -15,6 +18,11 @@ import {
 import { cn } from "../lib/utils";
 import type { ToolCallState } from "../types";
 import { useStabilizedLiveActive } from "../utils/stabilizeLiveStatus";
+import {
+  collapseConsecutiveToolCalls,
+  getPrimaryActiveToolCalls,
+  isPollingToolCall,
+} from "../utils/toolCallGrouping";
 
 const TOOL_TRUNCATED_MARKER = "... [truncated]";
 
@@ -201,9 +209,13 @@ function ToolCallRow({
   onToggle,
   nested = false,
   workingDir,
-}: ToolCallRowProps) {
-  const { isSuccess, badgeClass } = getToolStatusMeta(tc.status);
+  showStatusBadge = true,
+}: ToolCallRowProps & { showStatusBadge?: boolean }) {
+  const { isSuccess, isFailure, isActive, badgeClass } = getToolStatusMeta(
+    tc.status,
+  );
   const isTerminal = isTerminalToolCall(tc);
+  const isPolling = isPollingToolCall(tc);
   const label = formatToolCallLabel(tc, workingDir);
   const isPruned = Boolean(tc.pruned);
   const commandState = stripToolTruncationMarker(tc.command);
@@ -213,7 +225,12 @@ function ToolCallRow({
     commandState.isTruncated || outputState.isTruncated || titleTruncated;
 
   return (
-    <div>
+    <div
+      className={cn(
+        isActive && nested && "bg-primary/[0.06]",
+        isPolling && !isActive && !isFailure && nested && "opacity-75",
+      )}
+    >
       <button
         type="button"
         aria-expanded={isExpanded}
@@ -229,8 +246,21 @@ function ToolCallRow({
           ) : (
             <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
           )}
-          <ToolKindIcon tc={tc} />
-          <span className="font-mono truncate">{label}</span>
+          {isActive ? (
+            <Loader2 className="h-3.5 w-3.5 text-primary animate-spin shrink-0" />
+          ) : isPolling ? (
+            <RefreshCw className="h-3 w-3 text-muted-foreground shrink-0" />
+          ) : (
+            <ToolKindIcon tc={tc} />
+          )}
+          <span
+            className={cn(
+              "font-mono truncate",
+              isActive && "font-medium text-foreground",
+            )}
+          >
+            {label}
+          </span>
           {tc.kind && (
             <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground shrink-0">
               {tc.kind}
@@ -254,24 +284,25 @@ function ToolCallRow({
             </span>
           ) : null}
         </span>
-        {nested && isSuccess ? (
-          <span
-            title={tc.status}
-            aria-label={tc.status}
-            className="inline-flex items-center justify-center text-emerald-600 dark:text-emerald-400/80 shrink-0 pr-1"
-          >
-            <Check className="h-3.5 w-3.5" />
-          </span>
-        ) : (
-          <span
-            className={cn(
-              "px-2 py-0.5 rounded border text-[11px] font-medium shrink-0",
-              badgeClass,
-            )}
-          >
-            {tc.status}
-          </span>
-        )}
+        {showStatusBadge &&
+          (nested && isSuccess ? (
+            <span
+              title={tc.status}
+              aria-label={tc.status}
+              className="inline-flex items-center justify-center text-emerald-600 dark:text-emerald-400/80 shrink-0 pr-1"
+            >
+              <Check className="h-3.5 w-3.5" />
+            </span>
+          ) : (
+            <span
+              className={cn(
+                "px-2 py-0.5 rounded border text-[11px] font-medium shrink-0",
+                badgeClass,
+              )}
+            >
+              {tc.status}
+            </span>
+          ))}
       </button>
       {isExpanded && (
         <div
@@ -372,6 +403,97 @@ function ToolCallRow({
   );
 }
 
+function CollapsedRepeatGroupRow({
+  label,
+  isPolling,
+  items,
+  activeCount,
+  failedCount,
+  expandedItems,
+  onToggleItem,
+  workingDir,
+}: {
+  label: string;
+  isPolling: boolean;
+  items: ToolCallGroupItem[];
+  activeCount: number;
+  failedCount: number;
+  expandedItems: Record<string, boolean>;
+  onToggleItem: (itemKey: string) => void;
+  workingDir?: string | null;
+}) {
+  const [expanded, setExpanded] = useState(false);
+
+  return (
+    <div className={cn(isPolling && activeCount === 0 && failedCount === 0 && "opacity-75")}>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+        className="w-full flex items-center justify-between gap-2 pl-6 pr-3 py-1.5 hover:bg-accent/50 transition-colors text-left"
+      >
+        <span className="flex items-center gap-1.5 min-w-0">
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+          )}
+          {activeCount > 0 ? (
+            <Loader2 className="h-3.5 w-3.5 text-primary animate-spin shrink-0" />
+          ) : (
+            <RefreshCw className="h-3 w-3 text-muted-foreground shrink-0" />
+          )}
+          <span className="font-mono truncate text-muted-foreground">
+            {label}
+          </span>
+          <span
+            title={
+              isPolling
+                ? `${items.length} consecutive status checks`
+                : `${items.length} consecutive repeated calls`
+            }
+            className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-medium shrink-0 tabular-nums"
+          >
+            ×{items.length}
+          </span>
+        </span>
+        {activeCount > 0 ? (
+          <span className="px-2 py-0.5 rounded border text-[11px] font-medium shrink-0 bg-primary/15 text-primary border-primary/30 animate-pulse">
+            checking
+          </span>
+        ) : failedCount > 0 ? (
+          <span className="px-2 py-0.5 rounded border text-[11px] font-medium shrink-0 bg-destructive/15 text-destructive border-destructive/30">
+            {failedCount} failed
+          </span>
+        ) : (
+          <span
+            title="completed"
+            aria-label="completed"
+            className="inline-flex items-center justify-center text-emerald-600 dark:text-emerald-400/80 shrink-0 pr-1"
+          >
+            <Check className="h-3.5 w-3.5" />
+          </span>
+        )}
+      </button>
+      {expanded && (
+        <div className="border-t border-border/50 divide-y divide-border/40 bg-muted/15 pl-3">
+          {items.map((item) => (
+            <ToolCallRow
+              key={item.key}
+              tc={item.toolCall}
+              itemKey={item.key}
+              isExpanded={!!expandedItems[item.key]}
+              onToggle={onToggleItem}
+              nested
+              workingDir={workingDir}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ToolCallGroup({
   items,
   groupKey,
@@ -426,6 +548,16 @@ export function ToolCallGroup({
   }
 
   const currentTc = currentItem.toolCall;
+  const primaryActiveItems = getPrimaryActiveToolCalls(
+    items,
+    (item) => item.toolCall,
+  );
+  const collapsedEntries = collapseConsecutiveToolCalls(
+    items,
+    (item) => item.toolCall,
+    (tc) => formatToolCallLabel(tc, workingDir),
+    (item) => item.key,
+  );
 
   let summaryStatusText: string;
   let summaryBadgeClass: string;
@@ -499,12 +631,12 @@ export function ToolCallGroup({
           {summaryStatusText}
         </span>
       </button>
-      {isGroupExpanded && (
+      {!isGroupExpanded && effectiveActive && primaryActiveItems.length > 0 && (
         <div
-          data-testid="tool-call-group-list"
-          className="border-t border-border/60 divide-y divide-border/50 bg-background/30 max-h-[21rem] overflow-y-auto overscroll-contain"
+          data-testid="tool-call-group-active-preview"
+          className="border-t border-primary/20 divide-y divide-border/50 bg-primary/[0.04]"
         >
-          {items.map((item) => (
+          {primaryActiveItems.slice(0, 2).map((item) => (
             <ToolCallRow
               key={item.key}
               tc={item.toolCall}
@@ -513,8 +645,46 @@ export function ToolCallGroup({
               onToggle={onToggleItem}
               nested
               workingDir={workingDir}
+              showStatusBadge={false}
             />
           ))}
+          {primaryActiveItems.length > 2 && (
+            <div className="pl-6 pr-3 py-1 text-[10px] text-muted-foreground">
+              +{primaryActiveItems.length - 2} more running
+            </div>
+          )}
+        </div>
+      )}
+      {isGroupExpanded && (
+        <div
+          data-testid="tool-call-group-list"
+          className="border-t border-border/60 divide-y divide-border/50 bg-background/30 max-h-[21rem] overflow-y-auto overscroll-contain"
+        >
+          {collapsedEntries.map((entry) =>
+            entry.kind === "single" ? (
+              <ToolCallRow
+                key={entry.item.key}
+                tc={entry.item.toolCall}
+                itemKey={entry.item.key}
+                isExpanded={!!expandedItems[entry.item.key]}
+                onToggle={onToggleItem}
+                nested
+                workingDir={workingDir}
+              />
+            ) : (
+              <CollapsedRepeatGroupRow
+                key={entry.groupKey}
+                label={entry.label}
+                isPolling={entry.isPolling}
+                items={entry.items}
+                activeCount={entry.activeCount}
+                failedCount={entry.failedCount}
+                expandedItems={expandedItems}
+                onToggleItem={onToggleItem}
+                workingDir={workingDir}
+              />
+            ),
+          )}
         </div>
       )}
     </div>

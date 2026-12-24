@@ -11,6 +11,7 @@ import {
   FileCode2,
   FileDiff,
   Loader2,
+  RefreshCw,
   RotateCcw,
   Terminal,
   Wrench,
@@ -43,6 +44,12 @@ import {
   isFileToolCall,
   subscribeWorkerStreamStore,
 } from "./workerStreamStore";
+import {
+  collapseConsecutiveToolCalls,
+  getPrimaryActiveToolCalls,
+  isPollingToolCall,
+  isToolCallActive,
+} from "../../utils/toolCallGrouping";
 
 interface TeamworkWorkerStreamProps {
   task: TeamworkTask;
@@ -281,8 +288,20 @@ function ToolCallItem({
     );
   }
 
+  const isActive = isToolCallActive(status) && taskStatus === "in_progress";
+  const isPolling = isPollingToolCall(tc);
+
   return (
-    <div className="rounded-lg border border-border/80 bg-card/50 text-[11px] overflow-hidden">
+    <div
+      className={cn(
+        "rounded-lg border text-[11px] overflow-hidden",
+        isActive
+          ? "border-primary/40 bg-primary/[0.06]"
+          : isPolling && !isFailed
+            ? "border-border/60 bg-card/30 opacity-75"
+            : "border-border/80 bg-card/50",
+      )}
+    >
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
@@ -300,8 +319,21 @@ function ToolCallItem({
           ) : (
             <Clock className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
           )}
-          <Wrench className="h-3 w-3 text-muted-foreground shrink-0" />
-          <span className="font-medium text-foreground truncate">
+          {isPolling ? (
+            <RefreshCw className="h-3 w-3 text-muted-foreground shrink-0" />
+          ) : (
+            <Wrench className="h-3 w-3 text-muted-foreground shrink-0" />
+          )}
+          <span
+            className={cn(
+              "truncate",
+              isActive
+                ? "font-semibold text-foreground"
+                : isPolling
+                  ? "font-medium text-muted-foreground"
+                  : "font-medium text-foreground",
+            )}
+          >
             {tc.title || tc.name || "Tool call"}
           </span>
         </div>
@@ -335,6 +367,96 @@ function ToolCallItem({
   );
 }
 
+function CollapsedToolCallGroup({
+  label,
+  isPolling,
+  items,
+  activeCount,
+  failedCount,
+  taskStatus,
+  workspaceDir,
+  onOpenWorkspaceFile,
+}: {
+  label: string;
+  isPolling: boolean;
+  items: Array<{ key: string; tc: ToolCallState }>;
+  activeCount: number;
+  failedCount: number;
+  taskStatus?: string;
+  workspaceDir?: string | null;
+  onOpenWorkspaceFile?: (path: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const isGroupActive = activeCount > 0 && taskStatus === "in_progress";
+
+  return (
+    <div
+      className={cn(
+        "rounded-lg border text-[11px] overflow-hidden",
+        isGroupActive
+          ? "border-primary/30 bg-card/40"
+          : isPolling && failedCount === 0
+            ? "border-border/60 bg-card/30 opacity-80"
+            : "border-border/80 bg-card/40",
+      )}
+    >
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-muted/40 transition-colors text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          {isGroupActive ? (
+            <Loader2 className="h-3.5 w-3.5 text-primary animate-spin shrink-0" />
+          ) : failedCount > 0 ? (
+            <XCircle className="h-3.5 w-3.5 text-destructive shrink-0" />
+          ) : (
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500/80 shrink-0" />
+          )}
+          <RefreshCw className="h-3 w-3 text-muted-foreground shrink-0" />
+          <span className="font-medium text-muted-foreground truncate">
+            {label}
+          </span>
+          <span
+            title={
+              isPolling
+                ? `${items.length} consecutive status checks`
+                : `${items.length} consecutive repeated calls`
+            }
+            className="px-1.5 py-0 rounded bg-muted text-muted-foreground text-[10px] font-medium shrink-0 tabular-nums"
+          >
+            ×{items.length}
+          </span>
+          {failedCount > 0 && (
+            <span className="px-1.5 py-0 rounded bg-destructive/15 text-destructive text-[10px] font-medium shrink-0 tabular-nums">
+              {failedCount} failed
+            </span>
+          )}
+        </div>
+        {expanded ? (
+          <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+        )}
+      </button>
+      {expanded && (
+        <div className="border-t border-border/60 p-1.5 space-y-1 bg-background/50 max-h-64 overflow-y-auto">
+          {items.map((item) => (
+            <ToolCallItem
+              key={item.key}
+              tc={item.tc}
+              taskStatus={taskStatus}
+              workspaceDir={workspaceDir}
+              onOpenWorkspaceFile={onOpenWorkspaceFile}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function TeamworkWorkerStream({
   task,
   taskStats,
@@ -352,6 +474,7 @@ export default function TeamworkWorkerStream({
     liveSnap;
   const [showThought, setShowThought] = useState(false);
   const [showConsole, setShowConsole] = useState(false);
+  const [expandedPinnedActive, setExpandedPinnedActive] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -417,6 +540,54 @@ export default function TeamworkWorkerStream({
 
   const roleMeta = getRoleVisualMeta(task.assigned_role);
   const isRunning = isTaskRunning(task.status);
+
+  // Build grouped message entries so consecutive tool calls (e.g. repeated Run manage_task) collapse cleanly
+  const groupedMessages: Array<
+    | { kind: "message"; msg: Message }
+    | { kind: "toolRun"; key: string; items: Array<{ key: string; tc: ToolCallState }> }
+  > = [];
+  const allParsedToolCalls: ToolCallState[] = [];
+  let pendingTools: Array<{ key: string; tc: ToolCallState }> = [];
+  const flushPendingTools = () => {
+    if (pendingTools.length > 0) {
+      groupedMessages.push({
+        kind: "toolRun",
+        key: `tool-run-${pendingTools[0].key}`,
+        items: pendingTools,
+      });
+      pendingTools = [];
+    }
+  };
+  for (const m of messages) {
+    if (m.role === "tool") {
+      const tc = parseToolMessage(m.content);
+      if (tc) {
+        allParsedToolCalls.push(tc);
+        pendingTools.push({ key: m.id, tc });
+      }
+      continue;
+    }
+    flushPendingTools();
+    groupedMessages.push({ kind: "message", msg: m });
+  }
+  flushPendingTools();
+
+  const collapsedLiveToolCalls = collapseConsecutiveToolCalls(
+    liveToolCalls.map((tc) => ({ key: tc.toolCallId, tc })),
+    (item) => item.tc,
+    (tc) => tc.title || tc.name || "Tool call",
+    (item) => item.key,
+  );
+
+  const totalToolCallCount = allParsedToolCalls.length + liveToolCalls.length;
+  const primaryActiveToolCalls = isRunning
+    ? getPrimaryActiveToolCalls(
+        [...allParsedToolCalls, ...liveToolCalls],
+        (tc) => tc,
+      )
+    : [];
+  const pinnedActiveTool =
+    totalToolCallCount > 1 ? (primaryActiveToolCalls[0] ?? null) : null;
 
   return (
     <div className="flex flex-col h-full min-h-0 overflow-hidden">
@@ -519,6 +690,63 @@ export default function TeamworkWorkerStream({
         </div>
       </div>
 
+      {/* Pinned Currently Running Task Banner */}
+      {isRunning && pinnedActiveTool && (
+        <div
+          data-testid="worker-active-task-banner"
+          className="shrink-0 border-b border-primary/25 bg-primary/[0.07] text-[11px]"
+        >
+          <button
+            type="button"
+            aria-expanded={expandedPinnedActive}
+            onClick={() => setExpandedPinnedActive((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-primary/10 transition-colors text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
+          >
+            <span className="flex items-center gap-1.5 min-w-0">
+              <Loader2 className="h-3.5 w-3.5 text-primary animate-spin shrink-0" />
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-primary shrink-0">
+                Running
+              </span>
+              <span
+                title={pinnedActiveTool.title || pinnedActiveTool.name}
+                className="font-mono font-medium text-foreground truncate"
+              >
+                {pinnedActiveTool.title || pinnedActiveTool.name || "Tool call"}
+              </span>
+              {primaryActiveToolCalls.length > 1 && (
+                <span className="px-1.5 py-0 rounded bg-primary/15 text-primary text-[10px] font-medium shrink-0 tabular-nums">
+                  +{primaryActiveToolCalls.length - 1} more
+                </span>
+              )}
+            </span>
+            {expandedPinnedActive ? (
+              <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            )}
+          </button>
+          {expandedPinnedActive && (
+            <div className="border-t border-primary/15 px-3 py-2 space-y-1.5 bg-background/70">
+              {pinnedActiveTool.command && (
+                <pre className="p-1.5 rounded bg-muted/50 font-mono text-[10px] overflow-x-auto whitespace-pre-wrap break-all">
+                  {pinnedActiveTool.command}
+                </pre>
+              )}
+              {pinnedActiveTool.output && (
+                <pre className="p-1.5 rounded bg-muted/50 font-mono text-[10px] max-h-40 overflow-auto whitespace-pre-wrap break-words">
+                  {pinnedActiveTool.output}
+                </pre>
+              )}
+              {!pinnedActiveTool.command && !pinnedActiveTool.output && (
+                <span className="text-muted-foreground text-[10px]">
+                  Waiting for tool output…
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Transcript + Live Stream */}
       <div className="flex-1 overflow-y-auto pt-3.5 px-3 pb-3 space-y-2.5 text-xs">
         {!workerSessionId ? (
@@ -527,7 +755,44 @@ export default function TeamworkWorkerStream({
           </div>
         ) : (
           <>
-            {messages.map((m) => {
+            {groupedMessages.map((entry) => {
+              if (entry.kind === "toolRun") {
+                const collapsedRun = collapseConsecutiveToolCalls(
+                  entry.items,
+                  (item) => item.tc,
+                  (tc) => tc.title || tc.name || "Tool call",
+                  (item) => item.key,
+                );
+                return (
+                  <div key={entry.key} className="space-y-1.5">
+                    {collapsedRun.map((runEntry) =>
+                      runEntry.kind === "single" ? (
+                        <ToolCallItem
+                          key={runEntry.item.key}
+                          tc={runEntry.item.tc}
+                          taskStatus={task.status}
+                          workspaceDir={workspaceDir}
+                          onOpenWorkspaceFile={onOpenWorkspaceFile}
+                        />
+                      ) : (
+                        <CollapsedToolCallGroup
+                          key={runEntry.groupKey}
+                          label={runEntry.label}
+                          isPolling={runEntry.isPolling}
+                          items={runEntry.items}
+                          activeCount={runEntry.activeCount}
+                          failedCount={runEntry.failedCount}
+                          taskStatus={task.status}
+                          workspaceDir={workspaceDir}
+                          onOpenWorkspaceFile={onOpenWorkspaceFile}
+                        />
+                      ),
+                    )}
+                  </div>
+                );
+              }
+
+              const m = entry.msg;
               if (m.role === "user") {
                 return (
                   <details
@@ -541,19 +806,6 @@ export default function TeamworkWorkerStream({
                       {m.content}
                     </pre>
                   </details>
-                );
-              }
-              if (m.role === "tool") {
-                const tc = parseToolMessage(m.content);
-                if (!tc) return null;
-                return (
-                  <ToolCallItem
-                    key={m.id}
-                    tc={tc}
-                    taskStatus={task.status}
-                    workspaceDir={workspaceDir}
-                    onOpenWorkspaceFile={onOpenWorkspaceFile}
-                  />
                 );
               }
               if (m.role === "changes") {
@@ -631,17 +883,31 @@ export default function TeamworkWorkerStream({
               </div>
             )}
 
-            {liveToolCalls.length > 0 && (
+            {collapsedLiveToolCalls.length > 0 && (
               <div className="space-y-1.5">
-                {liveToolCalls.map((tc) => (
-                  <ToolCallItem
-                    key={tc.toolCallId}
-                    tc={tc}
-                    taskStatus={task.status}
-                    workspaceDir={workspaceDir}
-                    onOpenWorkspaceFile={onOpenWorkspaceFile}
-                  />
-                ))}
+                {collapsedLiveToolCalls.map((entry) =>
+                  entry.kind === "single" ? (
+                    <ToolCallItem
+                      key={entry.item.key}
+                      tc={entry.item.tc}
+                      taskStatus={task.status}
+                      workspaceDir={workspaceDir}
+                      onOpenWorkspaceFile={onOpenWorkspaceFile}
+                    />
+                  ) : (
+                    <CollapsedToolCallGroup
+                      key={entry.groupKey}
+                      label={entry.label}
+                      isPolling={entry.isPolling}
+                      items={entry.items}
+                      activeCount={entry.activeCount}
+                      failedCount={entry.failedCount}
+                      taskStatus={task.status}
+                      workspaceDir={workspaceDir}
+                      onOpenWorkspaceFile={onOpenWorkspaceFile}
+                    />
+                  ),
+                )}
               </div>
             )}
 
