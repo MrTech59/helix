@@ -89,6 +89,7 @@ vi.mock("../api", () => ({
   getPullRequest: vi.fn(),
   getPullRequestCheckFeedback: vi.fn(),
   getPullRequestReviewThreads: vi.fn(),
+  getSessionGitBranch: vi.fn().mockResolvedValue(null),
   getSessionGitDiff: vi.fn().mockResolvedValue([]),
   getSessionLiveState: vi.fn().mockResolvedValue(null),
   getSessionStats: vi.fn().mockResolvedValue(null),

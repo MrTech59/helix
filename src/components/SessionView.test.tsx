@@ -107,6 +107,7 @@ vi.mock("../api", () => ({
   getPullRequestCheckFeedback: vi.fn(),
   getPullRequestReviewThreads: vi.fn(),
   getSession: vi.fn(),
+  getSessionGitBranch: vi.fn().mockResolvedValue(null),
   getSessionGitDiff: vi.fn().mockResolvedValue([]),
   getSessionLiveState: vi.fn().mockResolvedValue(null),
   getSessionStats: vi.fn(),
@@ -188,6 +189,7 @@ describe("SessionView", () => {
     clearPendingMessages();
     vi.mocked(listen).mockResolvedValue(() => {});
     vi.mocked(api.getSessionLiveState).mockResolvedValue(null);
+    vi.mocked(api.getSessionGitBranch).mockReset().mockResolvedValue(null);
     vi.mocked(api.getPendingMessages).mockReset();
     vi.mocked(api.enqueuePendingMessage).mockReset();
     vi.mocked(api.removePendingMessage).mockReset();
@@ -8912,6 +8914,201 @@ describe("SessionView", () => {
       expect(
         screen.queryByTestId("teamwork-child-session-banner"),
       ).not.toBeInTheDocument();
+    });
+  });
+
+  describe("Live git branch header badge (#55)", () => {
+    it("shows the live git branch badge with non-worktree styling and tooltip for a non-worktree git repo", async () => {
+      vi.mocked(api.getSessionGitBranch).mockResolvedValue("main");
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const badge = await screen.findByTestId("session-git-branch-badge");
+      expect(badge).toHaveTextContent("main");
+      expect(badge).toHaveAttribute("data-branch-kind", "repo");
+      expect(badge).toHaveAttribute("title", "Branch: main");
+      expect(badge.className).not.toContain("emerald");
+      expect(api.getSessionGitBranch).toHaveBeenCalledWith(baseSession.id);
+    });
+
+    it("hides the git branch badge for non-git projects when getSessionGitBranch returns null", async () => {
+      vi.mocked(api.getSessionGitBranch).mockResolvedValue(null);
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(api.getSessionGitBranch).toHaveBeenCalledWith(baseSession.id);
+      });
+      expect(
+        screen.queryByTestId("session-git-branch-badge"),
+      ).not.toBeInTheDocument();
+    });
+
+    it("shows live updated branch instead of stale session.worktree_branch with worktree styling and tooltip", async () => {
+      const worktreeSession: Session = {
+        ...baseSession,
+        id: "s-wt-1",
+        worktree_path: "/tmp/wt/feat-old",
+        worktree_branch: "feat/old-branch",
+      };
+      vi.mocked(api.getSessionGitBranch).mockResolvedValue("feat/checked-out-live");
+
+      render(<SessionView session={worktreeSession} onBack={vi.fn()} />);
+
+      const badge = await screen.findByTestId("session-git-branch-badge");
+      await waitFor(() => {
+        expect(badge).toHaveTextContent("feat/checked-out-live");
+      });
+      expect(badge).toHaveAttribute("data-branch-kind", "worktree");
+      expect(badge).toHaveAttribute(
+        "title",
+        "Worktree: /tmp/wt/feat-old (feat/checked-out-live)",
+      );
+      expect(badge.className).toContain("emerald");
+    });
+
+    it("refreshes the branch badge when an agent turn completes (prompt-update done)", async () => {
+      let promptHandler:
+        | ((event: { payload: Record<string, unknown> }) => void)
+        | undefined;
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        if (eventName === "prompt-update") {
+          promptHandler = cb as (event: {
+            payload: Record<string, unknown>;
+          }) => void;
+        }
+        return () => {};
+      });
+
+      vi.mocked(api.getSessionGitBranch)
+        .mockResolvedValueOnce("main")
+        .mockResolvedValueOnce("feat/agent-created-branch");
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const badge = await screen.findByTestId("session-git-branch-badge");
+      expect(badge).toHaveTextContent("main");
+
+      await act(async () => {
+        promptHandler?.({
+          payload: { session_id: baseSession.id, type: "done" },
+        });
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("session-git-branch-badge"),
+        ).toHaveTextContent("feat/agent-created-branch");
+      });
+      expect(
+        screen.getByTestId("session-git-branch-badge"),
+      ).toHaveAttribute("title", "Branch: feat/agent-created-branch");
+    });
+
+    it("refreshes the branch badge after switching branches via checkoutProjectGitBranch", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.getProjectGitBranches).mockResolvedValue({
+        currentBranch: "main",
+        defaultBranch: "main",
+        branches: ["main", "feat/switch-target"],
+      });
+      vi.mocked(api.checkoutProjectGitBranch).mockResolvedValue({
+        currentBranch: "feat/switch-target",
+        defaultBranch: "main",
+        branches: ["main", "feat/switch-target"],
+      });
+      vi.mocked(api.getSessionGitBranch)
+        .mockResolvedValueOnce("main")
+        .mockResolvedValueOnce("feat/switch-target");
+
+      render(
+        <SessionView
+          session={baseSession}
+          projects={[
+            {
+              id: "p1",
+              name: "Project",
+              description: "",
+              instructions: "",
+              working_dir: "C:/repo",
+              default_agent_connection_id: null,
+              default_config_options: "{}",
+              permission_policy: "ask",
+              enabled_mcp_server_ids: "[]",
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
+            },
+          ]}
+          onChangeSessionProject={vi.fn()}
+          onBack={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("session-git-branch-badge"),
+        ).toHaveTextContent("main");
+      });
+
+      const branchSelectTrigger = await screen.findByRole("button", {
+        name: "Select git branch or worktree",
+      });
+      await user.click(branchSelectTrigger);
+
+      const targetOption = await screen.findByRole("menuitemradio", {
+        name: "feat/switch-target",
+      });
+      await user.click(targetOption);
+
+      await waitFor(() => {
+        expect(api.checkoutProjectGitBranch).toHaveBeenCalledWith(
+          baseSession.project_id,
+          "feat/switch-target",
+        );
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("session-git-branch-badge"),
+        ).toHaveTextContent("feat/switch-target");
+      });
+    });
+
+    it("ignores stale in-flight getSessionGitBranch responses after switching sessions", async () => {
+      let resolveFirst!: (branch: string | null) => void;
+      const firstPromise = new Promise<string | null>((resolve) => {
+        resolveFirst = resolve;
+      });
+      const secondSession: Session = {
+        ...baseSession,
+        id: "s2",
+        title: "Second session",
+      };
+
+      vi.mocked(api.getSessionGitBranch)
+        .mockImplementationOnce(() => firstPromise)
+        .mockResolvedValueOnce("feat/session-two");
+
+      const { rerender } = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+
+      rerender(<SessionView session={secondSession} onBack={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("session-git-branch-badge"),
+        ).toHaveTextContent("feat/session-two");
+      });
+
+      await act(async () => {
+        resolveFirst("stale/session-one");
+        await Promise.resolve();
+      });
+
+      expect(
+        screen.getByTestId("session-git-branch-badge"),
+      ).toHaveTextContent("feat/session-two");
     });
   });
 });

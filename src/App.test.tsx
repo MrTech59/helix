@@ -134,6 +134,7 @@ vi.mock("./api", () => ({
   reattachSessionWindow: vi.fn().mockResolvedValue(undefined),
   deleteSession: vi.fn(),
   getSession: vi.fn(),
+  getSessionGitBranch: vi.fn().mockResolvedValue(null),
   listActiveSessions: vi.fn().mockResolvedValue(null),
   listProjects: vi.fn(),
   listSessionsForProject: vi.fn(),

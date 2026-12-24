@@ -368,6 +368,7 @@ import {
   getPullRequestCheckFeedback,
   getPullRequestReviewThreads,
   getSession,
+  getSessionGitBranch,
   getSessionGitDiff,
   getSessionLiveState,
   getSessionStats,
@@ -1128,6 +1129,60 @@ export default function SessionView({
   const [switchingProject, setSwitchingProject] = useState(false);
   const [switchingBranch, setSwitchingBranch] = useState(false);
   const [branchSwitchError, setBranchSwitchError] = useState<string | null>(null);
+  const [liveGitBranch, setLiveGitBranch] = useState<string | null>(
+    () => session.worktree_branch ?? null,
+  );
+  const [liveGitBranchLoadedForSessionId, setLiveGitBranchLoadedForSessionId] =
+    useState<string | null>(null);
+  const gitBranchFetchSeqRef = useRef(0);
+
+  const refreshSessionGitBranch = useCallback(
+    async (targetSessionId: string = session.id): Promise<string | null> => {
+      if (typeof getSessionGitBranch !== "function") {
+        return null;
+      }
+      const seq = ++gitBranchFetchSeqRef.current;
+      try {
+        const branch = await getSessionGitBranch(targetSessionId);
+        if (
+          !mountedRef.current ||
+          seq !== gitBranchFetchSeqRef.current ||
+          sessionIdRef.current !== targetSessionId
+        ) {
+          return null;
+        }
+        const normalized =
+          typeof branch === "string" && branch.trim().length > 0
+            ? branch.trim()
+            : null;
+        setLiveGitBranch(normalized);
+        setLiveGitBranchLoadedForSessionId(targetSessionId);
+        return normalized;
+      } catch {
+        return null;
+      }
+    },
+    [session.id],
+  );
+  const refreshSessionGitBranchRef = useRef(refreshSessionGitBranch);
+  refreshSessionGitBranchRef.current = refreshSessionGitBranch;
+
+  useEffect(() => {
+    setLiveGitBranch(session.worktree_branch ?? null);
+    setLiveGitBranchLoadedForSessionId(null);
+    void refreshSessionGitBranch(session.id);
+    return () => {
+      gitBranchFetchSeqRef.current += 1;
+    };
+  }, [
+    session.id,
+    session.project_id,
+    session.worktree_path,
+    session.worktree_branch,
+    session.worker_node_id,
+    session.remote_working_dir,
+    refreshSessionGitBranch,
+  ]);
   const [configOptions, setConfigOptions] = useState<SessionConfigOption[]>([]);
   const [supportsImages, setSupportsImages] = useState(true);
   const [isConnectingAgent, setIsConnectingAgent] = useState(false);
@@ -1293,6 +1348,7 @@ export default function SessionView({
         const res = event.payload;
         if (!res?.checkpoint || res.checkpoint.sessionId !== session.id) return;
         void refreshWorktreeState();
+        void refreshSessionGitBranchRef.current(session.id);
       },
     );
     cpRestoredPromise?.then((fn) => {
@@ -1629,6 +1685,7 @@ export default function SessionView({
             // ignore transient snapshot refresh errors after successful merge
           }
         }
+        void refreshSessionGitBranchRef.current(sessionIdRef.current);
       } catch (e) {
         const message = formatWorktreeMergeError(e);
         setMergeErrorsByTaskId((prev) => ({ ...prev, [taskId]: message }));
@@ -2687,6 +2744,7 @@ export default function SessionView({
         setError(event.payload.message ?? "Agent error");
         isLoadingRef.current = false;
         setIsLoading(false);
+        void refreshSessionGitBranchRef.current(session.id);
         if (!isLocalSendInFlightRef.current) {
           void loadMessages();
           setToolCalls([]);
@@ -2769,6 +2827,7 @@ export default function SessionView({
         }
         isLoadingRef.current = false;
         setIsLoading(false);
+        void refreshSessionGitBranchRef.current(session.id);
         if (!isLocalSendInFlightRef.current) {
           setToolCalls([]);
           setLiveSubagents([]);
@@ -3328,6 +3387,7 @@ export default function SessionView({
     if (typeof getSessionGitDiff !== "function") return;
     let cancelled = false;
     setIsRefreshingDiff(true);
+    void refreshSessionGitBranchRef.current(session.id);
     Promise.resolve(getSessionGitDiff(session.id))
       .then((next) => {
         if (!cancelled && Array.isArray(next)) {
@@ -3651,6 +3711,7 @@ export default function SessionView({
       setProjectGitBranches(updatedBranches);
       hasManualWorktreeChoiceRef.current = true;
       setPendingWorktree(false);
+      void refreshSessionGitBranch(session.id);
     } catch (e) {
       setBranchSwitchError(String(e));
     } finally {
@@ -4547,6 +4608,7 @@ export default function SessionView({
         const wtSession = await createSessionWorktree(turnSessionId);
         onSessionUpdated?.(wtSession);
         setPendingWorktree(false);
+        void refreshSessionGitBranch(wtSession.id);
       }
       if (pendingAttachments.length > 0) {
         await createMessage(
@@ -4684,6 +4746,7 @@ export default function SessionView({
         isLoadingRef.current = false;
         setIsLoading(false);
         setPendingPermissions([]);
+        void refreshSessionGitBranch(turnSessionId);
         if (!backendPendingQueueActiveRef.current) {
           if (turnErrored) {
             const q = getPendingQueueState(turnSessionId);
@@ -6605,20 +6668,43 @@ export default function SessionView({
                   updated.remote_agent_connection_id ?? "",
                 );
                 await loadMessages();
+                void refreshSessionGitBranch(updated.id);
               }}
               compact={compact || isNarrowPane}
               openRequestToken={workerPillOpenToken}
             />
           )}
-          {session.worktree_branch && (
-            <span
-              title={`Worktree: ${session.worktree_path ?? session.worktree_branch}`}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 text-[11px] font-mono max-w-[96px] sm:max-w-[140px] truncate"
-            >
-              <GitBranch className="h-3 w-3 shrink-0" />
-              <span className="truncate">{session.worktree_branch}</span>
-            </span>
-          )}
+          {(() => {
+            const isWorktreeSession = Boolean(
+              session.worktree_path || session.worktree_branch,
+            );
+            const displayedGitBranch =
+              liveGitBranchLoadedForSessionId === session.id
+                ? liveGitBranch
+                : (session.worktree_branch ?? null);
+            if (!displayedGitBranch) return null;
+            const tooltip = isWorktreeSession
+              ? session.worktree_path
+                ? `Worktree: ${session.worktree_path} (${displayedGitBranch})`
+                : `Worktree: ${displayedGitBranch}`
+              : `Branch: ${displayedGitBranch}`;
+            return (
+              <span
+                data-testid="session-git-branch-badge"
+                data-branch-kind={isWorktreeSession ? "worktree" : "repo"}
+                title={tooltip}
+                className={cn(
+                  "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-mono max-w-[96px] sm:max-w-[140px] truncate",
+                  isWorktreeSession
+                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
+                    : "border-border bg-muted/50 text-muted-foreground",
+                )}
+              >
+                <GitBranch className="h-3 w-3 shrink-0" />
+                <span className="truncate">{displayedGitBranch}</span>
+              </span>
+            );
+          })()}
           <SessionSourceControlChips
             sessionId={session.id}
             onOpenPullRequest={onOpenPullRequest}
@@ -6693,6 +6779,7 @@ export default function SessionView({
                             session.id,
                           );
                           onSessionUpdated?.(updated);
+                          void refreshSessionGitBranch(updated.id);
                         } catch (err) {
                           setError(String(err));
                         } finally {
@@ -6827,6 +6914,7 @@ export default function SessionView({
                     try {
                       const updated = await createSessionWorktree(session.id);
                       onSessionUpdated?.(updated);
+                      void refreshSessionGitBranch(updated.id);
                     } catch (err) {
                       setError(String(err));
                     } finally {
@@ -11043,6 +11131,7 @@ export default function SessionView({
                   onRefresh={async () => {
                     if (!getSessionGitDiff) return;
                     setIsRefreshingDiff(true);
+                    void refreshSessionGitBranch(session.id);
                     try {
                       const next = await getSessionGitDiff(session.id);
                       if (Array.isArray(next)) {

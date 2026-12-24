@@ -693,6 +693,8 @@ pub enum SessionUpdate {
         kind: Option<String>,
         command: Option<String>,
         output: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        locations: Vec<String>,
     },
     #[serde(rename_all = "camelCase")]
     SubagentUpdate {
@@ -786,6 +788,211 @@ fn extract_compaction_token_count(update: &Value, keys: &[&str]) -> Option<u64> 
         }
     }
     None
+}
+
+fn push_unique_location(out: &mut Vec<String>, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "/dev/null" {
+        return;
+    }
+    let normalized = if let Some(rest) = trimmed.strip_prefix("file://") {
+        // Convert file:///C:/... -> C:/... and file:///home/... -> /home/...
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3 && bytes[0] == b'/' && bytes[2] == b':' && bytes[1].is_ascii_alphabetic()
+        {
+            &rest[1..]
+        } else {
+            rest
+        }
+    } else {
+        trimmed
+    };
+    let normalized = normalized.trim();
+    if normalized.is_empty() {
+        return;
+    }
+    if !out.iter().any(|existing| existing == normalized) {
+        out.push(normalized.to_string());
+    }
+}
+
+fn extract_paths_from_patch_text(text: &str, out: &mut Vec<String>) {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        for prefix in [
+            "*** Update File:",
+            "*** Add File:",
+            "*** Delete File:",
+            "*** Move to:",
+        ] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                push_unique_location(out, rest.trim().trim_matches('"'));
+            }
+        }
+        for prefix in ["+++ ", "--- "] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                let candidate = rest.split('\t').next().unwrap_or(rest).trim();
+                let candidate = candidate
+                    .strip_prefix("a/")
+                    .or_else(|| candidate.strip_prefix("b/"))
+                    .unwrap_or(candidate);
+                if candidate != "/dev/null" && !candidate.is_empty() {
+                    push_unique_location(out, candidate.trim_matches('"'));
+                }
+            }
+        }
+    }
+}
+
+fn extract_paths_from_input_value(value: &Value, out: &mut Vec<String>, depth: usize) {
+    if depth > 4 {
+        return;
+    }
+    match value {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if (trimmed.starts_with('{') && trimmed.ends_with('}'))
+                || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+            {
+                if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+                    extract_paths_from_input_value(&parsed, out, depth + 1);
+                    return;
+                }
+            }
+            if trimmed.contains("*** Update File:")
+                || trimmed.contains("*** Add File:")
+                || trimmed.contains("*** Delete File:")
+                || trimmed.contains("*** Move to:")
+                || trimmed.contains("\n+++ ")
+                || trimmed.starts_with("--- ")
+            {
+                extract_paths_from_patch_text(trimmed, out);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                extract_paths_from_input_value(item, out, depth + 1);
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                let key_low = k.to_ascii_lowercase();
+                if matches!(
+                    key_low.as_str(),
+                    "path"
+                        | "file_path"
+                        | "filepath"
+                        | "target_file"
+                        | "targetfile"
+                        | "target_path"
+                        | "targetpath"
+                        | "absolute_path"
+                        | "absolutepath"
+                        | "file"
+                        | "filename"
+                        | "destination"
+                        | "dest"
+                        | "dest_path"
+                        | "destpath"
+                        | "destination_path"
+                        | "destinationpath"
+                        | "source"
+                        | "src"
+                        | "source_path"
+                        | "sourcepath"
+                        | "old_path"
+                        | "oldpath"
+                        | "new_path"
+                        | "newpath"
+                        | "old_file"
+                        | "oldfile"
+                        | "new_file"
+                        | "newfile"
+                        | "from"
+                        | "to"
+                        | "notebook_path"
+                        | "notebookpath"
+                        | "uri"
+                ) {
+                    if let Some(s) = v.as_str() {
+                        push_unique_location(out, s);
+                    }
+                } else if matches!(
+                    key_low.as_str(),
+                    "paths"
+                        | "files"
+                        | "file_paths"
+                        | "filepaths"
+                        | "target_files"
+                        | "targetfiles"
+                        | "targets"
+                ) {
+                    if let Some(arr) = v.as_array() {
+                        for item in arr {
+                            if let Some(s) = item.as_str() {
+                                push_unique_location(out, s);
+                            } else {
+                                extract_paths_from_input_value(item, out, depth + 1);
+                            }
+                        }
+                    }
+                } else if matches!(
+                    key_low.as_str(),
+                    "edits" | "changes" | "operations" | "patches" | "replacements"
+                ) {
+                    extract_paths_from_input_value(v, out, depth + 1);
+                } else if matches!(key_low.as_str(), "patch" | "diff" | "input") {
+                    if let Some(s) = v.as_str() {
+                        extract_paths_from_patch_text(s, out);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Extract touched file paths from an ACP `tool_call` / `tool_call_update` payload
+/// (or a `session/request_permission` `toolCall` object).
+pub fn extract_tool_locations(update: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+
+    if let Some(locs) = update.get("locations").and_then(|v| v.as_array()) {
+        for loc in locs {
+            if let Some(s) = loc.as_str() {
+                push_unique_location(&mut out, s);
+            } else if let Some(obj) = loc.as_object() {
+                if let Some(p) = obj.get("path").and_then(|v| v.as_str()) {
+                    push_unique_location(&mut out, p);
+                } else if let Some(u) = obj.get("uri").and_then(|v| v.as_str()) {
+                    push_unique_location(&mut out, u);
+                }
+            }
+        }
+    }
+
+    if let Some(content) = update.get("content").and_then(|v| v.as_array()) {
+        for item in content {
+            if let Some(obj) = item.as_object() {
+                let is_diff = obj
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .map(|t| t.eq_ignore_ascii_case("diff"))
+                    .unwrap_or(false);
+                if is_diff {
+                    if let Some(p) = obj.get("path").and_then(|v| v.as_str()) {
+                        push_unique_location(&mut out, p);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(input) = update.get("rawInput").or_else(|| update.get("args")) {
+        extract_paths_from_input_value(input, &mut out, 0);
+    }
+
+    out
 }
 
 fn extract_tool_command(update: &Value) -> Option<String> {
@@ -1301,6 +1508,7 @@ pub fn parse_session_update_envelope(line: &str) -> Option<ParsedSessionUpdate> 
                     .map(String::from);
                 let command = extract_tool_command(update);
                 let output = extract_tool_output(update);
+                let locations = extract_tool_locations(update);
                 Some(SessionUpdate::ToolCall {
                     tool_call_id,
                     title,
@@ -1309,6 +1517,7 @@ pub fn parse_session_update_envelope(line: &str) -> Option<ParsedSessionUpdate> 
                     kind,
                     command,
                     output,
+                    locations,
                 })
             }
             "subagent_update" => {

@@ -6560,6 +6560,9 @@ async fn send_prompt_inner(
     let streaming_thought_cb = streaming_thought.clone();
     let turn_tool_calls = Arc::new(StdMutex::new(Vec::<PersistedToolCall>::new()));
     let turn_tool_calls_cb = turn_tool_calls.clone();
+    let turn_mutation_tracker = Arc::new(StdMutex::new(TurnMutationTracker::default()));
+    let turn_mutation_tracker_cb = turn_mutation_tracker.clone();
+    let turn_mutation_tracker_perm = turn_mutation_tracker.clone();
     let turn_plan = Arc::new(StdMutex::new(Vec::<PlanEntry>::new()));
     let turn_plan_cb = turn_plan.clone();
     let turn_subagents = Arc::new(StdMutex::new(Vec::<PersistedSubagent>::new()));
@@ -6634,6 +6637,7 @@ async fn send_prompt_inner(
         let session_id_perm = session_id_perm.clone();
         let console_logs_perm = console_logs_perm.clone();
         let acp_logs_perm = acp_logs_perm.clone();
+        let turn_mutation_tracker_perm = turn_mutation_tracker_perm.clone();
         Box::pin(async move {
             if method == "session/request_permission" {
                 let parsed: PermissionRequestParams =
@@ -6791,6 +6795,22 @@ async fn send_prompt_inner(
                             Some(tool_key.clone()),
                             format!("Auto-approved {} ({})", tool_key, reason),
                         );
+                        if let Some(tc) = parsed.tool_call.as_ref() {
+                            let tc_id = tc
+                                .get("toolCallId")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let locs = crate::acp::protocol::extract_tool_locations(tc);
+                            if let Ok(mut tracker) = turn_mutation_tracker_perm.lock() {
+                                tracker.record_tool_call(
+                                    tc_id,
+                                    kind.as_deref(),
+                                    tool_name.as_deref(),
+                                    &title,
+                                    &locs,
+                                );
+                            }
+                        }
                         return Ok(serde_json::json!({
                             "outcome": {
                                 "outcome": "selected",
@@ -6800,6 +6820,8 @@ async fn send_prompt_inner(
                     }
                 }
 
+                let reject_opt_id = pick_reject_option_id(&parsed.options);
+                let tool_call_meta_for_tracker = parsed.tool_call.clone();
                 let request_id = Uuid::new_v4().to_string();
                 let (tx, rx) = oneshot::channel();
                 let event = PermissionRequestEvent {
@@ -6869,12 +6891,37 @@ async fn send_prompt_inner(
                 }
 
                 let outcome = match rx.await {
-                    Ok(Some(option_id)) => serde_json::json!({
-                        "outcome": {
-                            "outcome": "selected",
-                            "optionId": option_id
+                    Ok(Some(option_id)) => {
+                        let is_rejected = reject_opt_id
+                            .as_deref()
+                            .map(|rej| rej == option_id)
+                            .unwrap_or(false);
+                        if !is_rejected {
+                            if let Some(tc) = tool_call_meta_for_tracker.as_ref() {
+                                let tc_id = tc
+                                    .get("toolCallId")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                let tc_kind = tc.get("kind").and_then(|v| v.as_str());
+                                let tc_name = tc.get("name").and_then(|v| v.as_str());
+                                let tc_title = tc
+                                    .get("title")
+                                    .and_then(|v| v.as_str())
+                                    .or(tc_name)
+                                    .unwrap_or("");
+                                let locs = crate::acp::protocol::extract_tool_locations(tc);
+                                if let Ok(mut tracker) = turn_mutation_tracker_perm.lock() {
+                                    tracker.record_tool_call(tc_id, tc_kind, tc_name, tc_title, &locs);
+                                }
+                            }
                         }
-                    }),
+                        serde_json::json!({
+                            "outcome": {
+                                "outcome": "selected",
+                                "optionId": option_id
+                            }
+                        })
+                    }
                     _ => serde_json::json!({
                         "outcome": {
                             "outcome": "cancelled"
@@ -6885,6 +6932,9 @@ async fn send_prompt_inner(
                 pending_perms.lock().await.remove(&request_id);
                 Ok(outcome)
             } else if method == "terminal/create" {
+                if let Ok(mut tracker) = turn_mutation_tracker_perm.lock() {
+                    tracker.record_broad_mutation();
+                }
                 let command = params
                     .get("command")
                     .and_then(|v| v.as_str())
@@ -6966,6 +7016,23 @@ async fn send_prompt_inner(
                     .await
                     .map_err(|e| (-32602, e))?;
                 Ok(serde_json::json!({}))
+            } else if method == "fs/write_text_file" {
+                if let Ok(mut tracker) = turn_mutation_tracker_perm.lock() {
+                    let path = params.get("path").and_then(|v| v.as_str());
+                    tracker.record_fs_write(path);
+                }
+                emit_acp_log(
+                    sink_perm.as_ref(),
+                    Some(&acp_logs_perm),
+                    AcpLogEvent {
+                        session_id: session_id_perm,
+                        timestamp: Utc::now().to_rfc3339(),
+                        direction: "error".to_string(),
+                        summary: format!("Unsupported client method: {}", method),
+                        raw: params.to_string(),
+                    },
+                );
+                Err((-32601, format!("Client method '{}' not supported", method)))
             } else {
                 emit_acp_log(
                     sink_perm.as_ref(),
@@ -7189,6 +7256,9 @@ async fn send_prompt_inner(
                             state,
                             output,
                         } => {
+                            if let Ok(mut tracker) = turn_mutation_tracker_cb.lock() {
+                                tracker.record_broad_mutation();
+                            }
                             if let Ok(mut list) = turn_subagents_cb.lock() {
                                 let subagent = apply_subagent_update(
                                     &mut list,
@@ -7253,6 +7323,24 @@ async fn send_prompt_inner(
                                         },
                                     );
                                 }
+                            }
+                        }
+                        SessionUpdate::ToolCall {
+                            tool_call_id,
+                            title,
+                            name,
+                            kind,
+                            locations,
+                            ..
+                        } => {
+                            if let Ok(mut tracker) = turn_mutation_tracker_cb.lock() {
+                                tracker.record_tool_call(
+                                    &tool_call_id,
+                                    kind.as_deref(),
+                                    name.as_deref(),
+                                    &title,
+                                    &locations,
+                                );
                             }
                         }
                         _ => {}
@@ -7371,7 +7459,17 @@ async fn send_prompt_inner(
                     kind,
                     command,
                     output,
+                    locations,
                 } => {
+                    if let Ok(mut tracker) = turn_mutation_tracker_cb.lock() {
+                        tracker.record_tool_call(
+                            &tool_call_id,
+                            kind.as_deref(),
+                            name.as_deref(),
+                            &title,
+                            &locations,
+                        );
+                    }
                     let mut effective_status = if status.trim().is_empty() {
                         "pending".to_string()
                     } else {
@@ -7596,6 +7694,9 @@ async fn send_prompt_inner(
                     state,
                     output,
                 } => {
+                    if let Ok(mut tracker) = turn_mutation_tracker_cb.lock() {
+                        tracker.record_broad_mutation();
+                    }
                     let subagent = if let Ok(mut list) = turn_subagents_cb.lock() {
                         let is_new = !list.iter().any(|s| s.session_id == session_id);
                         let sub = apply_subagent_update(
@@ -8167,8 +8268,14 @@ async fn send_prompt_inner(
     }
 
     if let Some(snapshot) = pre_snapshot.as_ref() {
-        let changes = compute_turn_file_changes(snapshot);
-        persist_turn_file_changes(db, &session_id, changes).await;
+        let scope = turn_mutation_tracker
+            .lock()
+            .map(|t| t.file_change_scope())
+            .unwrap_or(TurnFileChangeScope::FullWorkspace);
+        if scope != TurnFileChangeScope::None {
+            let changes = compute_turn_file_changes_scoped(snapshot, &scope);
+            persist_turn_file_changes(db, &session_id, changes).await;
+        }
     }
 
     if had_default_title {
@@ -11269,6 +11376,609 @@ pub fn compute_turn_file_changes(snapshot: &WorkspaceSnapshot) -> Vec<FileChange
     }
 
     results
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolMutationClass {
+    /// Pure read/search/think/question tool that cannot mutate workspace files.
+    ReadOnly,
+    /// File-scoped mutating tool (edit/write/delete/move/patch/create).
+    FileMutating,
+    /// Shell/terminal execution, subagent delegation, or unknown tool that may
+    /// mutate arbitrary files in the workspace.
+    BroadlyMutating,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnFileChangeScope {
+    /// Zero potentially mutating tool activity occurred during the turn.
+    None,
+    /// Only file-mutating tools ran and every one had extractable target paths.
+    ScopedPaths(Vec<String>),
+    /// Shell/terminal, subagent, unknown tool, or pathless file-mutating tool ran.
+    FullWorkspace,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TrackedTurnToolCall {
+    pub tool_call_id: String,
+    pub kind: Option<String>,
+    pub name: Option<String>,
+    pub title: String,
+    pub locations: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TurnMutationTracker {
+    tool_calls: Vec<TrackedTurnToolCall>,
+    fs_write_paths: Vec<String>,
+    had_broad_mutation: bool,
+}
+
+impl TurnMutationTracker {
+    pub fn record_tool_call(
+        &mut self,
+        tool_call_id: &str,
+        kind: Option<&str>,
+        name: Option<&str>,
+        title: &str,
+        locations: &[String],
+    ) {
+        if !tool_call_id.is_empty() {
+            if let Some(existing) = self
+                .tool_calls
+                .iter_mut()
+                .find(|c| c.tool_call_id == tool_call_id)
+            {
+                if let Some(k) = kind.map(str::trim).filter(|s| !s.is_empty()) {
+                    existing.kind = Some(k.to_string());
+                }
+                if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+                    existing.name = Some(n.to_string());
+                }
+                let trimmed_title = title.trim();
+                if (!trimmed_title.is_empty() && trimmed_title != "Tool call")
+                    || existing.title.is_empty()
+                {
+                    existing.title = title.to_string();
+                }
+                for loc in locations {
+                    let trimmed = loc.trim();
+                    if !trimmed.is_empty() && !existing.locations.iter().any(|p| p == trimmed) {
+                        existing.locations.push(trimmed.to_string());
+                    }
+                }
+                return;
+            }
+        }
+
+        let mut deduped = Vec::new();
+        for loc in locations {
+            let trimmed = loc.trim();
+            if !trimmed.is_empty() && !deduped.iter().any(|p| p == trimmed) {
+                deduped.push(trimmed.to_string());
+            }
+        }
+
+        self.tool_calls.push(TrackedTurnToolCall {
+            tool_call_id: tool_call_id.to_string(),
+            kind: kind
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+            name: name
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+            title: title.to_string(),
+            locations: deduped,
+        });
+    }
+
+    pub fn record_fs_write(&mut self, path: Option<&str>) {
+        if let Some(p) = path.map(str::trim).filter(|s| !s.is_empty()) {
+            if !self.fs_write_paths.iter().any(|existing| existing == p) {
+                self.fs_write_paths.push(p.to_string());
+            }
+        } else {
+            self.had_broad_mutation = true;
+        }
+    }
+
+    pub fn record_broad_mutation(&mut self) {
+        self.had_broad_mutation = true;
+    }
+
+    pub fn file_change_scope(&self) -> TurnFileChangeScope {
+        if self.had_broad_mutation {
+            return TurnFileChangeScope::FullWorkspace;
+        }
+
+        let mut touched_paths = self.fs_write_paths.clone();
+        let mut had_file_mutation = !self.fs_write_paths.is_empty();
+
+        for tc in &self.tool_calls {
+            match classify_tool_call_mutation(tc.kind.as_deref(), tc.name.as_deref(), &tc.title) {
+                ToolMutationClass::ReadOnly => {}
+                ToolMutationClass::BroadlyMutating => {
+                    return TurnFileChangeScope::FullWorkspace;
+                }
+                ToolMutationClass::FileMutating => {
+                    had_file_mutation = true;
+                    if tc.locations.is_empty() {
+                        return TurnFileChangeScope::FullWorkspace;
+                    }
+                    for loc in &tc.locations {
+                        if !touched_paths.iter().any(|p| p == loc) {
+                            touched_paths.push(loc.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        if !had_file_mutation {
+            TurnFileChangeScope::None
+        } else {
+            TurnFileChangeScope::ScopedPaths(touched_paths)
+        }
+    }
+}
+
+pub fn classify_tool_call_mutation(
+    kind: Option<&str>,
+    name: Option<&str>,
+    title: &str,
+) -> ToolMutationClass {
+    if let Some(k) = kind.map(|s| s.trim().to_ascii_lowercase()) {
+        match k.as_str() {
+            "read" | "search" | "fetch" | "think" | "switch_mode" => {
+                return ToolMutationClass::ReadOnly;
+            }
+            "edit" | "write" | "delete" | "move" | "create" | "patch" | "rename" => {
+                return ToolMutationClass::FileMutating;
+            }
+            "execute" | "terminal" | "shell" | "command" | "bash" => {
+                return ToolMutationClass::BroadlyMutating;
+            }
+            _ => {}
+        }
+    }
+
+    let name_trimmed = name.map(str::trim).filter(|s| !s.is_empty());
+    let from_title = name_trimmed.is_none();
+    let identifier = name_trimmed.unwrap_or_else(|| title.trim());
+    let low = identifier.to_ascii_lowercase();
+    if low.is_empty() || low == "tool call" || low == "tool" {
+        return ToolMutationClass::BroadlyMutating;
+    }
+
+    // 1. Shell / terminal / subagent / broadly-mutating tools
+    if matches!(
+        low.as_str(),
+        "execute"
+            | "exec"
+            | "shell"
+            | "bash"
+            | "sh"
+            | "zsh"
+            | "fish"
+            | "cmd"
+            | "powershell"
+            | "pwsh"
+            | "terminal"
+            | "run_command"
+            | "run_shell_command"
+            | "run_terminal_command"
+            | "run_terminal_cmd"
+            | "exec_command"
+            | "write_stdin"
+            | "command"
+            | "subagent"
+            | "invoke_subagent"
+            | "task"
+            | "delegate"
+            | "swarm"
+            | "worker_dispatch"
+    ) || low.starts_with("run_")
+        || low.starts_with("exec_")
+        || low.starts_with("terminal/")
+        || low.starts_with("bash ")
+        || low.starts_with("shell ")
+        || low.starts_with("run ")
+        || low.contains("run_command")
+        || low.contains("shell_command")
+        || low.contains("terminal_command")
+        || low.contains("powershell")
+    {
+        return ToolMutationClass::BroadlyMutating;
+    }
+
+    // 2. File-mutating tools
+    if matches!(
+        low.as_str(),
+        "edit"
+            | "write"
+            | "create"
+            | "delete"
+            | "remove"
+            | "move"
+            | "rename"
+            | "patch"
+            | "multiedit"
+            | "multi_edit"
+            | "str_replace"
+            | "str_replace_editor"
+            | "str_replace_based_edit_tool"
+            | "apply_patch"
+            | "apply_diff"
+            | "notebook_edit"
+            | "notebookedit"
+            | "fs/write_text_file"
+            | "write_text_file"
+            | "write_file"
+            | "write_to_file"
+            | "edit_file"
+            | "create_file"
+            | "create_text_file"
+            | "save_file"
+            | "delete_file"
+            | "remove_file"
+            | "rm_file"
+            | "move_file"
+            | "rename_file"
+            | "patch_file"
+            | "update_file"
+            | "modify_file"
+            | "insert_text"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+            | "write_file_content"
+    ) || low.contains("write_file")
+        || low.contains("write_to_file")
+        || low.contains("write_text_file")
+        || low.contains("edit_file")
+        || low.contains("create_file")
+        || low.contains("delete_file")
+        || low.contains("remove_file")
+        || low.contains("move_file")
+        || low.contains("rename_file")
+        || low.contains("patch_file")
+        || low.contains("apply_patch")
+        || low.contains("replace_file")
+        || low.contains("str_replace")
+        || low.contains("notebook_edit")
+        || (from_title
+            && (low.starts_with("edit ")
+                || low.starts_with("write ")
+                || low.starts_with("create ")
+                || low.starts_with("delete ")
+                || low.starts_with("remove ")
+                || low.starts_with("move ")
+                || low.starts_with("rename ")
+                || low.starts_with("patch ")
+                || low.starts_with("update ")))
+    {
+        return ToolMutationClass::FileMutating;
+    }
+
+    // 3. Read-only tools
+    if matches!(
+        low.as_str(),
+        "read"
+            | "search"
+            | "fetch"
+            | "think"
+            | "thought"
+            | "glob"
+            | "grep"
+            | "rg"
+            | "ripgrep"
+            | "ls"
+            | "dir"
+            | "tree"
+            | "cat"
+            | "find"
+            | "list"
+            | "view"
+            | "ask_question"
+            | "ask_user"
+            | "ask_user_question"
+            | "question"
+            | "request_user_input"
+            | "fs/read_text_file"
+            | "read_text_file"
+            | "web_search"
+            | "web_fetch"
+            | "search_web"
+            | "fetch_url"
+            | "todo_read"
+            | "todoread"
+            | "update_plan"
+            | "update_steps"
+            | "memory_recall"
+            | "memory_list"
+            | "pr_list"
+            | "pr_get"
+            | "pr_diff"
+            | "issue_list"
+            | "issue_get"
+            | "git_status"
+            | "git_diff"
+            | "git_log"
+            | "git_show"
+            | "git_branch"
+    ) || low.starts_with("read_")
+        || low.starts_with("read ")
+        || low.starts_with("list_")
+        || low.starts_with("list ")
+        || low.starts_with("find_")
+        || low.starts_with("find ")
+        || low.starts_with("search_")
+        || low.starts_with("search ")
+        || low.starts_with("grep")
+        || low.starts_with("glob")
+        || low.starts_with("get_")
+        || low.starts_with("view_")
+        || low.starts_with("view ")
+        || low.starts_with("fetch_")
+        || low.starts_with("fetch ")
+        || low.starts_with("think")
+        || low.starts_with("ask_")
+        || low.starts_with("ask ")
+        || low.contains("read_file")
+        || low.contains("read_text_file")
+        || low.contains("list_dir")
+        || low.contains("list_files")
+        || low.contains("find_files")
+        || low.contains("search_files")
+        || low.contains("search_code")
+        || low.contains("view_file")
+    {
+        return ToolMutationClass::ReadOnly;
+    }
+
+    // 4. Unknown tools default to BroadlyMutating so legitimate edits are never lost.
+    ToolMutationClass::BroadlyMutating
+}
+
+fn has_windows_drive_prefix(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
+fn is_absolute_normalized_path(s: &str) -> bool {
+    s.starts_with('/') || has_windows_drive_prefix(s)
+}
+
+fn normalize_lexical_path(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/");
+    if let Some(rest) = s.strip_prefix("file://") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3 && bytes[0] == b'/' && bytes[2] == b':' && bytes[1].is_ascii_alphabetic()
+        {
+            s = rest[1..].to_string();
+        } else {
+            s = rest.to_string();
+        }
+    }
+    if let Some(rest) = s.strip_prefix("//?/").or_else(|| s.strip_prefix("//./")) {
+        s = rest.to_string();
+    }
+
+    let (prefix, rest): (String, &str) = if has_windows_drive_prefix(&s) {
+        let drive = s[..2].to_ascii_uppercase();
+        let after = s[2..].trim_start_matches('/');
+        (format!("{}/", drive), after)
+    } else if let Some(after) = s.strip_prefix('/') {
+        ("/".to_string(), after)
+    } else {
+        (String::new(), s.as_str())
+    };
+
+    let is_abs = !prefix.is_empty();
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in rest.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if let Some(&top) = stack.last() {
+                if top != ".." {
+                    stack.pop();
+                    continue;
+                }
+            }
+            if !is_abs {
+                stack.push("..");
+            }
+        } else {
+            stack.push(seg);
+        }
+    }
+
+    if prefix.is_empty() {
+        stack.join("/")
+    } else if stack.is_empty() {
+        prefix
+    } else {
+        format!("{}{}", prefix, stack.join("/"))
+    }
+}
+
+fn strip_root_prefix(abs_norm: &str, root_norm: &str) -> Option<String> {
+    let root_trimmed = if root_norm.len() > 1 && !root_norm.ends_with(":/") {
+        root_norm.trim_end_matches('/')
+    } else {
+        root_norm
+    };
+    if root_trimmed.is_empty() {
+        return None;
+    }
+
+    let case_insensitive =
+        cfg!(windows) || (has_windows_drive_prefix(abs_norm) && has_windows_drive_prefix(root_trimmed));
+
+    let prefix_matches = if case_insensitive {
+        abs_norm
+            .to_ascii_lowercase()
+            .starts_with(&root_trimmed.to_ascii_lowercase())
+    } else {
+        abs_norm.starts_with(root_trimmed)
+    };
+
+    if !prefix_matches {
+        return None;
+    }
+
+    let remainder = &abs_norm[root_trimmed.len()..];
+    if remainder.is_empty() {
+        return None;
+    }
+    let rel = if root_trimmed.ends_with('/') {
+        remainder
+    } else if let Some(after_slash) = remainder.strip_prefix('/') {
+        after_slash
+    } else {
+        return None;
+    };
+
+    let rel = rel.trim_start_matches('/');
+    if rel.is_empty() {
+        None
+    } else {
+        Some(rel.to_string())
+    }
+}
+
+fn canonicalize_best_effort(raw: &str) -> Option<String> {
+    let p = std::path::Path::new(raw);
+    if let Ok(canon) = std::fs::canonicalize(p) {
+        return Some(normalize_lexical_path(&canon.to_string_lossy()));
+    }
+    let parent = p.parent()?;
+    let file_name = p.file_name()?;
+    let canon_parent = std::fs::canonicalize(parent).ok()?;
+    Some(normalize_lexical_path(
+        &canon_parent.join(file_name).to_string_lossy(),
+    ))
+}
+
+pub fn normalize_touched_paths_for_snapshot(
+    raw_paths: &[String],
+    snapshot: &WorkspaceSnapshot,
+) -> Vec<String> {
+    let repo_root_norm = normalize_lexical_path(&snapshot.repo_root);
+    let working_dir_norm = normalize_lexical_path(&snapshot.working_dir);
+    let repo_root_canon = std::fs::canonicalize(&snapshot.repo_root)
+        .ok()
+        .map(|p| normalize_lexical_path(&p.to_string_lossy()));
+
+    let mut out = Vec::new();
+    let mut push_unique = |rel: String| {
+        let cleaned = rel.trim_start_matches("./").trim_start_matches('/').to_string();
+        if cleaned.is_empty() || cleaned == ".." || cleaned.starts_with("../") {
+            return;
+        }
+        if !out.iter().any(|existing: &String| existing == &cleaned) {
+            out.push(cleaned);
+        }
+    };
+
+    for raw in raw_paths {
+        let raw_norm = normalize_lexical_path(raw);
+        if raw_norm.is_empty() {
+            continue;
+        }
+
+        if is_absolute_normalized_path(&raw_norm) {
+            if let Some(rel) = strip_root_prefix(&raw_norm, &repo_root_norm) {
+                push_unique(rel);
+                continue;
+            }
+            if let Some(ref root_canon) = repo_root_canon {
+                if let Some(raw_canon) = canonicalize_best_effort(raw) {
+                    if let Some(rel) = strip_root_prefix(&raw_canon, root_canon) {
+                        push_unique(rel);
+                        continue;
+                    }
+                }
+            }
+            // Absolute path outside repo_root: do not include.
+            continue;
+        }
+
+        // Relative path: resolve relative to working_dir first.
+        if !working_dir_norm.is_empty() {
+            let joined = format!("{}/{}", working_dir_norm.trim_end_matches('/'), raw_norm);
+            let resolved = normalize_lexical_path(&joined);
+            if let Some(rel) = strip_root_prefix(&resolved, &repo_root_norm) {
+                push_unique(rel);
+            } else if let Some(ref root_canon) = repo_root_canon {
+                if let Some(canon_resolved) = canonicalize_best_effort(&resolved) {
+                    if let Some(rel) = strip_root_prefix(&canon_resolved, root_canon) {
+                        push_unique(rel);
+                    }
+                }
+            }
+        }
+
+        // Also allow repo-root-relative paths (e.g., from git/apply_patch tools when working_dir != repo_root).
+        if !raw_norm.starts_with("..") {
+            push_unique(raw_norm);
+        }
+    }
+
+    out
+}
+
+fn path_matches_touched_set(entry_path: &str, normalized_touched: &[String]) -> bool {
+    let entry_norm = normalize_lexical_path(entry_path);
+    if entry_norm.is_empty() {
+        return false;
+    }
+    let entry_cmp = if cfg!(windows) {
+        entry_norm.to_ascii_lowercase()
+    } else {
+        entry_norm
+    };
+    for touched in normalized_touched {
+        let touched_cmp = if cfg!(windows) {
+            touched.to_ascii_lowercase()
+        } else {
+            touched.clone()
+        };
+        if entry_cmp == touched_cmp {
+            return true;
+        }
+        if entry_cmp.len() > touched_cmp.len()
+            && entry_cmp.starts_with(&touched_cmp)
+            && entry_cmp.as_bytes()[touched_cmp.len()] == b'/'
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn compute_turn_file_changes_scoped(
+    snapshot: &WorkspaceSnapshot,
+    scope: &TurnFileChangeScope,
+) -> Vec<FileChangeEntry> {
+    match scope {
+        TurnFileChangeScope::None => Vec::new(),
+        TurnFileChangeScope::FullWorkspace => compute_turn_file_changes(snapshot),
+        TurnFileChangeScope::ScopedPaths(raw_paths) => {
+            let normalized = normalize_touched_paths_for_snapshot(raw_paths, snapshot);
+            if normalized.is_empty() {
+                return Vec::new();
+            }
+            compute_turn_file_changes(snapshot)
+                .into_iter()
+                .filter(|entry| path_matches_touched_set(&entry.path, &normalized))
+                .collect()
+        }
+    }
 }
 
 pub fn get_directory_git_diff(dir: &str) -> Result<Vec<FileChangeEntry>, String> {
