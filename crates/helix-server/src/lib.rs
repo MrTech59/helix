@@ -2160,7 +2160,8 @@ async fn dispatch_command_core(
                 .await
                 .ok()
                 .and_then(|s| s.project_id);
-            service::delete_session(db, acp, id.clone()).await?;
+            service::delete_session_with_events(db, acp, Some(&state.event_sink), id.clone())
+                .await?;
             helix_core::notifications::emit_inbox_updated(
                 Some(&state.event_sink),
                 "session_deleted",

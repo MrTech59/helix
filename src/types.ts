@@ -2952,6 +2952,7 @@ export interface QueuedTask {
   useWorktree: boolean;
   worktreePath?: string | null;
   worktreeBranch?: string | null;
+  worktreeBaseCommit?: string | null;
   sessionId?: string | null;
   teamworkRunId?: string | null;
   remoteTaskId?: string | null;

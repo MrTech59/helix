@@ -1478,6 +1478,15 @@ pub async fn delete_session(
     acp_manager: &AcpSessionManager,
     id: String,
 ) -> Result<(), String> {
+    delete_session_with_events(db, acp_manager, None, id).await
+}
+
+pub async fn delete_session_with_events(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    id: String,
+) -> Result<(), String> {
     let worktree_targets: Vec<(Option<String>, Option<String>, Option<String>)> = query_as(
         "SELECT project_id, worktree_path, worktree_branch FROM sessions WHERE id = ? OR parent_session_id = ?",
     )
@@ -1493,6 +1502,55 @@ pub async fn delete_session(
             .fetch_all(db)
             .await
             .map_err(|e| e.to_string())?;
+
+    let mut deleted_session_ids = vec![id.clone()];
+    for (child_id,) in &child_ids {
+        deleted_session_ids.push(child_id.clone());
+    }
+
+    // Cancel any active teamwork runs and running queued tasks linked to the deleted session(s)
+    // BEFORE deleting from `sessions`, because SQLite cascades `teamwork_runs` and sets
+    // `queued_tasks.session_id` / `teamwork_run_id` to NULL — which would otherwise leave
+    // orphaned `running` tasks stuck in Mission Control.
+    let mut linked_teamwork_runs: Vec<(String, String)> = Vec::new();
+    for sid in &deleted_session_ids {
+        if let Ok(runs) = query_as::<_, (String, String)>(
+            "SELECT id, status FROM teamwork_runs WHERE session_id = ?",
+        )
+        .bind(sid)
+        .fetch_all(db)
+        .await
+        {
+            linked_teamwork_runs.extend(runs);
+        }
+        acp_manager
+            .teamwork_session_bindings
+            .lock()
+            .await
+            .remove(sid);
+    }
+    let linked_teamwork_run_ids: Vec<String> = linked_teamwork_runs
+        .iter()
+        .map(|(run_id, _)| run_id.clone())
+        .collect();
+    // Mark linked running queued tasks cancelled first so cancelling the linked teamwork run
+    // sees they are no longer `running` and preserves the "Linked session was deleted" reason.
+    let _ = crate::task_queue::cancel_queued_tasks_for_deleted_sessions(
+        db,
+        sink,
+        &deleted_session_ids,
+        &linked_teamwork_run_ids,
+    )
+    .await;
+    for (run_id, status) in linked_teamwork_runs {
+        if !crate::teamwork::engine::is_terminal_run_status(&status) {
+            if let Some(tx) = acp_manager.teamwork_cancel_tokens.lock().await.get(&run_id) {
+                let _ = tx.send(true);
+            }
+            acp_manager.task_tokens.revoke_for_run(&run_id).await;
+            let _ = crate::teamwork::engine::cancel_teamwork_run_db_only(db, sink, &run_id).await;
+        }
+    }
 
     for (child_id,) in &child_ids {
         if let Some(cached) = acp_manager.sessions.lock().await.remove(child_id) {
@@ -1532,10 +1590,6 @@ pub async fn delete_session(
     acp_manager.clear_session_memory_versions(&id);
     acp_manager.pending_messages.clear_session(&id);
 
-    let mut deleted_session_ids = vec![id.clone()];
-    for (child_id,) in &child_ids {
-        deleted_session_ids.push(child_id.clone());
-    }
     let _ = acp_manager
         .clear_pending_permissions_for_sessions(&deleted_session_ids)
         .await;

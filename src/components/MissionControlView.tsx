@@ -2600,6 +2600,18 @@ export default function MissionControlView({
                                   Approve &amp; Merge
                                 </Button>
                               )}
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="ghost"
+                                disabled={isBusy}
+                                title="Dismiss task"
+                                aria-label={`Dismiss ${task.title}`}
+                                onClick={() => void handleCancelTask(task.id)}
+                              >
+                                <XCircle className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
+                                Dismiss
+                              </Button>
                             </>
                           )}
                           {(task.status === "queued" ||

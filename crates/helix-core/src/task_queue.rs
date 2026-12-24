@@ -132,6 +132,8 @@ pub struct QueuedTask {
     pub use_worktree: bool,
     pub worktree_path: Option<String>,
     pub worktree_branch: Option<String>,
+    #[serde(default)]
+    pub worktree_base_commit: Option<String>,
     pub session_id: Option<String>,
     pub teamwork_run_id: Option<String>,
     pub remote_task_id: Option<String>,
@@ -999,6 +1001,71 @@ async fn cancel_queued_task_inner(
     Ok(updated)
 }
 
+/// Cancel any `running` queued tasks linked to deleted session IDs or teamwork run IDs
+/// so deleting a session never leaves orphaned `running` tasks stuck in Mission Control.
+pub async fn cancel_queued_tasks_for_deleted_sessions(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_ids: &[String],
+    teamwork_run_ids: &[String],
+) -> Result<Vec<QueuedTask>, String> {
+    if session_ids.is_empty() && teamwork_run_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let running_tasks = query_as::<_, QueuedTask>(
+        "SELECT * FROM queued_tasks WHERE status = ?",
+    )
+    .bind(TASK_STATUS_RUNNING)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut cancelled = Vec::new();
+    let now = Utc::now();
+
+    for task in running_tasks {
+        let matches_session = task
+            .session_id
+            .as_ref()
+            .is_some_and(|sid| session_ids.iter().any(|d| d == sid));
+        let matches_run = task
+            .teamwork_run_id
+            .as_ref()
+            .is_some_and(|rid| teamwork_run_ids.iter().any(|d| d == rid));
+        if !matches_session && !matches_run {
+            continue;
+        }
+
+        let _ = abort_running_task_handle(&task.id);
+
+        let res = query(
+            "UPDATE queued_tasks
+             SET status = ?, claimed_by = NULL,
+                 error = COALESCE(error, 'Linked session was deleted'),
+                 completed_at = ?, updated_at = ?
+             WHERE id = ? AND status = ?",
+        )
+        .bind(TASK_STATUS_CANCELLED)
+        .bind(&now)
+        .bind(&now)
+        .bind(&task.id)
+        .bind(TASK_STATUS_RUNNING)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        if res.rows_affected() > 0 {
+            if let Ok(updated) = get_queued_task(db, &task.id).await {
+                emit_task_updated(sink, &updated);
+                cancelled.push(updated);
+            }
+        }
+    }
+
+    Ok(cancelled)
+}
+
 pub async fn link_queued_task_pr(
     db: &Db,
     sink: Option<&Arc<dyn EventSink>>,
@@ -1067,6 +1134,219 @@ pub fn prepare_task_worktree(
 ) -> Result<(String, String), String> {
     let branch = build_task_branch_name(task_id, title);
     service::create_git_worktree(repo_dir, &branch)
+}
+
+fn git_rev_parse_ref(dir: &str, reference: &str) -> Option<String> {
+    let trimmed_dir = dir.trim();
+    let trimmed_ref = reference.trim();
+    if trimmed_dir.is_empty()
+        || trimmed_ref.is_empty()
+        || !std::path::Path::new(trimmed_dir).exists()
+    {
+        return None;
+    }
+    let out = git_cmd(trimmed_dir)
+        .args(["rev-parse", "--verify", "--quiet", trimmed_ref])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if sha.is_empty() {
+        None
+    } else {
+        Some(sha)
+    }
+}
+
+/// Automatically mark `needs_review` tasks as `done` (and safely clean up their worktree)
+/// when their isolated worktree branch has commits that are already merged into the
+/// project's target `HEAD` and the worktree has no uncommitted changes.
+pub async fn reconcile_merged_needs_review_tasks(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    only_project_id: Option<&str>,
+) -> Result<u64, String> {
+    let candidates = if let Some(pid) = only_project_id {
+        query_as::<_, QueuedTask>(
+            "SELECT * FROM queued_tasks
+             WHERE status = ? AND project_id = ?
+               AND worktree_branch IS NOT NULL AND TRIM(worktree_branch) != ''",
+        )
+        .bind(TASK_STATUS_NEEDS_REVIEW)
+        .bind(pid)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?
+    } else {
+        query_as::<_, QueuedTask>(
+            "SELECT * FROM queued_tasks
+             WHERE status = ?
+               AND worktree_branch IS NOT NULL AND TRIM(worktree_branch) != ''",
+        )
+        .bind(TASK_STATUS_NEEDS_REVIEW)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?
+    };
+
+    if candidates.is_empty() {
+        return Ok(0);
+    }
+
+    let mut project_dirs: HashMap<String, String> = HashMap::new();
+    let mut reconciled = 0u64;
+
+    for task in candidates {
+        let Some(wt_branch) = task
+            .worktree_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+        else {
+            continue;
+        };
+
+        let repo_dir = if let Some(cached) = project_dirs.get(&task.project_id) {
+            cached.clone()
+        } else {
+            let dir = query_as::<_, Project>("SELECT * FROM projects WHERE id = ?")
+                .bind(&task.project_id)
+                .fetch_optional(db)
+                .await
+                .ok()
+                .flatten()
+                .map(|p| p.working_dir)
+                .unwrap_or_default();
+            project_dirs.insert(task.project_id.clone(), dir.clone());
+            dir
+        };
+
+        if repo_dir.trim().is_empty() || !std::path::Path::new(repo_dir.trim()).exists() {
+            continue;
+        }
+
+        let wt_path = task
+            .worktree_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let base_commit = task
+            .worktree_base_commit
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let had_recorded_changes = task
+            .diff_summary_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<TaskDiffSummary>(raw).ok())
+            .map(|summary| summary.files_changed > 0)
+            .unwrap_or(false);
+
+        let repo_c = repo_dir.clone();
+        let wt_path_c = wt_path.clone();
+        let branch_c = wt_branch.clone();
+        let base_c = base_commit.clone();
+
+        let (already_merged, worktree_cleaned) = tokio::task::spawn_blocking(move || {
+            if let Some(ref wt) = wt_path_c {
+                if !crate::worktree::is_worktree_clean(wt) {
+                    return (false, false);
+                }
+            }
+
+            let Some(branch_tip) = git_rev_parse_ref(&repo_c, &branch_c) else {
+                return (false, false);
+            };
+
+            if !crate::worktree::is_branch_merged_into_target(&repo_c, &branch_c) {
+                return (false, false);
+            }
+
+            // Guard against 0-commit branches: a freshly-created branch with no commits
+            // is technically an ancestor of HEAD. Only auto-complete when we know the
+            // branch actually had commits (moved past `worktree_base_commit`, or for
+            // legacy tasks without `worktree_base_commit`, had recorded diff changes).
+            let has_committed_work = match base_c.as_deref() {
+                Some(base) => branch_tip != base,
+                None => had_recorded_changes,
+            };
+            if !has_committed_work {
+                return (false, false);
+            }
+
+            let cleaned = if let Some(ref wt) = wt_path_c {
+                matches!(
+                    crate::worktree::cleanup_worktree_if_safe(
+                        &repo_c,
+                        wt,
+                        Some(&branch_c),
+                        true,
+                        true,
+                    ),
+                    Ok(
+                        crate::worktree::SafeWorktreeCleanupOutcome::Removed { .. }
+                            | crate::worktree::SafeWorktreeCleanupOutcome::NotFound { .. }
+                    )
+                )
+            } else {
+                false
+            };
+
+            (true, cleaned)
+        })
+        .await
+        .unwrap_or((false, false));
+
+        if !already_merged {
+            continue;
+        }
+
+        let now = Utc::now();
+        let res = if worktree_cleaned {
+            query(
+                "UPDATE queued_tasks
+                 SET status = ?, worktree_path = NULL,
+                     completed_at = COALESCE(completed_at, ?), updated_at = ?
+                 WHERE id = ? AND status = ?",
+            )
+            .bind(TASK_STATUS_DONE)
+            .bind(&now)
+            .bind(&now)
+            .bind(&task.id)
+            .bind(TASK_STATUS_NEEDS_REVIEW)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?
+        } else {
+            query(
+                "UPDATE queued_tasks
+                 SET status = ?, completed_at = COALESCE(completed_at, ?), updated_at = ?
+                 WHERE id = ? AND status = ?",
+            )
+            .bind(TASK_STATUS_DONE)
+            .bind(&now)
+            .bind(&now)
+            .bind(&task.id)
+            .bind(TASK_STATUS_NEEDS_REVIEW)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?
+        };
+
+        if res.rows_affected() > 0 {
+            reconciled += 1;
+            if let Ok(updated) = get_queued_task(db, &task.id).await {
+                emit_task_updated(sink, &updated);
+            }
+        }
+    }
+
+    Ok(reconciled)
 }
 
 pub fn collect_worktree_diff(
@@ -1685,14 +1965,16 @@ async fn execute_claimed_task(
     if task.use_worktree && task.target_node_id.is_none() && wt_path_opt.is_none() {
         match prepare_task_worktree(&project.working_dir, &task.id, &task.title) {
             Ok((wt_path, wt_branch)) => {
+                let base_commit = git_rev_parse_ref(&wt_path, "HEAD");
                 effective_dir = wt_path.clone();
                 wt_path_opt = Some(wt_path.clone());
                 wt_branch_opt = Some(wt_branch.clone());
                 let _ = query(
-                    "UPDATE queued_tasks SET worktree_path = ?, worktree_branch = ?, updated_at = ? WHERE id = ?",
+                    "UPDATE queued_tasks SET worktree_path = ?, worktree_branch = ?, worktree_base_commit = ?, updated_at = ? WHERE id = ?",
                 )
                 .bind(&wt_path)
                 .bind(&wt_branch)
+                .bind(&base_commit)
                 .bind(Utc::now())
                 .bind(&task.id)
                 .execute(&db)
@@ -1949,6 +2231,7 @@ pub async fn process_task_queue_tick(
     ignore_auto_start: bool,
 ) -> Result<Vec<QueuedTask>, String> {
     let _ = reconcile_terminal_teamwork_queued_tasks(&db, sink.as_ref()).await;
+    let _ = reconcile_merged_needs_review_tasks(&db, sink.as_ref(), only_project_id.as_deref()).await;
 
     if !ignore_auto_start && is_global_task_queue_paused(&db).await {
         return Ok(Vec::new());

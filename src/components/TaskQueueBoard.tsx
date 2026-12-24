@@ -701,6 +701,23 @@ export default function TaskQueueBoard({
                   <Check className="h-3 w-3 mr-1" />
                   Approve
                 </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-[11px] text-muted-foreground hover:text-destructive"
+                  disabled={busy}
+                  title="Dismiss task"
+                  aria-label={`Dismiss ${task.title}`}
+                  onClick={() =>
+                    void withTaskBusy(task.id, async () => {
+                      await cancelQueuedTask(task.id);
+                    })
+                  }
+                >
+                  <XCircle className="h-3 w-3 mr-1" />
+                  Dismiss
+                </Button>
               </>
             )}
 

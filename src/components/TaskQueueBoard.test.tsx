@@ -248,6 +248,23 @@ describe("TaskQueueBoard", () => {
     });
   });
 
+  it("allows dismissing a needs_review task via cancelQueuedTask", async () => {
+    vi.mocked(api.cancelQueuedTask).mockResolvedValue({
+      ...TASKS[1],
+      status: "cancelled",
+    });
+
+    render(<TaskQueueBoard project={SAMPLE_PROJECT} sourceControl={null} />);
+    await screen.findByText("Refactor auth middleware");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Dismiss Refactor auth middleware/i }),
+    );
+    await waitFor(() => {
+      expect(api.cancelQueuedTask).toHaveBeenCalledWith("t-review");
+    });
+  });
+
   it("opens portaled Add Task modal with zero native selects and queues a new task", async () => {
     render(<TaskQueueBoard project={SAMPLE_PROJECT} sourceControl={null} />);
     await screen.findByText("Add health check");

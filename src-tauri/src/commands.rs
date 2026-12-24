@@ -423,8 +423,8 @@ pub async fn delete_session(
         .await
         .ok()
         .and_then(|s| s.project_id);
-    service::delete_session(&db, &acp_manager, id.clone()).await?;
     let sink = sink_for(&app);
+    service::delete_session_with_events(&db, &acp_manager, Some(&sink), id.clone()).await?;
     helix_core::notifications::emit_inbox_updated(
         Some(&sink),
         "session_deleted",

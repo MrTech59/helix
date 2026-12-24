@@ -133,6 +133,10 @@ import AppTooltipLayer from "./components/AppTooltipLayer";
 import CommandPalette from "./components/CommandPalette";
 import AppContextMenu from "./components/AppContextMenu";
 import FileDownloadsTray from "./components/FileDownloadsTray";
+import DeleteRunningSessionModal, {
+  getRunningSessionDeleteContext,
+  type RunningSessionDeleteContext,
+} from "./components/DeleteRunningSessionModal";
 import McpServerPanel from "./components/McpServerPanel";
 import MemoryModal from "./components/MemoryModal";
 import ImportSessionsModal from "./components/ImportSessionsModal";
@@ -2835,7 +2839,12 @@ function App() {
     };
   }, []);
 
-  const handleDeleteSession = async (session: Session) => {
+  const [pendingDeleteSession, setPendingDeleteSession] =
+    useState<RunningSessionDeleteContext | null>(null);
+  const [isDeletingPendingSession, setIsDeletingPendingSession] =
+    useState(false);
+
+  const performDeleteSession = async (session: Session) => {
     await deleteSession(session.id);
     clearSessionDraft(session.id);
     clearSessionScrollState(session.id);
@@ -2858,6 +2867,30 @@ function App() {
       }));
     } else {
       setStandaloneSessions((prev) => prev.filter((s) => s.id !== session.id));
+    }
+  };
+
+  const handleDeleteSession = async (session: Session) => {
+    const runningCtx = getRunningSessionDeleteContext(
+      session,
+      sessionActivity,
+      projectActivityById,
+    );
+    if (runningCtx) {
+      setPendingDeleteSession(runningCtx);
+      return;
+    }
+    await performDeleteSession(session);
+  };
+
+  const handleConfirmDeleteRunningSession = async () => {
+    if (!pendingDeleteSession || isDeletingPendingSession) return;
+    setIsDeletingPendingSession(true);
+    try {
+      await performDeleteSession(pendingDeleteSession.session);
+      setPendingDeleteSession(null);
+    } finally {
+      setIsDeletingPendingSession(false);
     }
   };
 
@@ -5467,6 +5500,12 @@ function App() {
         />
       )}
       <FileDownloadsTray />
+      <DeleteRunningSessionModal
+        context={pendingDeleteSession}
+        isDeleting={isDeletingPendingSession}
+        onCancel={() => setPendingDeleteSession(null)}
+        onConfirm={() => void handleConfirmDeleteRunningSession()}
+      />
       <AppContextMenu />
     </div>
   );

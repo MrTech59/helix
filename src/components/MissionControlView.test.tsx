@@ -450,6 +450,12 @@ describe("MissionControlView", () => {
     // Approve needs_review task
     await user.click(within(revRow).getByRole("button", { name: /^Approve$/i }));
     expect(api.approveQueuedTask).toHaveBeenCalledWith("t-rev-1", false);
+
+    // Dismiss needs_review task
+    await user.click(
+      within(revRow).getByRole("button", { name: /Dismiss Add idempotency key/i }),
+    );
+    expect(api.cancelQueuedTask).toHaveBeenCalledWith("t-rev-1");
   });
 
   it("exposes Issues / PRs in the card overflow menu on idle project cards and calls onOpenProjectIssues", async () => {
