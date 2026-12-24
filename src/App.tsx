@@ -45,6 +45,7 @@ import {
   onProjectActivityUpdated,
   onSessionSnoozeUpdated,
   openSessionWindow,
+  openWorkspaceWindow,
   removeTagFromSession,
   respondAppControl,
   saveCustomThemes,
@@ -161,9 +162,15 @@ import ProjectSidebar, {
   type SessionActivity,
 } from "./components/ProjectSidebar";
 import SessionTabBar, {
+  type CloseableTabRef,
   type IssueWorkspaceTab,
   type PullRequestWorkspaceTab,
 } from "./components/SessionTabBar";
+import {
+  buildWorkspaceWindowDescriptor,
+  parseDetachedWorkspaceParams,
+  type DetachedWorkspaceParams,
+} from "./components/DetachedWorkspaceWindow";
 import AllIssuesView, {
   type InitialIssueProjectFilter,
   type OpenIssueTabTarget,
@@ -2579,6 +2586,27 @@ function App() {
     };
   }, []);
 
+  const workspaceReattachHandlerRef = useRef<(query: string) => void>(() => {});
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void tauriListen<{ windowKey?: string; query?: string }>(
+      "workspace-reattach",
+      ({ payload }) => {
+        if (!active || !payload?.query) return;
+        workspaceReattachHandlerRef.current(payload.query);
+      },
+    ).then((fn) => {
+      if (!active) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
   const handleChangeSessionProject = async (
     sessionId: string,
     projectId: string | null,
@@ -2995,6 +3023,152 @@ function App() {
       }
       return next;
     });
+  };
+
+  const closeTabs = (tabs: CloseableTabRef[]) => {
+    if (tabs.length === 0) return;
+
+    const sessionIdsToClose = new Set<string>();
+    const projectIdsToClose = new Set<string>();
+    const prIdsToClose = new Set<string>();
+    const issueIdsToClose = new Set<string>();
+    let closeMc = false;
+    let closeInbox = false;
+
+    for (const tab of tabs) {
+      if (tab.kind === "session") sessionIdsToClose.add(tab.id);
+      else if (tab.kind === "project") projectIdsToClose.add(tab.id);
+      else if (tab.kind === "pr") prIdsToClose.add(tab.id);
+      else if (tab.kind === "issue") issueIdsToClose.add(tab.id);
+      else if (tab.kind === "mission-control") closeMc = true;
+      else if (tab.kind === "inbox") closeInbox = true;
+    }
+
+    if (sessionIdsToClose.size > 0) {
+      const ids = Array.from(sessionIdsToClose);
+      discardEphemeralQuickChats(ids);
+      clearSessionCompletion(ids);
+      for (const sid of ids) {
+        if (isSessionBusyForBrowser(sid)) {
+          pendingIdleCloseNativeBrowserIdsRef.current.add(sid);
+          if (typeof nativeBrowserHide === "function") {
+            void nativeBrowserHide(sid).catch(() => {});
+          }
+        } else {
+          cleanupSessionNativeBrowser(sid);
+        }
+      }
+      if (typeof disconnectSessionAcp === "function") {
+        for (const sid of ids) {
+          void disconnectSessionAcp(sid).catch(() => {});
+        }
+      }
+    }
+
+    const remainingSessions = openSessions.filter(
+      (s) => !sessionIdsToClose.has(s.id),
+    );
+    const remainingProjectIds = openProjectTabIds.filter(
+      (id) => !projectIdsToClose.has(id),
+    );
+    const remainingPrTabs = openPrTabs.filter((t) => !prIdsToClose.has(t.id));
+    const remainingIssueTabs = openIssueTabs.filter(
+      (t) => !issueIdsToClose.has(t.id),
+    );
+    const remainingInbox = openInboxTab && !closeInbox;
+    let remainingMc = openMissionControlTab && !closeMc;
+
+    const nothingLeft =
+      remainingSessions.length === 0 &&
+      remainingProjectIds.length === 0 &&
+      remainingPrTabs.length === 0 &&
+      remainingIssueTabs.length === 0 &&
+      !remainingInbox &&
+      !remainingMc;
+
+    if (nothingLeft) {
+      remainingMc = true;
+    }
+
+    if (sessionIdsToClose.size > 0) {
+      setOpenSessions(remainingSessions);
+      if (remainingSessions.length <= 1 && layoutMode !== "single") {
+        setLayoutMode("single");
+      }
+    }
+    if (projectIdsToClose.size > 0) {
+      setOpenProjectTabIds(remainingProjectIds);
+    }
+    if (prIdsToClose.size > 0) {
+      setOpenPrTabs(remainingPrTabs);
+    }
+    if (issueIdsToClose.size > 0) {
+      setOpenIssueTabs(remainingIssueTabs);
+    }
+    setOpenInboxTab(remainingInbox);
+    setOpenMissionControlTab(remainingMc);
+
+    const activeWasClosed =
+      nothingLeft ||
+      (showInbox && !remainingInbox) ||
+      (showMissionControl && !remainingMc) ||
+      (focusedPrTabId !== null && prIdsToClose.has(focusedPrTabId)) ||
+      (focusedIssueTabId !== null && issueIdsToClose.has(focusedIssueTabId)) ||
+      (focusedProjectTabId !== null &&
+        projectIdsToClose.has(focusedProjectTabId)) ||
+      (!showInbox &&
+        !showMissionControl &&
+        !focusedPrTabId &&
+        !focusedIssueTabId &&
+        !focusedProjectTabId &&
+        focusedSessionId !== null &&
+        sessionIdsToClose.has(focusedSessionId));
+
+    if (focusedSessionId && sessionIdsToClose.has(focusedSessionId)) {
+      setFocusedSessionId(
+        remainingSessions[remainingSessions.length - 1]?.id ?? null,
+      );
+    }
+    if (focusedProjectTabId && projectIdsToClose.has(focusedProjectTabId)) {
+      setFocusedProjectTabId(null);
+    }
+    if (focusedPrTabId && prIdsToClose.has(focusedPrTabId)) {
+      setFocusedPrTabId(null);
+    }
+    if (focusedIssueTabId && issueIdsToClose.has(focusedIssueTabId)) {
+      setFocusedIssueTabId(null);
+    }
+
+    if (activeWasClosed) {
+      setShowInbox(false);
+      setShowMissionControl(false);
+      setFocusedProjectTabId(null);
+      setFocusedPrTabId(null);
+      setFocusedIssueTabId(null);
+
+      if (remainingSessions.length > 0) {
+        const nextSessionId =
+          focusedSessionId && !sessionIdsToClose.has(focusedSessionId)
+            ? focusedSessionId
+            : remainingSessions[remainingSessions.length - 1].id;
+        setFocusedSessionId(nextSessionId);
+      } else if (remainingProjectIds.length > 0) {
+        setFocusedProjectTabId(
+          remainingProjectIds[remainingProjectIds.length - 1],
+        );
+      } else if (remainingPrTabs.length > 0) {
+        setFocusedPrTabId(remainingPrTabs[remainingPrTabs.length - 1].id);
+      } else if (remainingIssueTabs.length > 0) {
+        setFocusedIssueTabId(
+          remainingIssueTabs[remainingIssueTabs.length - 1].id,
+        );
+      } else if (remainingInbox) {
+        setShowInbox(true);
+      } else {
+        setOpenMissionControlTab(true);
+        setShowMissionControl(true);
+      }
+    }
   };
 
   const visibleStandaloneSessions = standaloneSessions.filter(
@@ -3683,6 +3857,121 @@ function App() {
     ? (openIssueTabs.find((t) => t.id === focusedIssueTabId) ?? null)
     : null;
 
+  const detachWorkspaceTabToWindow = useCallback(
+    (target: DetachedWorkspaceParams) => {
+      const desc = buildWorkspaceWindowDescriptor(target);
+      void openWorkspaceWindow(desc.windowKey, desc.queryParams, desc.title).catch(
+        (err) => {
+          console.error("Failed to open detached workspace window:", err);
+        },
+      );
+      if (target.kind === "mission-control") {
+        closeMissionControlTab();
+      } else if (target.kind === "inbox") {
+        closeInboxTab();
+      } else if (target.kind === "pull-requests") {
+        const inboxTab = openPrTabs.find((t) => t.kind === "inbox");
+        if (inboxTab) closePrTab(inboxTab.id);
+      } else if (target.kind === "issues") {
+        const inboxTab = openIssueTabs.find((t) => t.kind === "inbox");
+        if (inboxTab) closeIssueTab(inboxTab.id);
+      } else if (
+        target.kind === "pr-detail" &&
+        target.projectId &&
+        target.prNumber != null
+      ) {
+        const match = openPrTabs.find(
+          (t) =>
+            t.kind === "detail" &&
+            t.projectId === target.projectId &&
+            t.prNumber === target.prNumber,
+        );
+        if (match) closePrTab(match.id);
+      } else if (
+        target.kind === "issue-detail" &&
+        target.projectId &&
+        target.issueKey
+      ) {
+        const match = openIssueTabs.find(
+          (t) =>
+            t.kind === "detail" &&
+            t.projectId === target.projectId &&
+            t.issueKey === target.issueKey,
+        );
+        if (match) closeIssueTab(match.id);
+      }
+    },
+    [
+      closeMissionControlTab,
+      closeInboxTab,
+      closePrTab,
+      closeIssueTab,
+      openPrTabs,
+      openIssueTabs,
+    ],
+  );
+
+  workspaceReattachHandlerRef.current = (query: string) => {
+    const parsed = parseDetachedWorkspaceParams(query);
+    if (!parsed) return;
+    if (parsed.kind === "mission-control") {
+      openMissionControl();
+    } else if (parsed.kind === "inbox") {
+      openInbox();
+    } else if (parsed.kind === "pull-requests") {
+      openPullRequestInboxTab();
+    } else if (parsed.kind === "issues") {
+      openIssuesInboxTab();
+    } else if (
+      parsed.kind === "pr-detail" &&
+      parsed.projectId &&
+      parsed.prNumber != null
+    ) {
+      openPullRequestDetailTab({
+        projectId: parsed.projectId,
+        projectName: parsed.projectName || "Project",
+        repoPath: parsed.repoPath,
+        pr: {
+          provider: "github",
+          number: parsed.prNumber,
+          title: parsed.title || `PR #${parsed.prNumber}`,
+          url: "",
+          state: "open",
+          isDraft: false,
+          headBranch: "",
+          baseBranch: "",
+          labels: [],
+          createdAt: "",
+          updatedAt: "",
+        },
+      });
+    } else if (
+      parsed.kind === "issue-detail" &&
+      parsed.projectId &&
+      parsed.issueKey
+    ) {
+      openIssueDetailTab({
+        projectId: parsed.projectId,
+        projectName: parsed.projectName || "Project",
+        issueScope: parsed.issueScope,
+        issue: {
+          provider: "github",
+          key: parsed.issueKey,
+          displayKey: `#${parsed.issueKey}`,
+          title: parsed.title || `Issue #${parsed.issueKey}`,
+          url: "",
+          state: "open",
+          stateCategory: "open",
+          labels: [],
+          assignees: [],
+          commentCount: 0,
+          createdAt: "",
+          updatedAt: "",
+        },
+      });
+    }
+  };
+
   const openProjectTabs = openProjectTabIds
     .map((id) => projects.find((p) => p.id === id))
     .filter((p): p is Project => Boolean(p));
@@ -4219,6 +4508,17 @@ function App() {
         settings.showSidebarIssues ? () => openIssuesInboxTab() : undefined
       }
       isIssuesActive={focusedIssueTab?.kind === "inbox"}
+      onHideWorkspaceNavItem={(item) => {
+        const settingKey =
+          item === "missionControl"
+            ? "showSidebarMissionControl"
+            : item === "inbox"
+              ? "showSidebarInbox"
+              : item === "pullRequests"
+                ? "showSidebarPullRequests"
+                : "showSidebarIssues";
+        commitSettings((prev) => ({ ...prev, [settingKey]: false }));
+      }}
       workspaceShortcuts={settings.workspaceShortcuts}
       onOpenSettings={() => {
         closeSidebarOnMobile();
@@ -4520,8 +4820,10 @@ function App() {
             }}
             onCloseIssueTab={closeIssueTab}
             onCloseManySessions={closeManySessions}
+            onCloseTabs={closeTabs}
             onReorderSessions={reorderSessions}
             onDetachSession={detachSessionToWindow}
+            onDetachWorkspaceTab={detachWorkspaceTabToWindow}
             pinnedSessionIds={pinnedSessionIds}
             onTogglePinSession={togglePinSession}
             onNewTab={handleCreateStandaloneSession}

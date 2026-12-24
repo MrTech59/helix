@@ -2239,6 +2239,40 @@ export const reattachSessionWindow = async (
   await tauriInvoke("reattach_session_window", { sessionId });
 };
 
+export const openWorkspaceWindow = async (
+  windowKey: string,
+  queryParams: Record<string, string>,
+  title?: string,
+): Promise<void> => {
+  const params = new URLSearchParams(queryParams);
+  const query = params.toString();
+  if (isTauriEnv()) {
+    await tauriInvoke("open_workspace_window", {
+      windowKey,
+      query,
+      title: title ?? null,
+    });
+    return;
+  }
+  if (typeof window !== "undefined") {
+    const url = new URL(window.location.href);
+    url.search = "";
+    for (const [k, v] of Object.entries(queryParams)) {
+      url.searchParams.set(k, v);
+    }
+    window.open(url.toString(), `helix-workspace-${windowKey}`);
+  }
+};
+
+export const reattachWorkspaceWindow = async (
+  windowKey: string,
+  queryParams: Record<string, string>,
+): Promise<void> => {
+  if (!isTauriEnv()) return;
+  const query = new URLSearchParams(queryParams).toString();
+  await tauriInvoke("reattach_workspace_window", { windowKey, query });
+};
+
 // Devin Cloud
 export const getProjectDevinConfig = (
   projectId: string,

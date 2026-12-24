@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import ProjectSidebar, { formatRelativeTime } from "./ProjectSidebar";
 import type { AgentConnection, Project, Session, Tag } from "../types";
@@ -2018,5 +2018,60 @@ describe("ProjectSidebar", () => {
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Snooze" }));
     expect(onSnoozeSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens right-click context menu on Mission Control, Inbox, Pull Requests, and Issues & Work Items to hide them from the sidebar", async () => {
+    const user = userEvent.setup();
+    const onHideWorkspaceNavItem = vi.fn();
+
+    render(
+      <ProjectSidebar
+        projects={sampleProjects}
+        sessionsByProject={{}}
+        standaloneSessions={[]}
+        selectedProjectId={null}
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenBackends={vi.fn()}
+        onOpenMissionControl={vi.fn()}
+        onOpenInbox={vi.fn()}
+        onOpenPullRequests={vi.fn()}
+        onOpenIssues={vi.fn()}
+        onHideWorkspaceNavItem={onHideWorkspaceNavItem}
+        activeBackendLabel="Local"
+        darkMode={false}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    const targets: Array<{ label: string; expectedId: string }> = [
+      { label: "Mission Control", expectedId: "missionControl" },
+      { label: "Inbox", expectedId: "inbox" },
+      { label: "Pull Requests", expectedId: "pullRequests" },
+      { label: "Issues & Work Items", expectedId: "issues" },
+    ];
+
+    for (const { label, expectedId } of targets) {
+      const btn = screen.getByRole("button", { name: label });
+      fireEvent.contextMenu(btn, { clientX: 40, clientY: 60 });
+      const menu = screen.getByRole("menu", {
+        name: `Sidebar actions for ${label}`,
+      });
+      expect(menu).toBeInTheDocument();
+      await user.click(
+        within(menu).getByRole("menuitem", { name: "Hide from sidebar" }),
+      );
+      expect(onHideWorkspaceNavItem).toHaveBeenCalledWith(expectedId);
+    }
+
+    expect(onHideWorkspaceNavItem).toHaveBeenCalledTimes(4);
   });
 });

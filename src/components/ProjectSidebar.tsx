@@ -14,6 +14,7 @@ import {
   Clock,
   Columns2,
   Download,
+  EyeOff,
   FoldVertical,
   Folder,
   FolderInput,
@@ -71,6 +72,7 @@ import {
   loadPinnedSessions,
   sanitizePinnedSessionIds,
   savePinnedSessionsToStorage,
+  type WorkspaceShortcutId,
   type WorkspaceShortcuts,
 } from "../settings";
 import RemotePathPickerModal from "./RemotePathPickerModal";
@@ -294,6 +296,7 @@ interface ProjectSidebarProps {
   pullRequestBadgeCount?: number;
   onOpenIssues?: () => void;
   isIssuesActive?: boolean;
+  onHideWorkspaceNavItem?: (item: WorkspaceShortcutId) => void;
   workspaceShortcuts?: WorkspaceShortcuts;
   projectActivityById?: Record<string, ProjectActivitySummary>;
   onTogglePinProject?: (project: Project) => Promise<void> | void;
@@ -361,6 +364,7 @@ export default function ProjectSidebar({
   pullRequestBadgeCount = 0,
   onOpenIssues,
   isIssuesActive = false,
+  onHideWorkspaceNavItem,
   workspaceShortcuts,
   projectActivityById = {},
   onTogglePinProject,
@@ -568,6 +572,13 @@ export default function ProjectSidebar({
     y: number;
   } | null>(null);
   const snoozePopoverRef = useRef<HTMLDivElement | null>(null);
+  const [workspaceNavContextMenu, setWorkspaceNavContextMenu] = useState<{
+    item: WorkspaceShortcutId;
+    label: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const workspaceNavContextMenuRef = useRef<HTMLDivElement | null>(null);
   const [pulseTick, setPulseTick] = useState(0);
 
   useEffect(() => {
@@ -829,6 +840,49 @@ export default function ProjectSidebar({
       window.removeEventListener("scroll", handleScroll, true);
     };
   }, [contextMenu]);
+
+  useEffect(() => {
+    if (!workspaceNavContextMenu) return;
+    const handleMouseDown = (event: MouseEvent) => {
+      if (
+        workspaceNavContextMenuRef.current &&
+        !workspaceNavContextMenuRef.current.contains(event.target as Node)
+      ) {
+        setWorkspaceNavContextMenu(null);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setWorkspaceNavContextMenu(null);
+      }
+    };
+    const handleScroll = () => setWorkspaceNavContextMenu(null);
+    document.addEventListener("mousedown", handleMouseDown);
+    document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("scroll", handleScroll, true);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("scroll", handleScroll, true);
+    };
+  }, [workspaceNavContextMenu]);
+
+  const openWorkspaceNavContextMenu = (
+    e: React.MouseEvent,
+    item: WorkspaceShortcutId,
+    label: string,
+  ) => {
+    if (!onHideWorkspaceNavItem) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu(null);
+    setProjectContextMenu(null);
+    const vw = typeof window !== "undefined" ? window.innerWidth : 800;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 600;
+    const x = Math.max(8, Math.min(e.clientX, vw - 210));
+    const y = Math.max(8, Math.min(e.clientY, vh - 60));
+    setWorkspaceNavContextMenu({ item, label, x, y });
+  };
 
   useEffect(() => {
     return () => {
@@ -2277,6 +2331,13 @@ export default function ProjectSidebar({
                     : "Mission Control"
                 }
                 onClick={onOpenMissionControl}
+                onContextMenu={(e) =>
+                  openWorkspaceNavContextMenu(
+                    e,
+                    "missionControl",
+                    "Mission Control",
+                  )
+                }
                 className={cn(
                   "w-full h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
                   isMissionControlActive
@@ -2311,6 +2372,9 @@ export default function ProjectSidebar({
                     : "Inbox"
                 }
                 onClick={onOpenInbox}
+                onContextMenu={(e) =>
+                  openWorkspaceNavContextMenu(e, "inbox", "Inbox")
+                }
                 className={cn(
                   "w-full h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
                   isInboxActive
@@ -2345,6 +2409,13 @@ export default function ProjectSidebar({
                       : "Pull Requests"
                 }
                 onClick={onOpenPullRequests}
+                onContextMenu={(e) =>
+                  openWorkspaceNavContextMenu(
+                    e,
+                    "pullRequests",
+                    "Pull Requests",
+                  )
+                }
                 className={cn(
                   "w-full h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
                   isPullRequestsActive
@@ -2377,6 +2448,13 @@ export default function ProjectSidebar({
                     : "Issues & Work Items"
                 }
                 onClick={onOpenIssues}
+                onContextMenu={(e) =>
+                  openWorkspaceNavContextMenu(
+                    e,
+                    "issues",
+                    "Issues & Work Items",
+                  )
+                }
                 className={cn(
                   "w-full h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
                   isIssuesActive
@@ -3712,6 +3790,38 @@ export default function ProjectSidebar({
           onClose={() => setShowTagManager(false)}
         />
       )}
+
+      {workspaceNavContextMenu &&
+        onHideWorkspaceNavItem &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={workspaceNavContextMenuRef}
+            role="menu"
+            aria-label={`Sidebar actions for ${workspaceNavContextMenu.label}`}
+            style={{
+              left: workspaceNavContextMenu.x,
+              top: workspaceNavContextMenu.y,
+            }}
+            className="fixed z-[80] w-48 rounded-lg border border-border bg-popover p-1 shadow-xl text-popover-foreground text-xs"
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const targetItem = workspaceNavContextMenu.item;
+                setWorkspaceNavContextMenu(null);
+                onHideWorkspaceNavItem(targetItem);
+              }}
+              className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+            >
+              <EyeOff className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+              <span>Hide from sidebar</span>
+            </button>
+          </div>,
+          document.body,
+        )}
 
       {projectContextMenu &&
         typeof document !== "undefined" &&

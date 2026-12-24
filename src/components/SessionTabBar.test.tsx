@@ -1291,4 +1291,164 @@ describe("SessionTabBar", () => {
       screen.queryByRole("button", { name: "Show all open tabs" }),
     ).not.toBeInTheDocument();
   });
+
+  it("shows right-click tab context menu (Close, Close other, Close right, Close all, Pop out) for Mission Control, Inbox, Pull Requests, and Issues tabs", async () => {
+    const user = userEvent.setup();
+    const onCloseMissionControlTab = vi.fn();
+    const onCloseInboxTab = vi.fn();
+    const onClosePrTab = vi.fn();
+    const onCloseIssueTab = vi.fn();
+    const onCloseTabs = vi.fn();
+    const onDetachWorkspaceTab = vi.fn();
+
+    render(
+      <SessionTabBar
+        openMissionControlTab
+        focusedMissionControlTab
+        onSelectMissionControlTab={vi.fn()}
+        onCloseMissionControlTab={onCloseMissionControlTab}
+        openInboxTab
+        focusedInboxTab={false}
+        onSelectInboxTab={vi.fn()}
+        onCloseInboxTab={onCloseInboxTab}
+        openSessions={[projectSession]}
+        focusedSessionId={null}
+        openPrTabs={[
+          { id: "pr:inbox", kind: "inbox", title: "Pull Requests" },
+        ]}
+        focusedPrTabId={null}
+        onSelectPrTab={vi.fn()}
+        onClosePrTab={onClosePrTab}
+        openIssueTabs={[
+          { id: "issue:inbox", kind: "inbox", title: "Issues & Work Items" },
+        ]}
+        focusedIssueTabId={null}
+        onSelectIssueTab={vi.fn()}
+        onCloseIssueTab={onCloseIssueTab}
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+        onCloseTabs={onCloseTabs}
+        onDetachWorkspaceTab={onDetachWorkspaceTab}
+      />,
+    );
+
+    // 1. Right-click Mission Control -> Pop out to window
+    fireEvent.contextMenu(screen.getByTestId("tab-mission-control"), {
+      clientX: 40,
+      clientY: 20,
+    });
+    await user.click(
+      screen.getByRole("menuitem", { name: "Pop out to window" }),
+    );
+    expect(onDetachWorkspaceTab).toHaveBeenCalledWith({
+      kind: "mission-control",
+      title: "Mission Control",
+    });
+
+    // 2. Right-click Inbox -> Close
+    fireEvent.contextMenu(screen.getByTestId("tab-inbox"), {
+      clientX: 120,
+      clientY: 20,
+    });
+    await user.click(screen.getByRole("menuitem", { name: "Close" }));
+    expect(onCloseInboxTab).toHaveBeenCalledTimes(1);
+
+    // 3. Right-click Pull Requests -> Close other tabs
+    const prTab = screen
+      .getByRole("button", { name: "Pull Requests" })
+      .closest("[data-pr-tab-id]") as HTMLElement;
+    fireEvent.contextMenu(prTab, { clientX: 200, clientY: 20 });
+    await user.click(
+      screen.getByRole("menuitem", { name: "Close other tabs" }),
+    );
+    expect(onCloseTabs).toHaveBeenCalledWith([
+      { kind: "mission-control", id: "mission-control" },
+      { kind: "inbox", id: "inbox" },
+      { kind: "session", id: projectSession.id },
+      { kind: "issue", id: "issue:inbox" },
+    ]);
+
+    // 4. Right-click Pull Requests -> Pop out to window
+    fireEvent.contextMenu(prTab, { clientX: 200, clientY: 20 });
+    await user.click(
+      screen.getByRole("menuitem", { name: "Pop out to window" }),
+    );
+    expect(onDetachWorkspaceTab).toHaveBeenCalledWith({
+      kind: "pull-requests",
+      title: "Pull Requests",
+    });
+
+    // 5. Right-click Issues & Work Items -> Close tabs to the right is disabled, Close all tabs works, Pop out works
+    const issueTab = screen
+      .getByRole("button", { name: "Issues & Work Items" })
+      .closest("[data-issue-tab-id]") as HTMLElement;
+    fireEvent.contextMenu(issueTab, { clientX: 260, clientY: 20 });
+    expect(
+      screen.getByRole("menuitem", { name: "Close tabs to the right" }),
+    ).toBeDisabled();
+    await user.click(screen.getByRole("menuitem", { name: "Close all tabs" }));
+    expect(onCloseTabs).toHaveBeenLastCalledWith([
+      { kind: "mission-control", id: "mission-control" },
+      { kind: "inbox", id: "inbox" },
+      { kind: "session", id: projectSession.id },
+      { kind: "pr", id: "pr:inbox" },
+      { kind: "issue", id: "issue:inbox" },
+    ]);
+
+    fireEvent.contextMenu(issueTab, { clientX: 260, clientY: 20 });
+    await user.click(
+      screen.getByRole("menuitem", { name: "Pop out to window" }),
+    );
+    expect(onDetachWorkspaceTab).toHaveBeenCalledWith({
+      kind: "issues",
+      title: "Issues & Work Items",
+    });
+  });
+
+  it("disables Close and Close all tabs when Mission Control is the only open tab, while still allowing Pop out to window", async () => {
+    const user = userEvent.setup();
+    const onDetachWorkspaceTab = vi.fn();
+
+    render(
+      <SessionTabBar
+        openMissionControlTab
+        focusedMissionControlTab
+        onSelectMissionControlTab={vi.fn()}
+        openSessions={[]}
+        focusedSessionId={null}
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+        onDetachWorkspaceTab={onDetachWorkspaceTab}
+      />,
+    );
+
+    fireEvent.contextMenu(screen.getByTestId("tab-mission-control"), {
+      clientX: 40,
+      clientY: 20,
+    });
+    expect(screen.getByRole("menuitem", { name: "Close" })).toBeDisabled();
+    expect(
+      screen.getByRole("menuitem", { name: "Close other tabs" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("menuitem", { name: "Close tabs to the right" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("menuitem", { name: "Close all tabs" }),
+    ).toBeDisabled();
+
+    await user.click(
+      screen.getByRole("menuitem", { name: "Pop out to window" }),
+    );
+    expect(onDetachWorkspaceTab).toHaveBeenCalledWith({
+      kind: "mission-control",
+      title: "Mission Control",
+    });
+  });
 });

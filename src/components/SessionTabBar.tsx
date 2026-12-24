@@ -24,8 +24,22 @@ import type {
   SourceControlProviderKind,
 } from "../types";
 import type { SessionActivity } from "./ProjectSidebar";
+import type { DetachedWorkspaceParams } from "./DetachedWorkspaceWindow";
 import OriginPlatformBadge, { getOriginPlatform } from "./OriginPlatformBadge";
 import { cn } from "../lib/utils";
+
+export type TabKind =
+  | "mission-control"
+  | "inbox"
+  | "session"
+  | "project"
+  | "pr"
+  | "issue";
+
+export interface CloseableTabRef {
+  kind: TabKind;
+  id: string;
+}
 
 export interface PullRequestWorkspaceTab {
   id: string;
@@ -87,8 +101,10 @@ interface SessionTabBarProps {
   onSelectIssueTab?: (tab: IssueWorkspaceTab) => void;
   onCloseIssueTab?: (tabId: string) => void;
   onCloseManySessions?: (sessionIds: string[]) => void;
+  onCloseTabs?: (tabs: CloseableTabRef[]) => void;
   onReorderSessions?: (fromIndex: number, toIndex: number) => void;
   onDetachSession?: (session: Session) => void;
+  onDetachWorkspaceTab?: (target: DetachedWorkspaceParams) => void;
   pinnedSessionIds?: string[];
   onTogglePinSession?: (sessionId: string) => void;
   onNewTab?: () => void;
@@ -102,7 +118,8 @@ interface HoveredTabState {
 }
 
 interface TabContextMenuState {
-  sessionId: string;
+  kind: TabKind;
+  id: string;
   x: number;
   y: number;
 }
@@ -158,8 +175,10 @@ export default function SessionTabBar({
   onSelectIssueTab,
   onCloseIssueTab,
   onCloseManySessions,
+  onCloseTabs,
   onReorderSessions,
   onDetachSession,
+  onDetachWorkspaceTab,
   pinnedSessionIds = EMPTY_STRING_ARRAY,
   onTogglePinSession,
   onNewTab,
@@ -413,13 +432,32 @@ export default function SessionTabBar({
     ) {
       setHoveredTab(null);
     }
-    if (
-      contextMenu &&
-      !openSessions.some((s) => s.id === contextMenu.sessionId)
-    ) {
-      setContextMenu(null);
+    if (contextMenu) {
+      const stillOpen =
+        (contextMenu.kind === "mission-control" && openMissionControlTab) ||
+        (contextMenu.kind === "inbox" && openInboxTab) ||
+        (contextMenu.kind === "session" &&
+          openSessions.some((s) => s.id === contextMenu.id)) ||
+        (contextMenu.kind === "project" &&
+          openProjectTabs.some((p) => p.id === contextMenu.id)) ||
+        (contextMenu.kind === "pr" &&
+          openPrTabs.some((t) => t.id === contextMenu.id)) ||
+        (contextMenu.kind === "issue" &&
+          openIssueTabs.some((t) => t.id === contextMenu.id));
+      if (!stillOpen) {
+        setContextMenu(null);
+      }
     }
-  }, [openSessions, hoveredTab, contextMenu]);
+  }, [
+    openMissionControlTab,
+    openInboxTab,
+    openSessions,
+    openProjectTabs,
+    openPrTabs,
+    openIssueTabs,
+    hoveredTab,
+    contextMenu,
+  ]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -576,6 +614,81 @@ export default function SessionTabBar({
       onCloseManySessions(ids);
     } else {
       ids.forEach((id) => onCloseSession(id));
+    }
+  };
+
+  const openTabContextMenu = (
+    e: React.MouseEvent,
+    kind: TabKind,
+    id: string,
+  ) => {
+    e.preventDefault();
+    setHoveredTab(null);
+    setAllTabsMenuPos(null);
+    const vw = typeof window !== "undefined" ? window.innerWidth : 800;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 600;
+    const x = Math.max(8, Math.min(e.clientX, vw - 200));
+    const y = Math.max(8, Math.min(e.clientY, vh - 230));
+    setContextMenu({ kind, id, x, y });
+  };
+
+  const canCloseTab = (tab: CloseableTabRef): boolean => {
+    switch (tab.kind) {
+      case "mission-control":
+        return Boolean(onCloseMissionControlTab);
+      case "inbox":
+        return Boolean(onCloseInboxTab);
+      case "session":
+        return true;
+      case "project":
+        return Boolean(onCloseProjectTab);
+      case "pr":
+        return Boolean(onClosePrTab);
+      case "issue":
+        return Boolean(onCloseIssueTab);
+    }
+  };
+
+  const closeSingleTab = (tab: CloseableTabRef) => {
+    switch (tab.kind) {
+      case "mission-control":
+        onCloseMissionControlTab?.();
+        break;
+      case "inbox":
+        onCloseInboxTab?.();
+        break;
+      case "session":
+        onCloseSession(tab.id);
+        break;
+      case "project":
+        onCloseProjectTab?.(tab.id);
+        break;
+      case "pr":
+        onClosePrTab?.(tab.id);
+        break;
+      case "issue":
+        onCloseIssueTab?.(tab.id);
+        break;
+    }
+  };
+
+  const closeTabList = (tabs: CloseableTabRef[]) => {
+    const closable = tabs.filter(canCloseTab);
+    if (closable.length === 0) return;
+    if (onCloseTabs) {
+      onCloseTabs(closable);
+      return;
+    }
+    const sessionIds: string[] = [];
+    for (const tab of closable) {
+      if (tab.kind === "session") {
+        sessionIds.push(tab.id);
+      } else {
+        closeSingleTab(tab);
+      }
+    }
+    if (sessionIds.length > 0) {
+      closeBatch(sessionIds);
     }
   };
 
@@ -830,6 +943,9 @@ export default function SessionTabBar({
                   onCloseMissionControlTab();
                 }
               }}
+              onContextMenu={(e) =>
+                openTabContextMenu(e, "mission-control", "mission-control")
+              }
               onClick={(e) => {
                 const target = e.target as HTMLElement | null;
                 if (target?.closest('button[aria-label^="Close tab"]')) {
@@ -908,6 +1024,7 @@ export default function SessionTabBar({
                   onCloseInboxTab();
                 }
               }}
+              onContextMenu={(e) => openTabContextMenu(e, "inbox", "inbox")}
               onClick={(e) => {
                 const target = e.target as HTMLElement | null;
                 if (target?.closest('button[aria-label^="Close tab"]')) {
@@ -1039,18 +1156,7 @@ export default function SessionTabBar({
                     onCloseSession(s.id);
                   }
                 }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  setHoveredTab(null);
-                  setAllTabsMenuPos(null);
-                  const vw =
-                    typeof window !== "undefined" ? window.innerWidth : 800;
-                  const vh =
-                    typeof window !== "undefined" ? window.innerHeight : 600;
-                  const x = Math.max(8, Math.min(e.clientX, vw - 200));
-                  const y = Math.max(8, Math.min(e.clientY, vh - 230));
-                  setContextMenu({ sessionId: s.id, x, y });
-                }}
+                onContextMenu={(e) => openTabContextMenu(e, "session", s.id)}
                 onMouseEnter={(e) => {
                   if (
                     !contextMenu &&
@@ -1257,6 +1363,9 @@ export default function SessionTabBar({
                     onCloseProjectTab(project.id);
                   }
                 }}
+                onContextMenu={(e) =>
+                  openTabContextMenu(e, "project", project.id)
+                }
                 onClick={(e) => {
                   const target = e.target as HTMLElement | null;
                   if (target?.closest('button[aria-label^="Close tab"]')) {
@@ -1351,6 +1460,7 @@ export default function SessionTabBar({
                     onClosePrTab(tab.id);
                   }
                 }}
+                onContextMenu={(e) => openTabContextMenu(e, "pr", tab.id)}
                 onClick={(e) => {
                   const target = e.target as HTMLElement | null;
                   if (target?.closest('button[aria-label^="Close tab"]')) {
@@ -1440,6 +1550,7 @@ export default function SessionTabBar({
                     onCloseIssueTab(tab.id);
                   }
                 }}
+                onContextMenu={(e) => openTabContextMenu(e, "issue", tab.id)}
                 onClick={(e) => {
                   const target = e.target as HTMLElement | null;
                   if (target?.closest('button[aria-label^="Close tab"]')) {
@@ -1655,26 +1766,122 @@ export default function SessionTabBar({
 
       {contextMenu &&
         (() => {
-          const targetIdx = openSessions.findIndex(
-            (s) => s.id === contextMenu.sessionId,
+          const orderedTabs: CloseableTabRef[] = [
+            ...(openMissionControlTab
+              ? [{ kind: "mission-control" as const, id: "mission-control" }]
+              : []),
+            ...(openInboxTab
+              ? [{ kind: "inbox" as const, id: "inbox" }]
+              : []),
+            ...openSessions.map((s) => ({
+              kind: "session" as const,
+              id: s.id,
+            })),
+            ...openProjectTabs.map((p) => ({
+              kind: "project" as const,
+              id: p.id,
+            })),
+            ...openPrTabs.map((t) => ({
+              kind: "pr" as const,
+              id: t.id,
+            })),
+            ...openIssueTabs.map((t) => ({
+              kind: "issue" as const,
+              id: t.id,
+            })),
+          ];
+
+          const targetIdx = orderedTabs.findIndex(
+            (t) => t.kind === contextMenu.kind && t.id === contextMenu.id,
           );
           if (targetIdx === -1) return null;
-          const otherIds = openSessions
-            .filter((s) => s.id !== contextMenu.sessionId)
-            .map((s) => s.id);
-          const rightIds = openSessions.slice(targetIdx + 1).map((s) => s.id);
-          const allIds = openSessions.map((s) => s.id);
 
-          const targetSession = openSessions[targetIdx];
+          const targetRef = orderedTabs[targetIdx];
+          const canCloseTarget = canCloseTab(targetRef);
+          const otherTabs = orderedTabs
+            .filter((_, i) => i !== targetIdx)
+            .filter(canCloseTab);
+          const rightTabs = orderedTabs
+            .slice(targetIdx + 1)
+            .filter(canCloseTab);
+          const allTabs = orderedTabs.filter(canCloseTab);
+
+          const targetSession =
+            targetRef.kind === "session"
+              ? (openSessions.find((s) => s.id === targetRef.id) ?? null)
+              : null;
           const isTargetPinned = Boolean(
             targetSession && pinnedSessionIds.includes(targetSession.id),
           );
+
+          let detachAction: (() => void) | null = null;
+          if (targetRef.kind === "session" && targetSession && onDetachSession) {
+            detachAction = () => onDetachSession(targetSession);
+          } else if (onDetachWorkspaceTab) {
+            if (targetRef.kind === "mission-control") {
+              detachAction = () =>
+                onDetachWorkspaceTab({
+                  kind: "mission-control",
+                  title: "Mission Control",
+                });
+            } else if (targetRef.kind === "inbox") {
+              detachAction = () =>
+                onDetachWorkspaceTab({
+                  kind: "inbox",
+                  title: "Inbox",
+                });
+            } else if (targetRef.kind === "pr") {
+              const prTab = openPrTabs.find((t) => t.id === targetRef.id);
+              if (prTab) {
+                if (prTab.kind === "inbox") {
+                  detachAction = () =>
+                    onDetachWorkspaceTab({
+                      kind: "pull-requests",
+                      title: prTab.title || "Pull Requests",
+                    });
+                } else if (prTab.projectId && prTab.prNumber != null) {
+                  detachAction = () =>
+                    onDetachWorkspaceTab({
+                      kind: "pr-detail",
+                      title: `#${prTab.prNumber} ${prTab.title}`,
+                      projectId: prTab.projectId,
+                      projectName: prTab.projectName,
+                      repoPath: prTab.repoPath,
+                      prNumber: prTab.prNumber,
+                    });
+                }
+              }
+            } else if (targetRef.kind === "issue") {
+              const issueTab = openIssueTabs.find((t) => t.id === targetRef.id);
+              if (issueTab) {
+                if (issueTab.kind === "inbox") {
+                  detachAction = () =>
+                    onDetachWorkspaceTab({
+                      kind: "issues",
+                      title: "Issues & Work Items",
+                    });
+                } else if (issueTab.projectId && issueTab.issueKey) {
+                  detachAction = () =>
+                    onDetachWorkspaceTab({
+                      kind: "issue-detail",
+                      title: `${issueTab.displayKey || `#${issueTab.issueKey}`} ${issueTab.title}`,
+                      projectId: issueTab.projectId,
+                      projectName: issueTab.projectName,
+                      issueScope: issueTab.issueScope,
+                      issueKey: issueTab.issueKey,
+                    });
+                }
+              }
+            }
+          }
+
           const hasTopActions = Boolean(
-            targetSession &&
+            (targetSession &&
               (onTogglePinSession ||
-                (onOpenProjectSettings && targetSession.project_id) ||
-                onDetachSession),
+                (onOpenProjectSettings && targetSession.project_id))) ||
+              detachAction,
           );
+
           return (
             <div
               ref={contextMenuRef}
@@ -1709,13 +1916,14 @@ export default function SessionTabBar({
                   Open project settings
                 </button>
               )}
-              {onDetachSession && targetSession && (
+              {detachAction && (
                 <button
                   type="button"
                   role="menuitem"
                   onClick={() => {
+                    const action = detachAction;
                     setContextMenu(null);
-                    onDetachSession(targetSession);
+                    action();
                   }}
                   className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors"
                 >
@@ -1728,22 +1936,22 @@ export default function SessionTabBar({
               <button
                 type="button"
                 role="menuitem"
+                disabled={!canCloseTarget}
                 onClick={() => {
-                  const id = contextMenu.sessionId;
                   setContextMenu(null);
-                  onCloseSession(id);
+                  closeSingleTab(targetRef);
                 }}
-                className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors"
+                className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors disabled:opacity-40 disabled:pointer-events-none"
               >
                 Close
               </button>
               <button
                 type="button"
                 role="menuitem"
-                disabled={otherIds.length === 0}
+                disabled={otherTabs.length === 0}
                 onClick={() => {
                   setContextMenu(null);
-                  closeBatch(otherIds);
+                  closeTabList(otherTabs);
                 }}
                 className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors disabled:opacity-40 disabled:pointer-events-none"
               >
@@ -1752,10 +1960,10 @@ export default function SessionTabBar({
               <button
                 type="button"
                 role="menuitem"
-                disabled={rightIds.length === 0}
+                disabled={rightTabs.length === 0}
                 onClick={() => {
                   setContextMenu(null);
-                  closeBatch(rightIds);
+                  closeTabList(rightTabs);
                 }}
                 className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors disabled:opacity-40 disabled:pointer-events-none"
               >
@@ -1765,11 +1973,12 @@ export default function SessionTabBar({
               <button
                 type="button"
                 role="menuitem"
+                disabled={allTabs.length === 0}
                 onClick={() => {
                   setContextMenu(null);
-                  closeBatch(allIds);
+                  closeTabList(allTabs);
                 }}
-                className="w-full text-left px-3 py-1.5 text-destructive hover:bg-destructive/10 transition-colors"
+                className="w-full text-left px-3 py-1.5 text-destructive hover:bg-destructive/10 transition-colors disabled:opacity-40 disabled:pointer-events-none"
               >
                 Close all tabs
               </button>

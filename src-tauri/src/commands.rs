@@ -4216,6 +4216,86 @@ pub async fn reattach_session_window(
     Ok(())
 }
 
+pub fn workspace_window_label(window_key: &str) -> String {
+    let sanitized: String = window_key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!("workspace-{}", sanitized)
+}
+
+#[tauri::command]
+pub async fn open_workspace_window(
+    app: AppHandle,
+    window_key: String,
+    query: String,
+    title: Option<String>,
+) -> Result<(), String> {
+    let label = workspace_window_label(&window_key);
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let window_title = match title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(t) => format!("{} — Helix", t),
+        None => "Helix".to_string(),
+    };
+    let clean_query = query.trim_start_matches('?');
+    let url = tauri::WebviewUrl::App(format!("index.html?{}", clean_query).into());
+    let win = tauri::WebviewWindowBuilder::new(&app, &label, url)
+        .title(&window_title)
+        .inner_size(1100.0, 780.0)
+        .min_inner_size(480.0, 420.0)
+        .decorations(false)
+        .resizable(true)
+        .disable_drag_drop_handler()
+        .build()
+        .map_err(|e| format!("Failed to open workspace window: {}", e))?;
+
+    #[cfg(target_os = "windows")]
+    crate::install_webview_context_menu_filter(&win);
+
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn reattach_workspace_window(
+    app: AppHandle,
+    window_key: String,
+    query: String,
+) -> Result<(), String> {
+    use tauri::Emitter;
+    let label = workspace_window_label(&window_key);
+    if let Some(detached) = app.get_webview_window(&label) {
+        let _ = detached.close();
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.unminimize();
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+    }
+    let _ = app.emit_to(
+        "main",
+        "workspace-reattach",
+        serde_json::json!({
+            "windowKey": window_key,
+            "query": query,
+        }),
+    );
+    Ok(())
+}
+
 // Worker Nodes (Distributed / Multi-OS / Container Workers)
 #[tauri::command]
 pub async fn list_worker_nodes(

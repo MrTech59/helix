@@ -778,6 +778,8 @@ pub fn run() {
             commands::open_session_window,
             commands::focus_session_window,
             commands::reattach_session_window,
+            commands::open_workspace_window,
+            commands::reattach_workspace_window,
             commands::list_worker_nodes,
             commands::get_worker_node,
             commands::create_worker_node,
