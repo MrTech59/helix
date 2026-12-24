@@ -9,11 +9,13 @@ import {
   hasStoredPinnedSessions,
   hasStoredSettings,
   loadPinnedSessions,
+  loadPersistedWorkspace,
   loadSettings,
   matchesShortcut,
   normalizeShortcut,
   sanitizePinnedSessionIds,
   sanitizeSettings,
+  savePersistedWorkspace,
   savePinnedSessionsToStorage,
   saveSettings,
 } from "./settings";
@@ -274,6 +276,41 @@ describe("sidebar navigation visibility & workspace shortcuts", () => {
       inbox: "",
       pullRequests: DEFAULT_WORKSPACE_SHORTCUTS.pullRequests,
       issues: "Ctrl+Shift+9",
+    });
+  });
+
+  it("persists and restores open Mission Control and Inbox workspace tab state", () => {
+    savePersistedWorkspace("local", {
+      openSessionIds: ["s-1"],
+      focusedSessionId: "s-1",
+      layoutMode: "single",
+      openMissionControlTab: true,
+      openInboxTab: true,
+      focusedWorkspaceTab: "inbox",
+    });
+
+    expect(loadPersistedWorkspace("local")).toEqual({
+      openSessionIds: ["s-1"],
+      focusedSessionId: "s-1",
+      layoutMode: "single",
+      openMissionControlTab: true,
+      openInboxTab: true,
+      focusedWorkspaceTab: "inbox",
+    });
+
+    // Legacy payloads without workspace tab flags remain backwards compatible
+    window.localStorage.setItem(
+      "helix_open_workspace_legacy",
+      JSON.stringify({
+        openSessionIds: ["s-legacy"],
+        focusedSessionId: "s-legacy",
+        layoutMode: "split",
+      }),
+    );
+    expect(loadPersistedWorkspace("legacy")).toEqual({
+      openSessionIds: ["s-legacy"],
+      focusedSessionId: "s-legacy",
+      layoutMode: "split",
     });
   });
 });

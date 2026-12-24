@@ -10,6 +10,8 @@ import {
   FolderOpen,
   GitBranch,
   GitPullRequest,
+  Inbox,
+  LayoutDashboard,
   Plus,
   Search,
   Sparkles,
@@ -61,6 +63,16 @@ interface SessionTabBarProps {
   focusedPrTabId?: string | null;
   openIssueTabs?: IssueWorkspaceTab[];
   focusedIssueTabId?: string | null;
+  openMissionControlTab?: boolean;
+  focusedMissionControlTab?: boolean;
+  missionControlBadgeCount?: number;
+  onSelectMissionControlTab?: () => void;
+  onCloseMissionControlTab?: () => void;
+  openInboxTab?: boolean;
+  focusedInboxTab?: boolean;
+  inboxBadgeCount?: number;
+  onSelectInboxTab?: () => void;
+  onCloseInboxTab?: () => void;
   projects: Project[];
   agentConnections: AgentConnection[];
   sessionActivity: Record<string, SessionActivity>;
@@ -122,6 +134,16 @@ export default function SessionTabBar({
   focusedPrTabId = null,
   openIssueTabs = EMPTY_ISSUE_TABS,
   focusedIssueTabId = null,
+  openMissionControlTab = false,
+  focusedMissionControlTab = false,
+  missionControlBadgeCount = 0,
+  onSelectMissionControlTab,
+  onCloseMissionControlTab,
+  openInboxTab = false,
+  focusedInboxTab = false,
+  inboxBadgeCount = 0,
+  onSelectInboxTab,
+  onCloseInboxTab,
   projects,
   agentConnections,
   sessionActivity,
@@ -201,7 +223,9 @@ export default function SessionTabBar({
     const availableWidth = header?.clientWidth || strip.clientWidth;
     setIsCompactTabs(
       availableWidth > 0 &&
-        (openSessions.length +
+        ((openMissionControlTab ? 1 : 0) +
+          (openInboxTab ? 1 : 0) +
+          openSessions.length +
           openProjectTabs.length +
           openPrTabs.length +
           openIssueTabs.length) *
@@ -209,6 +233,8 @@ export default function SessionTabBar({
           availableWidth,
     );
   }, [
+    openMissionControlTab,
+    openInboxTab,
     openSessions.length,
     openProjectTabs.length,
     openPrTabs.length,
@@ -219,6 +245,10 @@ export default function SessionTabBar({
     updateScrollState();
   }, [
     updateScrollState,
+    openMissionControlTab,
+    focusedMissionControlTab,
+    openInboxTab,
+    focusedInboxTab,
     openSessions,
     openProjectTabs,
     openPrTabs,
@@ -285,10 +315,23 @@ export default function SessionTabBar({
     if (!strip) return;
 
     let activeEl: HTMLElement | undefined;
-    if (focusedPrTabId) {
+    if (focusedMissionControlTab) {
+      activeEl =
+        strip.querySelector<HTMLElement>(
+          '[data-workspace-tab-id="mission-control"]',
+        ) ?? undefined;
+    } else if (focusedInboxTab) {
+      activeEl =
+        strip.querySelector<HTMLElement>('[data-workspace-tab-id="inbox"]') ??
+        undefined;
+    } else if (focusedPrTabId) {
       activeEl = Array.from(
         strip.querySelectorAll<HTMLElement>("[data-pr-tab-id]"),
       ).find((el) => el.getAttribute("data-pr-tab-id") === focusedPrTabId);
+    } else if (focusedIssueTabId) {
+      activeEl = Array.from(
+        strip.querySelectorAll<HTMLElement>("[data-issue-tab-id]"),
+      ).find((el) => el.getAttribute("data-issue-tab-id") === focusedIssueTabId);
     } else if (focusedProjectTabId) {
       activeEl = Array.from(
         strip.querySelectorAll<HTMLElement>("[data-project-tab-id]"),
@@ -323,12 +366,18 @@ export default function SessionTabBar({
       updateScrollState();
     }
   }, [
+    focusedMissionControlTab,
+    focusedInboxTab,
     focusedSessionId,
     focusedProjectTabId,
     focusedPrTabId,
+    focusedIssueTabId,
+    openMissionControlTab,
+    openInboxTab,
     openSessions,
     openProjectTabs,
     openPrTabs,
+    openIssueTabs,
     updateScrollState,
   ]);
 
@@ -530,9 +579,12 @@ export default function SessionTabBar({
   };
 
   if (
+    !openMissionControlTab &&
+    !openInboxTab &&
     openSessions.length === 0 &&
     openProjectTabs.length === 0 &&
-    openPrTabs.length === 0
+    openPrTabs.length === 0 &&
+    openIssueTabs.length === 0
   ) {
     return null;
   }
@@ -718,8 +770,19 @@ export default function SessionTabBar({
           "project settings".includes(normalizedQuery),
       )
     : openProjectTabs;
+  const showMissionControlInOverflow =
+    openMissionControlTab &&
+    (!normalizedQuery || "mission control".includes(normalizedQuery));
+  const showInboxInOverflow =
+    openInboxTab &&
+    (!normalizedQuery || "inbox".includes(normalizedQuery));
   const totalOpenTabCount =
-    openSessions.length + openProjectTabs.length + openPrTabs.length;
+    (openMissionControlTab ? 1 : 0) +
+    (openInboxTab ? 1 : 0) +
+    openSessions.length +
+    openProjectTabs.length +
+    openPrTabs.length +
+    openIssueTabs.length;
 
   return (
     <>
@@ -748,9 +811,168 @@ export default function SessionTabBar({
           }}
           className="flex items-stretch min-w-0 overflow-x-auto no-scrollbar"
         >
+          {openMissionControlTab && (
+            <div
+              key="workspace:mission-control"
+              data-workspace-tab-id="mission-control"
+              data-testid="tab-mission-control"
+              title="Mission Control"
+              onMouseDown={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                }
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1 && onCloseMissionControlTab) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onCloseMissionControlTab();
+                }
+              }}
+              onClick={(e) => {
+                const target = e.target as HTMLElement | null;
+                if (target?.closest('button[aria-label^="Close tab"]')) {
+                  return;
+                }
+                onSelectMissionControlTab?.();
+              }}
+              className={cn(
+                "group relative flex items-center h-full text-xs transition-colors shrink-0 cursor-pointer min-w-[110px] max-w-[200px] border-r border-border/50 border-t-2 border-b",
+                isCompactTabs ? "gap-1.5 pl-2.5 pr-1.5" : "gap-2 pl-3 pr-2",
+                focusedMissionControlTab
+                  ? "bg-background helix-glass-tab-active text-foreground font-medium border-t-primary border-b-transparent z-10"
+                  : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-background/40 border-t-transparent border-b-border",
+              )}
+            >
+              <LayoutDashboard
+                className={cn(
+                  "h-3.5 w-3.5 shrink-0",
+                  focusedMissionControlTab ? "text-primary" : "text-primary/75",
+                )}
+              />
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectMissionControlTab?.();
+                }}
+                className="h-full flex items-center flex-1 min-w-0 text-left cursor-pointer"
+              >
+                <span className="truncate">Mission Control</span>
+              </button>
+              {missionControlBadgeCount > 0 && (
+                <span
+                  data-testid="tab-mission-control-badge"
+                  className="px-1.5 py-0.25 rounded-full text-[10px] leading-tight font-semibold tabular-nums bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 shrink-0"
+                >
+                  {missionControlBadgeCount > 99 ? "99+" : missionControlBadgeCount}
+                </span>
+              )}
+              {onCloseMissionControlTab && (
+                <button
+                  type="button"
+                  aria-label="Close tab Mission Control"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCloseMissionControlTab();
+                  }}
+                  className={cn(
+                    "h-7 w-7 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
+                    focusedMissionControlTab
+                      ? "opacity-80 md:opacity-70 hover:opacity-100"
+                      : "opacity-70 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100",
+                  )}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {openInboxTab && (
+            <div
+              key="workspace:inbox"
+              data-workspace-tab-id="inbox"
+              data-testid="tab-inbox"
+              title="Inbox"
+              onMouseDown={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                }
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1 && onCloseInboxTab) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onCloseInboxTab();
+                }
+              }}
+              onClick={(e) => {
+                const target = e.target as HTMLElement | null;
+                if (target?.closest('button[aria-label^="Close tab"]')) {
+                  return;
+                }
+                onSelectInboxTab?.();
+              }}
+              className={cn(
+                "group relative flex items-center h-full text-xs transition-colors shrink-0 cursor-pointer min-w-[96px] max-w-[180px] border-r border-border/50 border-t-2 border-b",
+                isCompactTabs ? "gap-1.5 pl-2.5 pr-1.5" : "gap-2 pl-3 pr-2",
+                focusedInboxTab
+                  ? "bg-background helix-glass-tab-active text-foreground font-medium border-t-primary border-b-transparent z-10"
+                  : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-background/40 border-t-transparent border-b-border",
+              )}
+            >
+              <Inbox
+                className={cn(
+                  "h-3.5 w-3.5 shrink-0",
+                  focusedInboxTab ? "text-primary" : "text-primary/75",
+                )}
+              />
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectInboxTab?.();
+                }}
+                className="h-full flex items-center flex-1 min-w-0 text-left cursor-pointer"
+              >
+                <span className="truncate">Inbox</span>
+              </button>
+              {inboxBadgeCount > 0 && (
+                <span
+                  data-testid="tab-inbox-badge"
+                  className="px-1.5 py-0.25 rounded-full text-[10px] leading-tight font-semibold tabular-nums bg-primary/15 text-primary border border-primary/30 shrink-0"
+                >
+                  {inboxBadgeCount > 99 ? "99+" : inboxBadgeCount}
+                </span>
+              )}
+              {onCloseInboxTab && (
+                <button
+                  type="button"
+                  aria-label="Close tab Inbox"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCloseInboxTab();
+                  }}
+                  className={cn(
+                    "h-7 w-7 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
+                    focusedInboxTab
+                      ? "opacity-80 md:opacity-70 hover:opacity-100"
+                      : "opacity-70 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100",
+                  )}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          )}
+
           {openSessions.map((s, idx) => {
             const isFocused =
+              !focusedMissionControlTab &&
+              !focusedInboxTab &&
               !focusedPrTabId &&
+              !focusedIssueTabId &&
               !focusedProjectTabId &&
               focusedSessionId === s.id;
             const isVisibleInPane =
@@ -1002,7 +1224,11 @@ export default function SessionTabBar({
           })}
           {openProjectTabs.map((project) => {
             const isFocused =
-              !focusedPrTabId && focusedProjectTabId === project.id;
+              !focusedMissionControlTab &&
+              !focusedInboxTab &&
+              !focusedPrTabId &&
+              !focusedIssueTabId &&
+              focusedProjectTabId === project.id;
             const tooltipTitle = project.working_dir
               ? `${project.name} · ${project.working_dir}`
               : `${project.name} · Project settings`;
@@ -1078,7 +1304,10 @@ export default function SessionTabBar({
             );
           })}
           {openPrTabs.map((tab) => {
-            const isFocused = focusedPrTabId === tab.id;
+            const isFocused =
+              !focusedMissionControlTab &&
+              !focusedInboxTab &&
+              focusedPrTabId === tab.id;
             const iconTone =
               tab.kind === "inbox"
                 ? "text-primary"
@@ -1165,7 +1394,11 @@ export default function SessionTabBar({
           })}
 
           {openIssueTabs.map((tab) => {
-            const isFocused = focusedIssueTabId === tab.id;
+            const isFocused =
+              !focusedMissionControlTab &&
+              !focusedInboxTab &&
+              !focusedPrTabId &&
+              focusedIssueTabId === tab.id;
             const iconTone =
               tab.kind === "inbox"
                 ? "text-primary"
@@ -1557,15 +1790,111 @@ export default function SessionTabBar({
             />
           </div>
           <div className="max-h-[min(60vh,28rem)] overflow-y-auto py-1">
-            {filteredOpenSessions.length === 0 &&
+            {!showMissionControlInOverflow &&
+            !showInboxInOverflow &&
+            filteredOpenSessions.length === 0 &&
             filteredOpenProjectTabs.length === 0 ? (
               <div className="px-3 py-4 text-center text-muted-foreground">
                 No matching tabs
               </div>
             ) : (
               <>
+                {showMissionControlInOverflow && (
+                  <div
+                    key="overflow-workspace:mission-control"
+                    className={cn(
+                      "group flex items-center gap-2 px-3 py-1.5 transition-colors",
+                      focusedMissionControlTab
+                        ? "bg-accent text-accent-foreground font-medium"
+                        : "hover:bg-accent/60 text-foreground",
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAllTabsMenuPos(null);
+                        onSelectMissionControlTab?.();
+                      }}
+                      className="flex-1 min-w-0 flex items-center gap-2 text-left"
+                    >
+                      <span className="w-3 flex items-center justify-center shrink-0">
+                        <LayoutDashboard className="h-3 w-3 text-primary" />
+                      </span>
+                      <span className="min-w-0 flex-1 flex items-center gap-1.5">
+                        <span className="truncate">Mission Control</span>
+                        {missionControlBadgeCount > 0 && (
+                          <span className="px-1.5 py-0.25 rounded-full text-[10px] leading-tight font-semibold tabular-nums bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 shrink-0">
+                            {missionControlBadgeCount > 99
+                              ? "99+"
+                              : missionControlBadgeCount}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                    {onCloseMissionControlTab && (
+                      <button
+                        type="button"
+                        aria-label="Close tab Mission Control from list"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCloseMissionControlTab();
+                        }}
+                        className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground opacity-60 group-hover:opacity-100 transition-opacity shrink-0"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                )}
+                {showInboxInOverflow && (
+                  <div
+                    key="overflow-workspace:inbox"
+                    className={cn(
+                      "group flex items-center gap-2 px-3 py-1.5 transition-colors",
+                      focusedInboxTab
+                        ? "bg-accent text-accent-foreground font-medium"
+                        : "hover:bg-accent/60 text-foreground",
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAllTabsMenuPos(null);
+                        onSelectInboxTab?.();
+                      }}
+                      className="flex-1 min-w-0 flex items-center gap-2 text-left"
+                    >
+                      <span className="w-3 flex items-center justify-center shrink-0">
+                        <Inbox className="h-3 w-3 text-primary" />
+                      </span>
+                      <span className="min-w-0 flex-1 flex items-center gap-1.5">
+                        <span className="truncate">Inbox</span>
+                        {inboxBadgeCount > 0 && (
+                          <span className="px-1.5 py-0.25 rounded-full text-[10px] leading-tight font-semibold tabular-nums bg-primary/15 text-primary border border-primary/30 shrink-0">
+                            {inboxBadgeCount > 99 ? "99+" : inboxBadgeCount}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                    {onCloseInboxTab && (
+                      <button
+                        type="button"
+                        aria-label="Close tab Inbox from list"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCloseInboxTab();
+                        }}
+                        className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground opacity-60 group-hover:opacity-100 transition-opacity shrink-0"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                )}
                 {filteredOpenSessions.map((s) => {
                   const isFocused =
+                    !focusedMissionControlTab &&
+                    !focusedInboxTab &&
                     !focusedPrTabId &&
                     !focusedIssueTabId &&
                     !focusedProjectTabId &&
@@ -1655,6 +1984,8 @@ export default function SessionTabBar({
               })}
                 {filteredOpenProjectTabs.map((project) => {
                   const isFocused =
+                    !focusedMissionControlTab &&
+                    !focusedInboxTab &&
                     !focusedPrTabId &&
                     !focusedIssueTabId &&
                     focusedProjectTabId === project.id;

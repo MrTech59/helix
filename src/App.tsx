@@ -297,6 +297,8 @@ function App() {
   );
   const [initialIssueProjectFilter, setInitialIssueProjectFilter] =
     useState<InitialIssueProjectFilter | null>(null);
+  const [openMissionControlTab, setOpenMissionControlTab] =
+    useState<boolean>(true);
   const [showMissionControl, setShowMissionControl] = useState<boolean>(false);
   const [missionControlNavTarget, setMissionControlNavTarget] = useState<{
     tab: MissionControlTab;
@@ -304,6 +306,7 @@ function App() {
     taskProjectFilter: string;
     nonce: number;
   } | null>(null);
+  const [openInboxTab, setOpenInboxTab] = useState<boolean>(false);
   const [showInbox, setShowInbox] = useState<boolean>(false);
   const [inboxSummary, setInboxSummary] = useState<InboxSummary | null>(null);
   const inboxSummarySeqRef = useRef(0);
@@ -1090,11 +1093,22 @@ function App() {
       openSessionIds: openSessions.map((s) => s.id),
       focusedSessionId,
       layoutMode,
+      openMissionControlTab,
+      openInboxTab,
+      focusedWorkspaceTab: showInbox
+        ? "inbox"
+        : showMissionControl
+          ? "mission_control"
+          : null,
     });
   }, [
     openSessions,
     focusedSessionId,
     layoutMode,
+    openMissionControlTab,
+    openInboxTab,
+    showMissionControl,
+    showInbox,
     settings.rememberOpenSessions,
     activeBackendId,
     needsWebPairing,
@@ -1840,7 +1854,7 @@ function App() {
         hasRestoredWorkspaceRef.current = true;
         if (rememberOpenSessionsRef.current) {
           const saved = loadPersistedWorkspace(activeBackendId);
-          if (saved && saved.openSessionIds.length > 0) {
+          if (saved) {
             const sessionMap = new Map<string, Session>();
             for (const list of Object.values(projectSessionMap)) {
               for (const s of list) sessionMap.set(s.id, s);
@@ -1851,6 +1865,17 @@ function App() {
             const restored = saved.openSessionIds
               .map((id) => sessionMap.get(id))
               .filter((s): s is Session => Boolean(s));
+            const restoredInbox = Boolean(saved.openInboxTab);
+            const hasSavedWorkspaceTabs =
+              saved.openMissionControlTab !== undefined ||
+              saved.openInboxTab !== undefined;
+            const restoredMc = hasSavedWorkspaceTabs
+              ? Boolean(saved.openMissionControlTab)
+              : restored.length === 0;
+            const willHaveAnyTab =
+              restored.length > 0 || restoredInbox || restoredMc;
+            setOpenMissionControlTab(willHaveAnyTab ? restoredMc : true);
+            setOpenInboxTab(restoredInbox);
             if (restored.length > 0) {
               setOpenSessions(restored);
               const focused =
@@ -1861,6 +1886,19 @@ function App() {
               setLayoutMode(
                 restored.length <= 1 ? "single" : saved.layoutMode,
               );
+            }
+            if (saved.focusedWorkspaceTab === "inbox" && restoredInbox) {
+              setShowInbox(true);
+              setShowMissionControl(false);
+            } else if (
+              saved.focusedWorkspaceTab === "mission_control" &&
+              restoredMc
+            ) {
+              setShowMissionControl(true);
+              setShowInbox(false);
+            } else if (restored.length === 0 && restoredInbox && !restoredMc) {
+              setShowInbox(true);
+              setShowMissionControl(false);
             }
           }
         }
@@ -1917,7 +1955,21 @@ function App() {
       const next = prev.filter((id) => id !== projectId);
       setFocusedProjectTabId((cur) => {
         if (cur !== projectId) return cur;
-        if (next.length === 0) return null;
+        if (next.length === 0) {
+          if (
+            openSessions.length === 0 &&
+            openPrTabs.length === 0 &&
+            openIssueTabs.length === 0
+          ) {
+            if (openInboxTab) {
+              setShowInbox(true);
+            } else {
+              setOpenMissionControlTab(true);
+              setShowMissionControl(true);
+            }
+          }
+          return null;
+        }
         return next[Math.max(0, idx - 1)] ?? next[0];
       });
       return next;
@@ -2832,11 +2884,22 @@ function App() {
           !fallbackSessionId &&
           !focusedProjectTabId &&
           !focusedPrTabId &&
-          openProjectTabIds.length > 0
+          !focusedIssueTabId
         ) {
-          setFocusedProjectTabId(
-            openProjectTabIds[openProjectTabIds.length - 1],
-          );
+          if (openProjectTabIds.length > 0) {
+            setFocusedProjectTabId(
+              openProjectTabIds[openProjectTabIds.length - 1],
+            );
+          } else if (openPrTabs.length > 0) {
+            setFocusedPrTabId(openPrTabs[openPrTabs.length - 1].id);
+          } else if (openIssueTabs.length > 0) {
+            setFocusedIssueTabId(openIssueTabs[openIssueTabs.length - 1].id);
+          } else if (openInboxTab && !openMissionControlTab) {
+            setShowInbox(true);
+          } else {
+            setOpenMissionControlTab(true);
+            setShowMissionControl(true);
+          }
         }
       }
       if (next.length <= 1 && layoutMode !== "single") {
@@ -2875,11 +2938,22 @@ function App() {
           !fallbackSessionId &&
           !focusedProjectTabId &&
           !focusedPrTabId &&
-          openProjectTabIds.length > 0
+          !focusedIssueTabId
         ) {
-          setFocusedProjectTabId(
-            openProjectTabIds[openProjectTabIds.length - 1],
-          );
+          if (openProjectTabIds.length > 0) {
+            setFocusedProjectTabId(
+              openProjectTabIds[openProjectTabIds.length - 1],
+            );
+          } else if (openPrTabs.length > 0) {
+            setFocusedPrTabId(openPrTabs[openPrTabs.length - 1].id);
+          } else if (openIssueTabs.length > 0) {
+            setFocusedIssueTabId(openIssueTabs[openIssueTabs.length - 1].id);
+          } else if (openInboxTab && !openMissionControlTab) {
+            setShowInbox(true);
+          } else {
+            setOpenMissionControlTab(true);
+            setShowMissionControl(true);
+          }
         }
       }
       if (next.length <= 1 && layoutMode !== "single") {
@@ -2971,6 +3045,7 @@ function App() {
       setFocusedIssueTabId(null);
       setFocusedProjectTabId(null);
       setShowMissionControl(false);
+      setOpenInboxTab(true);
       setShowInbox(true);
     }
   };
@@ -3176,6 +3251,7 @@ function App() {
     setFocusedIssueTabId(null);
     setFocusedProjectTabId(null);
     setShowInbox(false);
+    setOpenMissionControlTab(true);
     setShowMissionControl(true);
     if (isMobile) setSidebarOpen(false);
     refreshInboxSummary();
@@ -3193,6 +3269,7 @@ function App() {
       setFocusedIssueTabId(null);
       setFocusedProjectTabId(null);
       setShowInbox(false);
+      setOpenMissionControlTab(true);
       setShowMissionControl(true);
       if (isMobile) setSidebarOpen(false);
       refreshInboxSummary();
@@ -3205,10 +3282,83 @@ function App() {
     setFocusedIssueTabId(null);
     setFocusedProjectTabId(null);
     setShowMissionControl(false);
+    setOpenInboxTab(true);
     setShowInbox(true);
     if (isMobile) setSidebarOpen(false);
     refreshInboxSummary();
   }, [isMobile, refreshInboxSummary]);
+
+  const closeMissionControlTab = useCallback(() => {
+    const hasOtherTabs =
+      openInboxTab ||
+      openSessions.length > 0 ||
+      openProjectTabIds.length > 0 ||
+      openPrTabs.length > 0 ||
+      openIssueTabs.length > 0;
+    if (!hasOtherTabs) return;
+    const wasActive =
+      showMissionControl ||
+      (!showInbox &&
+        !focusedPrTabId &&
+        !focusedIssueTabId &&
+        !focusedProjectTabId &&
+        openSessions.length === 0);
+    setOpenMissionControlTab(false);
+    setShowMissionControl(false);
+    if (wasActive) {
+      if (openInboxTab) {
+        setShowInbox(true);
+      } else if (openSessions.length > 0) {
+        setFocusedSessionId((cur) => cur ?? openSessions[openSessions.length - 1].id);
+      } else if (openProjectTabIds.length > 0) {
+        setFocusedProjectTabId(openProjectTabIds[openProjectTabIds.length - 1]);
+      } else if (openPrTabs.length > 0) {
+        setFocusedPrTabId(openPrTabs[openPrTabs.length - 1].id);
+      } else if (openIssueTabs.length > 0) {
+        setFocusedIssueTabId(openIssueTabs[openIssueTabs.length - 1].id);
+      }
+    }
+  }, [
+    openInboxTab,
+    openSessions,
+    openProjectTabIds,
+    openPrTabs,
+    openIssueTabs,
+    showMissionControl,
+    showInbox,
+    focusedPrTabId,
+    focusedIssueTabId,
+    focusedProjectTabId,
+  ]);
+
+  const closeInboxTab = useCallback(() => {
+    const wasActive = showInbox;
+    setOpenInboxTab(false);
+    setShowInbox(false);
+    if (wasActive) {
+      if (openMissionControlTab) {
+        setShowMissionControl(true);
+      } else if (openSessions.length > 0) {
+        setFocusedSessionId((cur) => cur ?? openSessions[openSessions.length - 1].id);
+      } else if (openProjectTabIds.length > 0) {
+        setFocusedProjectTabId(openProjectTabIds[openProjectTabIds.length - 1]);
+      } else if (openPrTabs.length > 0) {
+        setFocusedPrTabId(openPrTabs[openPrTabs.length - 1].id);
+      } else if (openIssueTabs.length > 0) {
+        setFocusedIssueTabId(openIssueTabs[openIssueTabs.length - 1].id);
+      } else {
+        setOpenMissionControlTab(true);
+        setShowMissionControl(true);
+      }
+    }
+  }, [
+    showInbox,
+    openMissionControlTab,
+    openSessions,
+    openProjectTabIds,
+    openPrTabs,
+    openIssueTabs,
+  ]);
 
   workspaceShortcutsRef.current = {
     shortcuts: settings.workspaceShortcuts,
@@ -3324,6 +3474,7 @@ function App() {
                   setFocusedIssueTabId(null);
                   setFocusedProjectTabId(null);
                   setShowMissionControl(false);
+                  setOpenInboxTab(true);
                   setShowInbox(true);
                 }
               },
@@ -3430,31 +3581,65 @@ function App() {
     };
   }, [needsWebPairing, activeBackendId, projects.length]);
 
-  const closePrTab = useCallback((tabId: string) => {
-    setOpenPrTabs((prev) => {
-      const idx = prev.findIndex((t) => t.id === tabId);
-      const next = prev.filter((t) => t.id !== tabId);
-      setFocusedPrTabId((cur) => {
-        if (cur !== tabId) return cur;
-        if (next.length === 0) return null;
-        return next[Math.max(0, idx - 1)]?.id ?? next[0].id;
+  const closePrTab = useCallback(
+    (tabId: string) => {
+      setOpenPrTabs((prev) => {
+        const idx = prev.findIndex((t) => t.id === tabId);
+        const next = prev.filter((t) => t.id !== tabId);
+        setFocusedPrTabId((cur) => {
+          if (cur !== tabId) return cur;
+          if (next.length === 0) {
+            if (
+              openSessions.length === 0 &&
+              openProjectTabIds.length === 0 &&
+              openIssueTabs.length === 0
+            ) {
+              if (openInboxTab) {
+                setShowInbox(true);
+              } else {
+                setOpenMissionControlTab(true);
+                setShowMissionControl(true);
+              }
+            }
+            return null;
+          }
+          return next[Math.max(0, idx - 1)]?.id ?? next[0].id;
+        });
+        return next;
       });
-      return next;
-    });
-  }, []);
+    },
+    [openSessions.length, openProjectTabIds.length, openIssueTabs.length, openInboxTab],
+  );
 
-  const closeIssueTab = useCallback((tabId: string) => {
-    setOpenIssueTabs((prev) => {
-      const idx = prev.findIndex((t) => t.id === tabId);
-      const next = prev.filter((t) => t.id !== tabId);
-      setFocusedIssueTabId((cur) => {
-        if (cur !== tabId) return cur;
-        if (next.length === 0) return null;
-        return next[Math.max(0, idx - 1)]?.id ?? next[0].id;
+  const closeIssueTab = useCallback(
+    (tabId: string) => {
+      setOpenIssueTabs((prev) => {
+        const idx = prev.findIndex((t) => t.id === tabId);
+        const next = prev.filter((t) => t.id !== tabId);
+        setFocusedIssueTabId((cur) => {
+          if (cur !== tabId) return cur;
+          if (next.length === 0) {
+            if (
+              openSessions.length === 0 &&
+              openProjectTabIds.length === 0 &&
+              openPrTabs.length === 0
+            ) {
+              if (openInboxTab) {
+                setShowInbox(true);
+              } else {
+                setOpenMissionControlTab(true);
+                setShowMissionControl(true);
+              }
+            }
+            return null;
+          }
+          return next[Math.max(0, idx - 1)]?.id ?? next[0].id;
+        });
+        return next;
       });
-      return next;
-    });
-  }, []);
+    },
+    [openSessions.length, openProjectTabIds.length, openPrTabs.length, openInboxTab],
+  );
 
   const focusedPrTab = focusedPrTabId
     ? (openPrTabs.find((t) => t.id === focusedPrTabId) ?? null)
@@ -4066,6 +4251,10 @@ function App() {
                     setFocusedPrTabId(null);
                     setOpenIssueTabs([]);
                     setFocusedIssueTabId(null);
+                    setOpenMissionControlTab(true);
+                    setShowMissionControl(false);
+                    setOpenInboxTab(false);
+                    setShowInbox(false);
                     setFocusedSessionId(null);
                     setSessionActivity({});
                     setBtwDrafts({});
@@ -4198,12 +4387,34 @@ function App() {
           ))}
 
       <div className="flex-1 flex flex-col min-w-0 min-h-0 h-full overflow-hidden">
-        {(openPrTabs.length > 0 ||
+        {(openMissionControlTab ||
+          openInboxTab ||
+          openPrTabs.length > 0 ||
           openIssueTabs.length > 0 ||
           openProjectTabs.length > 0 ||
           visibleSessions.length <= 1 ||
           openSessions.length > visibleSessions.length) && (
           <SessionTabBar
+            openMissionControlTab={openMissionControlTab}
+            focusedMissionControlTab={
+              openMissionControlTab && isMissionControlActive
+            }
+            missionControlBadgeCount={missionControlAttentionCount}
+            onSelectMissionControlTab={openMissionControl}
+            onCloseMissionControlTab={
+              openInboxTab ||
+              openSessions.length > 0 ||
+              openProjectTabs.length > 0 ||
+              openPrTabs.length > 0 ||
+              openIssueTabs.length > 0
+                ? closeMissionControlTab
+                : undefined
+            }
+            openInboxTab={openInboxTab}
+            focusedInboxTab={openInboxTab && showInbox}
+            inboxBadgeCount={inboxBadgeCount}
+            onSelectInboxTab={openInbox}
+            onCloseInboxTab={closeInboxTab}
             openSessions={openSessions}
             focusedSessionId={focusedSessionId}
             visibleSessionIds={visibleSessions.map((s) => s.id)}
@@ -5184,6 +5395,10 @@ function App() {
             setFocusedPrTabId(null);
             setOpenIssueTabs([]);
             setFocusedIssueTabId(null);
+            setOpenMissionControlTab(true);
+            setShowMissionControl(false);
+            setOpenInboxTab(false);
+            setShowInbox(false);
             setFocusedSessionId(null);
             setSessionActivity({});
             setBtwDrafts({});

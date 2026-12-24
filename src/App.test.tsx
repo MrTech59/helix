@@ -462,6 +462,12 @@ describe("App", () => {
     await user.click(screen.getByText("Chat One"));
     await user.click(screen.getByRole("button", { name: "Tile Chat Two" }));
 
+    // Mission Control tab remains open so the tab strip stays visible until it is closed
+    expect(screen.getByTestId("tab-mission-control")).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Close tab Mission Control" }),
+    );
+
     // Both sessions are visible simultaneously in split view; redundant tab strip is hidden
     expect(
       screen.queryByRole("button", { name: "Close tab Chat One" }),
@@ -1332,6 +1338,9 @@ describe("App", () => {
         openSessionIds: ["s1", "s2"],
         focusedSessionId: "s2",
         layoutMode: "split",
+        openMissionControlTab: true,
+        openInboxTab: false,
+        focusedWorkspaceTab: null,
       });
     });
 
@@ -3887,7 +3896,11 @@ describe("App", () => {
     ).toBeInTheDocument();
 
     // Switch to Mission Control and click Jump on the Needs You card for Second Chat
-    await user.click(screen.getByRole("button", { name: "Mission Control" }));
+    await user.click(
+      within(screen.getByTestId("sidebar-workspace-nav")).getByRole("button", {
+        name: /Mission Control/i,
+      }),
+    );
     expect(
       await screen.findByTestId("mission-control-view"),
     ).toBeInTheDocument();
@@ -4253,5 +4266,112 @@ describe("App", () => {
     expect(
       await screen.findByRole("heading", { level: 2, name: "Teamwork Worker T2" }),
     ).toBeInTheDocument();
+  });
+
+  it("opens Mission Control and Inbox as tabs, switches between them and sessions, closes them with fallback, and persists across reloads", async () => {
+    const user = userEvent.setup();
+    const sessionA = {
+      id: "sess-tab-mc-1",
+      project_id: null,
+      agent_connection_id: null,
+      acp_session_id: null,
+      title: "Chat Alpha",
+      worktree_path: null,
+      worktree_branch: null,
+      worktree_base_branch: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    vi.mocked(api.listProjects).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([sessionA]);
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      unreadNotificationsCount: 1,
+      actionNeededCount: 1,
+      totalBadgeCount: 2,
+      snoozedSessionsCount: 0,
+      actionNeeded: [
+        {
+          id: "notif:tab-test-1",
+          kind: "agent_notification",
+          projectId: null,
+          projectName: null,
+          projectAccentColor: null,
+          sessionId: null,
+          sessionTitle: null,
+          title: "Needs attention",
+          subtitle: "Quick check",
+          createdAt: "2026-01-01T00:00:00Z",
+          payload: {},
+        },
+      ],
+      snoozedSessions: [],
+    });
+
+    const { unmount } = render(<App />);
+
+    // Fresh launch automatically opens Mission Control tab
+    expect(await screen.findByTestId("tab-mission-control")).toBeInTheDocument();
+    expect(screen.queryByTestId("tab-inbox")).not.toBeInTheDocument();
+
+    // Open a session from the sidebar -> Mission Control tab remains open alongside session tab
+    await user.click(await screen.findByText("Chat Alpha"));
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Chat Alpha" }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("tab-mission-control")).toBeInTheDocument();
+
+    // Open Inbox from sidebar -> opens Inbox tab and focuses UnifiedInboxView
+    const nav = screen.getByTestId("sidebar-workspace-nav");
+    await user.click(within(nav).getByRole("button", { name: /Inbox/i }));
+    expect(await screen.findByTestId("unified-inbox-view")).toBeInTheDocument();
+    expect(screen.getByTestId("tab-inbox")).toBeInTheDocument();
+    expect(screen.getByTestId("tab-inbox-badge")).toHaveTextContent("2");
+
+    // Click Mission Control tab directly in tab bar -> switches to Mission Control
+    await user.click(
+      within(screen.getByTestId("tab-mission-control")).getByRole("button", {
+        name: "Mission Control",
+      }),
+    );
+    expect(screen.queryByTestId("unified-inbox-view")).not.toBeInTheDocument();
+
+    // Close Mission Control tab -> falls back to Inbox tab
+    await user.click(
+      screen.getByRole("button", { name: "Close tab Mission Control" }),
+    );
+    expect(screen.queryByTestId("tab-mission-control")).not.toBeInTheDocument();
+    expect(await screen.findByTestId("unified-inbox-view")).toBeInTheDocument();
+
+    // Verify persisted workspace saved openInboxTab + focusedWorkspaceTab: "inbox"
+    await waitFor(() => {
+      const raw = window.localStorage.getItem("helix_open_workspace_local");
+      expect(raw).toBeTruthy();
+      const parsed = JSON.parse(raw!);
+      expect(parsed.openInboxTab).toBe(true);
+      expect(parsed.openMissionControlTab).toBe(false);
+      expect(parsed.focusedWorkspaceTab).toBe("inbox");
+    });
+
+    // Reload app -> restores Inbox tab focused and Chat Alpha open, without Mission Control tab
+    unmount();
+    render(<App />);
+    expect(await screen.findByTestId("unified-inbox-view")).toBeInTheDocument();
+    expect(screen.getByTestId("tab-inbox")).toBeInTheDocument();
+    expect(screen.queryByTestId("tab-mission-control")).not.toBeInTheDocument();
+
+    // Close Inbox tab -> falls back to Chat Alpha session
+    await user.click(screen.getByRole("button", { name: "Close tab Inbox" }));
+    expect(screen.queryByTestId("tab-inbox")).not.toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Chat Alpha" }),
+    ).toBeInTheDocument();
+
+    // Close last session tab -> auto-opens Mission Control tab
+    await user.click(
+      screen.getByRole("button", { name: "Close tab Chat Alpha" }),
+    );
+    expect(await screen.findByTestId("tab-mission-control")).toBeInTheDocument();
   });
 });

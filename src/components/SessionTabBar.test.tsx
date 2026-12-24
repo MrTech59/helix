@@ -1110,4 +1110,90 @@ describe("SessionTabBar", () => {
     );
     expect(onOpenProjectSettings).toHaveBeenCalledWith("p1");
   });
+
+  it("renders Mission Control and Inbox tabs on the far left with live badges, close buttons, and overflow menu entries", async () => {
+    const user = userEvent.setup();
+    const onSelectMissionControlTab = vi.fn();
+    const onCloseMissionControlTab = vi.fn();
+    const onSelectInboxTab = vi.fn();
+    const onCloseInboxTab = vi.fn();
+
+    render(
+      <SessionTabBar
+        openMissionControlTab
+        focusedMissionControlTab={false}
+        missionControlBadgeCount={3}
+        onSelectMissionControlTab={onSelectMissionControlTab}
+        onCloseMissionControlTab={onCloseMissionControlTab}
+        openInboxTab
+        focusedInboxTab
+        inboxBadgeCount={7}
+        onSelectInboxTab={onSelectInboxTab}
+        onCloseInboxTab={onCloseInboxTab}
+        openSessions={[projectSession, quickChatSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+      />,
+    );
+
+    const strip = screen.getByTestId("session-tab-strip");
+    const mcTab = screen.getByTestId("tab-mission-control");
+    const inboxTab = screen.getByTestId("tab-inbox");
+    const firstSessionTab = strip.querySelector('[data-session-id="s1"]');
+    expect(firstSessionTab).toBeTruthy();
+
+    // Mission Control & Inbox appear before session tabs
+    const children = Array.from(strip.children);
+    expect(children.indexOf(mcTab)).toBe(0);
+    expect(children.indexOf(inboxTab)).toBe(1);
+    expect(children.indexOf(firstSessionTab as Element)).toBe(2);
+
+    // Live badges render on each tab
+    expect(screen.getByTestId("tab-mission-control-badge")).toHaveTextContent("3");
+    expect(screen.getByTestId("tab-inbox-badge")).toHaveTextContent("7");
+
+    // Inbox is focused, so session tab s1 is NOT styled as active
+    expect(inboxTab.className).toContain("helix-glass-tab-active");
+    expect((firstSessionTab as HTMLElement).className).not.toContain(
+      "helix-glass-tab-active",
+    );
+
+    // Clicking and closing works for both tabs
+    await user.click(screen.getByRole("button", { name: "Mission Control" }));
+    expect(onSelectMissionControlTab).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "Close tab Mission Control" }));
+    expect(onCloseMissionControlTab).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "Inbox" }));
+    expect(onSelectInboxTab).toHaveBeenCalledTimes(1);
+
+    // Middle-click closes Inbox tab
+    fireEvent(
+      inboxTab,
+      new MouseEvent("auxclick", { bubbles: true, button: 1 }),
+    );
+    expect(onCloseInboxTab).toHaveBeenCalledTimes(1);
+
+    // Overflow dropdown includes Mission Control and Inbox tabs
+    Object.defineProperty(strip, "clientWidth", { configurable: true, value: 180 });
+    Object.defineProperty(strip, "scrollWidth", { configurable: true, value: 800 });
+    fireEvent(window, new Event("resize"));
+
+    await user.click(screen.getByRole("button", { name: "Show all open tabs" }));
+    const dialog = screen.getByRole("dialog", { name: "All open tabs" });
+    expect(within(dialog).getByText("Mission Control")).toBeInTheDocument();
+    expect(within(dialog).getByText("Inbox")).toBeInTheDocument();
+
+    await user.click(
+      within(dialog).getByRole("button", {
+        name: "Close tab Inbox from list",
+      }),
+    );
+    expect(onCloseInboxTab).toHaveBeenCalledTimes(2);
+  });
 });

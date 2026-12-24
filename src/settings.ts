@@ -534,6 +534,9 @@ export interface PersistedWorkspaceState {
   openSessionIds: string[];
   focusedSessionId: string | null;
   layoutMode: "single" | "split" | "grid";
+  openMissionControlTab?: boolean;
+  openInboxTab?: boolean;
+  focusedWorkspaceTab?: "mission_control" | "inbox" | null;
 }
 
 function workspaceStorageKey(backendId: string): string {
@@ -564,7 +567,27 @@ export function loadPersistedWorkspace(
       parsed.layoutMode === "split" || parsed.layoutMode === "grid"
         ? parsed.layoutMode
         : "single";
-    return { openSessionIds, focusedSessionId, layoutMode };
+    const openMissionControlTab =
+      typeof parsed.openMissionControlTab === "boolean"
+        ? parsed.openMissionControlTab
+        : undefined;
+    const openInboxTab =
+      typeof parsed.openInboxTab === "boolean"
+        ? parsed.openInboxTab
+        : undefined;
+    const focusedWorkspaceTab =
+      parsed.focusedWorkspaceTab === "mission_control" ||
+      parsed.focusedWorkspaceTab === "inbox"
+        ? parsed.focusedWorkspaceTab
+        : null;
+    return {
+      openSessionIds,
+      focusedSessionId,
+      layoutMode,
+      ...(openMissionControlTab !== undefined ? { openMissionControlTab } : {}),
+      ...(openInboxTab !== undefined ? { openInboxTab } : {}),
+      ...(focusedWorkspaceTab !== null ? { focusedWorkspaceTab } : {}),
+    };
   } catch {
     return null;
   }
