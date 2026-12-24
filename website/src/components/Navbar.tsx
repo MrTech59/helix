@@ -1,5 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Github, Menu, X } from 'lucide-react';
+import { Download, Github, Menu, X } from 'lucide-react';
+import {
+  createFallbackReleaseDownloads,
+  detectBrowserPlatform,
+  detectBrowserPlatformSync,
+  fetchLatestReleaseDownloads,
+  getDownloadOption,
+  type DownloadPlatformId,
+  type ResolvedReleaseDownloads,
+} from '../lib/downloads';
 import { withBase } from '../lib/media';
 import { REPO_URL } from '../lib/landing';
 
@@ -10,7 +19,32 @@ interface NavbarProps {
 
 export function Navbar({ currentPath, onNavigate }: NavbarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [detectedPlatform, setDetectedPlatform] = useState<DownloadPlatformId | null>(null);
+  const [release, setRelease] = useState<ResolvedReleaseDownloads>(() =>
+    createFallbackReleaseDownloads()
+  );
   const isDocs = currentPath.startsWith('/docs');
+
+  useEffect(() => {
+    let active = true;
+    const syncPlatform = detectBrowserPlatformSync();
+    if (syncPlatform) setDetectedPlatform(syncPlatform);
+
+    detectBrowserPlatform().then((refined) => {
+      if (active && refined) setDetectedPlatform(refined);
+    });
+    fetchLatestReleaseDownloads().then((resolved) => {
+      if (active) setRelease(resolved);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const primaryOption = detectedPlatform ? getDownloadOption(detectedPlatform) : null;
+  const downloadLabel = primaryOption ? primaryOption.primaryLabel : 'Download Helix';
+  const downloadHref = primaryOption ? release.urls[primaryOption.id] : release.releaseUrl;
+  const isDirectDownload = primaryOption ? release.directFlags[primaryOption.id] : false;
 
   useEffect(() => {
     if (!mobileOpen) return;
@@ -101,11 +135,15 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
             GitHub
           </a>
           <a
-            href={withBase('docs/getting-started/')}
-            onClick={(e) => handleNav(e, '/docs/getting-started/')}
-            className="inline-flex items-center rounded-lg bg-zinc-50 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition-colors duration-150 hover:bg-white"
+            href={downloadHref}
+            target={isDirectDownload ? undefined : '_blank'}
+            rel={isDirectDownload ? undefined : 'noopener noreferrer'}
+            title={downloadLabel}
+            aria-label={downloadLabel}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-50 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 shadow-[0_0_20px_rgba(0,217,255,0.16)] transition-all duration-150 hover:bg-white"
           >
-            Get Started
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            Download
           </a>
         </div>
 
@@ -173,11 +211,14 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
               View on GitHub
             </a>
             <a
-              href={withBase('docs/getting-started/')}
-              onClick={(e) => handleNav(e, '/docs/getting-started/')}
-              className="inline-flex items-center justify-center rounded-lg bg-zinc-50 px-4 py-2 text-sm font-semibold text-zinc-950 transition-colors hover:bg-white"
+              href={downloadHref}
+              target={isDirectDownload ? undefined : '_blank'}
+              rel={isDirectDownload ? undefined : 'noopener noreferrer'}
+              onClick={() => setMobileOpen(false)}
+              className="inline-flex items-center justify-center gap-2 rounded-lg bg-zinc-50 px-4 py-2 text-sm font-semibold text-zinc-950 transition-colors hover:bg-white"
             >
-              Get Started
+              <Download className="h-4 w-4" aria-hidden="true" />
+              {downloadLabel}
             </a>
           </div>
         </nav>

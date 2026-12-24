@@ -9,6 +9,13 @@ import {
   triggerTilePop,
 } from '../src/lib/agentPilePhysics.ts';
 import {
+  detectPlatformFromSignals,
+  getAlsoForSummary,
+  getDropdownOptions,
+  GITHUB_RELEASES_URL,
+  resolveReleaseDownloads,
+} from '../src/lib/downloads.ts';
+import {
   clamp,
   computeCenteredScrollTop,
   computeHeroStageMetrics,
@@ -147,6 +154,11 @@ test('prerendered landing page HTML includes orbital ACP agents, interactive sec
   // Hero & orbital collapse centerpiece
   assert.ok(html.includes('Every Coding Agent.'), 'Hero headline line 1 missing');
   assert.ok(html.includes('Collapsed into Helix.'), 'Hero headline line 2 missing');
+  assert.ok(html.includes('Download Helix'), 'Hero prominent download button missing');
+  assert.ok(
+    html.includes('Windows · Apple Silicon · Intel · Linux'),
+    'Hero platform selector caption missing'
+  );
   assert.ok(html.includes('Collapse into Helix'), 'Interactive collapse button missing');
   assert.ok(html.includes('HELIX CORE'), 'Helix Core center emblem label missing');
 
@@ -183,7 +195,7 @@ test('prerendered landing page HTML includes orbital ACP agents, interactive sec
   }
 
   // Key interactive features
-  assert.ok(html.includes('session/set_config_option'), 'Live /model hot-swap simulator missing');
+  assert.ok(html.includes('Context preserved'), 'Live /model hot-swap preview missing');
   assert.ok(html.includes('Mix agents across worktrees'), 'Teamwork relay heading missing');
   assert.ok(html.includes('Close the laptop.'), 'Remote headless & Mobile PWA heading missing');
   assert.ok(html.includes('Live Theme Preview'), 'Interactive Helix Theme preview missing');
@@ -253,4 +265,138 @@ test('agent pile physics reacts to cursor sweep, collides neighbors, and springs
   }
   assert.ok(Math.hypot(a.x - a.homeX, a.y - a.homeY) < 4, 'Tile A should settle back home');
   assert.ok(Math.hypot(b.x - b.homeX, b.y - b.homeY) < 4, 'Tile B should settle back home');
+});
+
+test('detectPlatformFromSignals identifies Windows, macOS Silicon/Intel, Linux, and mobile fallback', () => {
+  assert.equal(
+    detectPlatformFromSignals({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', platform: 'Win32' }),
+    'windows'
+  );
+  assert.equal(
+    detectPlatformFromSignals({
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+      platform: 'MacIntel',
+      uaDataPlatform: 'macOS',
+      uaDataArchitecture: 'arm',
+    }),
+    'macos-arm64'
+  );
+  assert.equal(
+    detectPlatformFromSignals({
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+      platform: 'MacIntel',
+      uaDataPlatform: 'macOS',
+      uaDataArchitecture: 'x86',
+    }),
+    'macos-x64'
+  );
+  assert.equal(
+    detectPlatformFromSignals({
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+      platform: 'MacIntel',
+    }),
+    'macos-arm64'
+  );
+  assert.equal(
+    detectPlatformFromSignals({
+      userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
+      platform: 'Linux x86_64',
+    }),
+    'linux-appimage'
+  );
+  assert.equal(
+    detectPlatformFromSignals({
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)',
+      platform: 'iPhone',
+    }),
+    null
+  );
+  assert.equal(
+    detectPlatformFromSignals({
+      userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 9)',
+      platform: 'Linux armv8l',
+    }),
+    null
+  );
+  assert.equal(
+    detectPlatformFromSignals({
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+      platform: 'MacIntel',
+      maxTouchPoints: 5,
+    }),
+    null
+  );
+});
+
+test('download dropdown ordering and summary adapt cleanly to detected platform', () => {
+  assert.equal(getAlsoForSummary('windows'), 'Also for Apple Silicon · Intel · Linux');
+  const winOptions = getDropdownOptions('windows').map((o) => o.id);
+  assert.equal(winOptions.includes('windows'), false);
+  assert.equal(winOptions[0], 'macos-arm64');
+
+  const macOptions = getDropdownOptions('macos-arm64').map((o) => o.id);
+  assert.equal(macOptions[0], 'macos-x64');
+  assert.equal(macOptions[1], 'windows');
+
+  const linuxOptions = getDropdownOptions('linux-appimage').map((o) => o.id);
+  assert.equal(linuxOptions[0], 'linux-deb');
+  assert.equal(linuxOptions[1], 'linux-rpm');
+
+  assert.equal(getDropdownOptions(null).length, 6);
+});
+
+test('resolveReleaseDownloads maps direct Tauri assets, ignores .sig files, and falls back safely', () => {
+  const resolved = resolveReleaseDownloads({
+    tag_name: 'v0.1.98',
+    html_url: 'https://github.com/toolsmith-dev/helix/releases/tag/v0.1.98',
+    assets: [
+      {
+        name: 'Helix_0.1.98_x64-setup.exe.sig',
+        browser_download_url: 'https://example.com/Helix_0.1.98_x64-setup.exe.sig',
+      },
+      {
+        name: 'Helix_0.1.98_x64-setup.exe',
+        browser_download_url: 'https://example.com/Helix_0.1.98_x64-setup.exe',
+      },
+      {
+        name: 'Helix_0.1.98_x64.dmg',
+        browser_download_url: 'https://example.com/Helix_0.1.98_x64.dmg',
+      },
+      {
+        name: 'Helix_0.1.98_amd64.AppImage.sig',
+        browser_download_url: 'https://example.com/Helix_0.1.98_amd64.AppImage.sig',
+      },
+      {
+        name: 'Helix_0.1.98_amd64.AppImage',
+        browser_download_url: 'https://example.com/Helix_0.1.98_amd64.AppImage',
+      },
+      {
+        name: 'Helix_0.1.98_amd64.deb',
+        browser_download_url: 'https://example.com/Helix_0.1.98_amd64.deb',
+      },
+      {
+        name: 'Helix-0.1.98-1.x86_64.rpm',
+        browser_download_url: 'https://example.com/Helix-0.1.98-1.x86_64.rpm',
+      },
+    ],
+  });
+
+  assert.equal(resolved.version, 'v0.1.98');
+  assert.equal(resolved.urls.windows, 'https://example.com/Helix_0.1.98_x64-setup.exe');
+  assert.equal(resolved.directFlags.windows, true);
+  assert.equal(resolved.urls['macos-x64'], 'https://example.com/Helix_0.1.98_x64.dmg');
+  assert.equal(resolved.directFlags['macos-x64'], true);
+  // Missing aarch64.dmg should fall back to the release page rather than serving a wrong arch
+  assert.equal(
+    resolved.urls['macos-arm64'],
+    'https://github.com/toolsmith-dev/helix/releases/tag/v0.1.98'
+  );
+  assert.equal(resolved.directFlags['macos-arm64'], false);
+  assert.equal(resolved.urls['linux-appimage'], 'https://example.com/Helix_0.1.98_amd64.AppImage');
+  assert.equal(resolved.urls['linux-deb'], 'https://example.com/Helix_0.1.98_amd64.deb');
+  assert.equal(resolved.urls['linux-rpm'], 'https://example.com/Helix-0.1.98-1.x86_64.rpm');
+
+  const fallback = resolveReleaseDownloads(null);
+  assert.equal(fallback.urls.windows, GITHUB_RELEASES_URL);
+  assert.equal(fallback.directFlags.windows, false);
 });

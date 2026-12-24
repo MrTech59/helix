@@ -1,18 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import {
   ArrowRight,
+  CheckCircle2,
   Cpu,
   Gauge,
   Radio,
   Sparkles,
-  Terminal,
   Zap,
 } from 'lucide-react';
-import {
-  ACP_AGENT_CATALOG,
-  type AcpAgentProfile,
-  type AcpTransportCategory,
-} from '../../lib/landing';
+import { ACP_AGENT_CATALOG, type AcpAgentProfile } from '../../lib/landing';
 import { withBase } from '../../lib/media';
 import { ScrollReveal } from './ScrollReveal';
 
@@ -20,49 +16,66 @@ interface AgentPresetShowcaseProps {
   onNavigate?: (path: string) => void;
 }
 
-type FilterOption = 'all' | AcpTransportCategory;
-
-const TRANSPORT_FILTERS: { id: FilterOption; label: string; count: number }[] = [
-  { id: 'all', label: 'All 14 Presets', count: ACP_AGENT_CATALOG.length },
-  {
-    id: 'stdio',
-    label: 'stdio',
-    count: ACP_AGENT_CATALOG.filter((a) => a.transportCategory === 'stdio').length,
-  },
-  {
-    id: 'devin-cloud',
-    label: 'devin-cloud',
-    count: ACP_AGENT_CATALOG.filter((a) => a.transportCategory === 'devin-cloud').length,
-  },
-  {
-    id: 'hermes-gateway',
-    label: 'hermes-gateway',
-    count: ACP_AGENT_CATALOG.filter((a) => a.transportCategory === 'hermes-gateway').length,
-  },
-  {
-    id: 'http-ws',
-    label: 'http / ws',
-    count: ACP_AGENT_CATALOG.filter((a) => a.transportCategory === 'http-ws').length,
-  },
-];
-
 const EFFORT_LEVELS = ['Low', 'Medium', 'High', 'XHigh'] as const;
 const HANDOFF_MODES = ['Recent turns', 'Compacted summary', 'Full transcript'] as const;
 const SIMULATOR_AGENTS = ACP_AGENT_CATALOG.slice(0, 6);
 
+const EFFORT_DESCRIPTIONS: Record<(typeof EFFORT_LEVELS)[number], string> = {
+  Low: 'Quick pass',
+  Medium: 'Balanced',
+  High: 'Deep reasoning',
+  XHigh: 'Exhaustive audit',
+};
+
+const HANDOFF_SUMMARIES: Record<(typeof HANDOFF_MODES)[number], string> = {
+  'Recent turns': 'Carried over the last 6 turns and current diff',
+  'Compacted summary': 'Carried over a compacted summary of the plan and 3 edited files',
+  'Full transcript': 'Loaded the full conversation transcript and tool history',
+};
+
+const AGENT_PREVIEW_REPLIES: Record<
+  string,
+  { reply: string; badges: [string, string] }
+> = {
+  'claude-code': {
+    reply:
+      'Picked up right where we left off. I will refine the backoff state machine in webhookClient.ts so 429 Retry-After headers override jittered delays cleanly.',
+    badges: ['src/webhookClient.ts', 'Architecture check'],
+  },
+  codex: {
+    reply:
+      'Got the context. Implementing the Retry-After parser for both delta-seconds and HTTP dates, then running the retry test suite until every edge case passes.',
+    badges: ['src/retry.ts', '12 tests passing'],
+  },
+  antigravity: {
+    reply:
+      'Continuing from the current diff. Wiring retry telemetry into the workspace status bar and verifying the webhook replay flow end to end.',
+    badges: ['src/webhookClient.ts', 'End-to-end verified'],
+  },
+  'gemini-cli': {
+    reply:
+      'Scanned the rest of the repo for sibling HTTP callers. Found 2 other clients that can share the same Retry-After helper so rate limiting stays consistent.',
+    badges: ['3 callers unified', 'Full-repo scan'],
+  },
+  'devin-cloud': {
+    reply:
+      'Continuing in the cloud workspace with the same branch state. Preparing a clean commit with backoff metrics and a ready-to-review PR summary.',
+    badges: ['Cloud workspace', 'PR draft ready'],
+  },
+  opencode: {
+    reply:
+      'Context synced. Adding configurable max-retry caps and structured fallback logs while keeping all public client signatures untouched.',
+    badges: ['Zero breaking changes', 'Diff ready'],
+  },
+};
+
 export function AgentPresetShowcase({ onNavigate }: AgentPresetShowcaseProps) {
-  const [filter, setFilter] = useState<FilterOption>('all');
   const [selectedAgent, setSelectedAgent] = useState<AcpAgentProfile>(SIMULATOR_AGENTS[0]);
   const [effort, setEffort] = useState<(typeof EFFORT_LEVELS)[number]>(
     SIMULATOR_AGENTS[0].sampleEffort
   );
   const [handoff, setHandoff] = useState<(typeof HANDOFF_MODES)[number]>('Compacted summary');
   const [switchCount, setSwitchCount] = useState(1);
-
-  const visibleAgents = useMemo(() => {
-    if (filter === 'all') return ACP_AGENT_CATALOG;
-    return ACP_AGENT_CATALOG.filter((agent) => agent.transportCategory === filter);
-  }, [filter]);
 
   const handleSelectSimAgent = (agent: AcpAgentProfile) => {
     setSelectedAgent(agent);
@@ -133,46 +146,10 @@ export function AgentPresetShowcase({ onNavigate }: AgentPresetShowcaseProps) {
           </div>
         </ScrollReveal>
 
-        {/* Transport Filter Pills */}
-        <ScrollReveal delayMs={60}>
-          <div
-            role="tablist"
-            aria-label="Filter ACP agent presets by transport"
-            className="mt-10 flex flex-wrap items-center gap-2"
-          >
-            {TRANSPORT_FILTERS.map((item) => {
-              const active = filter === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setFilter(item.id)}
-                  className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 font-mono text-xs transition-all duration-150 ${
-                    active
-                      ? 'border-cyan-400/50 bg-cyan-400/15 text-cyan-100 shadow-[0_0_20px_rgba(0,217,255,0.16)]'
-                      : 'border-white/[0.08] bg-white/[0.025] text-zinc-400 hover:border-white/[0.18] hover:text-zinc-200'
-                  }`}
-                >
-                  <span>{item.label}</span>
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] ${
-                      active ? 'bg-cyan-300/20 text-cyan-200' : 'bg-white/[0.05] text-zinc-500'
-                    }`}
-                  >
-                    {item.count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </ScrollReveal>
-
         {/* Tactile Tilted Agent Squircle Showcase Grid */}
-        <ScrollReveal delayMs={100}>
-          <div className="mt-8 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-            {visibleAgents.map((agent) => {
+        <ScrollReveal delayMs={80}>
+          <div className="mt-10 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+            {ACP_AGENT_CATALOG.map((agent) => {
               const isInSim = selectedAgent.id === agent.id;
               return (
                 <button
@@ -195,7 +172,7 @@ export function AgentPresetShowcase({ onNavigate }: AgentPresetShowcaseProps) {
                     aria-hidden="true"
                   />
 
-                  <div className="relative flex w-full items-start justify-between gap-2">
+                  <div className="relative flex w-full items-start">
                     {/* Playful tilted icon squircle that straightens on hover */}
                     <span
                       className="flex h-14 w-14 items-center justify-center rounded-[26%] border border-white/[0.14] bg-[#080c17] shadow-inner transition-transform duration-300 ease-out group-hover:rotate-0 group-hover:scale-105"
@@ -211,16 +188,6 @@ export function AgentPresetShowcase({ onNavigate }: AgentPresetShowcaseProps) {
                         height={30}
                         className={`h-7 w-7 object-contain ${agent.monochrome ? 'invert' : ''}`}
                       />
-                    </span>
-
-                    <span
-                      className="rounded-md px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider"
-                      style={{
-                        color: agent.color,
-                        backgroundColor: `${agent.color}1a`,
-                      }}
-                    >
-                      {agent.transport}
                     </span>
                   </div>
 
@@ -261,21 +228,21 @@ export function AgentPresetShowcase({ onNavigate }: AgentPresetShowcaseProps) {
                 </h3>
               </div>
 
-              <div className="inline-flex items-center gap-2.5 self-start rounded-xl border border-white/[0.09] bg-black/45 px-3.5 py-2 font-mono text-xs text-zinc-300 lg:self-auto">
+              <div className="inline-flex items-center gap-2.5 self-start rounded-xl border border-white/[0.09] bg-black/45 px-3.5 py-2 text-xs text-zinc-300 lg:self-auto">
                 <Radio
                   className="h-3.5 w-3.5 animate-pulse"
                   style={{ color: selectedAgent.color }}
                   aria-hidden="true"
                 />
-                <span>session/set_config_option</span>
+                <span className="font-medium text-zinc-200">Context preserved</span>
                 <span
-                  className="rounded px-1.5 py-0.5 text-[11px] font-semibold"
+                  className="rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold"
                   style={{
                     color: selectedAgent.color,
                     backgroundColor: `${selectedAgent.color}20`,
                   }}
                 >
-                  200 OK · #{switchCount}
+                  {switchCount > 1 ? `Swapped ×${switchCount}` : 'Instant handoff'}
                 </span>
               </div>
             </div>
@@ -398,7 +365,7 @@ export function AgentPresetShowcase({ onNavigate }: AgentPresetShowcaseProps) {
                 </div>
               </div>
 
-              {/* Right Live Mock Helix Session Timeline + Protocol Stream */}
+              {/* Right Live Mini Chat Handoff Preview */}
               <div className="flex flex-col justify-between rounded-2xl border border-white/[0.09] bg-[#060912] p-5 lg:col-span-7">
                 <div className="flex items-center justify-between border-b border-white/[0.07] pb-3.5">
                   <div className="flex items-center gap-2.5">
@@ -421,19 +388,31 @@ export function AgentPresetShowcase({ onNavigate }: AgentPresetShowcaseProps) {
                         acme-payments / feat/retry-after
                       </div>
                       <div className="font-mono text-[10.5px] text-zinc-400">
-                        {selectedAgent.name} · {selectedAgent.sampleModel} · effort={effort.toLowerCase()}
+                        {selectedAgent.name} · {selectedAgent.sampleModel} · {effort} effort
                       </div>
                     </div>
                   </div>
 
                   <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
                     <Sparkles className="h-3 w-3" aria-hidden="true" />
-                    CONNECTED
+                    ACTIVE
                   </span>
                 </div>
 
-                {/* Handoff Divider + Live Agent Response Preview */}
-                <div className="my-5 space-y-4">
+                {/* Live Chat Conversation + Inline Agent Handoff */}
+                <div className="my-4 space-y-3.5">
+                  {/* User Prompt Bubble */}
+                  <div className="ml-auto max-w-[92%] rounded-2xl rounded-tr-sm border border-white/[0.09] bg-white/[0.05] px-3.5 py-2.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                      You
+                    </div>
+                    <p className="mt-0.5 text-xs leading-relaxed text-zinc-200">
+                      Add exponential backoff and Retry-After handling to the webhook client, then
+                      cover edge cases with tests.
+                    </p>
+                  </div>
+
+                  {/* Inline Handoff Pill */}
                   <div className="flex items-center gap-3">
                     <div className="h-px flex-1 bg-gradient-to-r from-transparent via-white/15 to-transparent" />
                     <span
@@ -444,41 +423,82 @@ export function AgentPresetShowcase({ onNavigate }: AgentPresetShowcaseProps) {
                         color: selectedAgent.color,
                       }}
                     >
-                      Handoff → {selectedAgent.name} ({handoff})
+                      Switched to {selectedAgent.name} · {handoff}
                     </span>
                     <div className="h-px flex-1 bg-gradient-to-r from-transparent via-white/15 to-transparent" />
                   </div>
 
-                  <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-4">
-                    <div className="flex items-center gap-2 font-mono text-[11px] text-zinc-400">
-                      <Terminal className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
-                      <span>Active ACP JSON-RPC Payload</span>
-                    </div>
-                    <pre className="mt-2.5 overflow-x-auto font-mono text-xs leading-6 text-zinc-200">
-                      <code>
-{`{
-  "method": "session/set_config_option",
-  "transport": "${selectedAgent.transport}",
-  "agent": "${selectedAgent.name}",
-  "params": {
-    "model": "${selectedAgent.sampleModel}",
-    "reasoning_effort": "${effort.toLowerCase()}",
-    "context_handoff": "${handoff.toLowerCase().replace(/ /g, '_')}"
-  }
-}`}
-                      </code>
-                    </pre>
-                  </div>
+                  {/* Active Agent Reply Bubble */}
+                  {(() => {
+                    const preview =
+                      AGENT_PREVIEW_REPLIES[selectedAgent.id] ??
+                      AGENT_PREVIEW_REPLIES['claude-code'];
+                    return (
+                      <div
+                        className="rounded-2xl rounded-tl-sm border bg-white/[0.025] p-4 transition-colors duration-200"
+                        style={{ borderColor: `${selectedAgent.color}38` }}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <img
+                              src={withBase(selectedAgent.icon)}
+                              alt=""
+                              width={15}
+                              height={15}
+                              className={`h-3.5 w-3.5 object-contain ${
+                                selectedAgent.monochrome ? 'invert' : ''
+                              }`}
+                            />
+                            <span className="text-xs font-semibold text-zinc-100">
+                              {selectedAgent.name}
+                            </span>
+                            <span className="text-[11px] text-zinc-500">
+                              {selectedAgent.sampleModel}
+                            </span>
+                          </div>
+                          <span
+                            className="rounded-md px-2 py-0.5 font-mono text-[10px] font-semibold"
+                            style={{
+                              color: selectedAgent.color,
+                              backgroundColor: `${selectedAgent.color}1c`,
+                            }}
+                          >
+                            {effort} · {EFFORT_DESCRIPTIONS[effort]}
+                          </span>
+                        </div>
+
+                        <p className="mt-2 text-[11px] font-medium text-cyan-300/85">
+                          {HANDOFF_SUMMARIES[handoff]}
+                        </p>
+
+                        <p className="mt-2 text-xs leading-relaxed text-zinc-200">
+                          {preview.reply}
+                        </p>
+
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                          {preview.badges.map((badge) => (
+                            <span
+                              key={badge}
+                              className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-black/35 px-2 py-0.5 font-mono text-[10.5px] text-zinc-300"
+                            >
+                              <CheckCircle2
+                                className="h-3 w-3 text-emerald-400"
+                                aria-hidden="true"
+                              />
+                              {badge}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Bottom Status Strip */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] pt-3 font-mono text-[11px] text-zinc-400">
-                  <span>
-                    Command:{' '}
-                    <span className="text-zinc-200">{selectedAgent.command}</span>
-                  </span>
-                  <span style={{ color: selectedAgent.color }}>
-                    Latency {selectedAgent.latency} · SQLite persisted
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] pt-3 text-[11px] text-zinc-400">
+                  <span>Zero copy-paste · Same project &amp; git branch</span>
+                  <span className="font-medium" style={{ color: selectedAgent.color }}>
+                    Session history saved locally
                   </span>
                 </div>
               </div>

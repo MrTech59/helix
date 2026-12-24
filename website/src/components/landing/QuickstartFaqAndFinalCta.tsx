@@ -3,14 +3,21 @@ import {
   ArrowRight,
   ChevronDown,
   Download,
+  ExternalLink,
   Github,
   Server,
 } from 'lucide-react';
 import { CopyButton } from '../CopyButton';
+import { DownloadButton } from '../DownloadButton';
+import {
+  createFallbackReleaseDownloads,
+  fetchLatestReleaseDownloads,
+  getOptionsForOsFamily,
+  type ResolvedReleaseDownloads,
+} from '../../lib/downloads';
 import {
   FAQS,
   INSTALL_COMMANDS,
-  RELEASES_URL,
   REPO_URL,
   type InstallMode,
   type InstallOs,
@@ -45,9 +52,17 @@ export function QuickstartFaqAndFinalCta({ onNavigate }: QuickstartFaqAndFinalCt
   const [quickstartTab, setQuickstartTab] = useState<InstallMode>('server');
   const [installOs, setInstallOs] = useState<InstallOs>('linux');
   const [serverAutoUpdate, setServerAutoUpdate] = useState(true);
+  const [release, setRelease] = useState<ResolvedReleaseDownloads>(() =>
+    createFallbackReleaseDownloads()
+  );
 
   useEffect(() => {
-    if (typeof navigator === 'undefined') return;
+    let active = true;
+    fetchLatestReleaseDownloads().then((resolved) => {
+      if (active) setRelease(resolved);
+    });
+
+    if (typeof navigator === 'undefined') return () => { active = false; };
     const ua = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`.toLowerCase();
     if (ua.includes('win')) {
       setInstallOs('windows');
@@ -56,7 +71,13 @@ export function QuickstartFaqAndFinalCta({ onNavigate }: QuickstartFaqAndFinalCt
     } else {
       setInstallOs('linux');
     }
+
+    return () => {
+      active = false;
+    };
   }, []);
+
+  const desktopDirectOptions = getOptionsForOsFamily(installOs);
 
   const activeInstall = INSTALL_COMMANDS[quickstartTab][installOs];
   const activeCommand =
@@ -182,8 +203,65 @@ export function QuickstartFaqAndFinalCta({ onNavigate }: QuickstartFaqAndFinalCt
               </div>
             </div>
 
-            {/* Copyable One-Liner Terminal Panel */}
+            {/* Direct Installer Option (Desktop App) + Copyable One-Liner Terminal Panel */}
             <div className="mt-5">
+              {quickstartTab === 'desktop' && (
+                <div className="surface-card mb-4 rounded-2xl p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-cyan-400">
+                        Direct Installer {release.version ? `· ${release.version}` : ''}
+                      </p>
+                      <p className="mt-1 text-xs text-zinc-400">
+                        Click to download the native installer directly, or use the terminal one-liner below.
+                      </p>
+                    </div>
+                    <a
+                      href={release.releaseUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-zinc-400 transition-colors hover:text-cyan-300"
+                    >
+                      <span>All release assets</span>
+                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                    </a>
+                  </div>
+
+                  <div className="mt-4 flex flex-wrap gap-2.5">
+                    {desktopDirectOptions.map((option, idx) => {
+                      const href = release.urls[option.id];
+                      const isDirect = release.directFlags[option.id];
+                      const isPrimary = idx === 0;
+                      return (
+                        <a
+                          key={option.id}
+                          href={href}
+                          target={isDirect ? undefined : '_blank'}
+                          rel={isDirect ? undefined : 'noopener noreferrer'}
+                          className={
+                            isPrimary
+                              ? 'inline-flex items-center gap-2 rounded-xl bg-gradient-to-b from-white to-zinc-200 px-4 py-2.5 text-xs font-semibold text-zinc-950 shadow-[0_1px_2px_rgba(0,0,0,0.45),0_0_24px_rgba(0,217,255,0.2)] transition-all duration-150 hover:scale-[1.01] hover:from-white hover:to-white sm:text-sm'
+                              : 'inline-flex items-center gap-2 rounded-xl border border-white/[0.12] bg-white/[0.04] px-4 py-2.5 text-xs font-medium text-zinc-100 transition-all duration-150 hover:border-cyan-400/40 hover:bg-white/[0.08] sm:text-sm'
+                          }
+                        >
+                          <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>{option.menuTitle}</span>
+                          <span
+                            className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] ${
+                              isPrimary
+                                ? 'bg-zinc-950/10 text-zinc-700'
+                                : 'bg-white/[0.06] text-zinc-400'
+                            }`}
+                          >
+                            {option.formatBadge}
+                          </span>
+                        </a>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div
                 id="panel-quickstart"
                 role="tabpanel"
@@ -350,7 +428,7 @@ export function QuickstartFaqAndFinalCta({ onNavigate }: QuickstartFaqAndFinalCt
           aria-hidden="true"
         />
 
-        <div className="relative mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+        <div className="relative z-20 mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
           <ScrollReveal>
             <div className="max-w-3xl">
               <p className="font-mono text-[11px] font-medium uppercase tracking-[0.18em] text-cyan-400">
@@ -363,33 +441,33 @@ export function QuickstartFaqAndFinalCta({ onNavigate }: QuickstartFaqAndFinalCt
                 </span>
               </h2>
 
-              <div className="mt-9 flex flex-wrap items-center gap-3">
-                <a
-                  href={RELEASES_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-white px-6 py-3 text-sm font-semibold text-zinc-950 shadow-[0_0_32px_rgba(0,217,255,0.22)] transition-transform duration-150 hover:scale-[1.02]"
-                >
-                  <Download className="h-4 w-4" aria-hidden="true" />
-                  Download Latest Release
-                </a>
-                <a
-                  href={withBase('docs/getting-started/')}
-                  onClick={(e) => handleNav(e, '/docs/getting-started/')}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/[0.14] bg-white/[0.04] px-5 py-3 text-sm font-medium text-zinc-100 transition-colors hover:border-cyan-400/40 hover:bg-white/[0.08]"
-                >
-                  Getting Started Guide
-                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                </a>
-                <a
-                  href={REPO_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/[0.1] bg-transparent px-4 py-3 text-sm font-medium text-zinc-400 transition-colors hover:border-white/[0.2] hover:text-white"
-                >
-                  <Github className="h-4 w-4" aria-hidden="true" />
-                  Star on GitHub
-                </a>
+              <div className="mt-9">
+                <DownloadButton
+                  align="left"
+                  size="lg"
+                  showScriptsLink={false}
+                  secondaryActions={
+                    <>
+                      <a
+                        href={withBase('docs/getting-started/')}
+                        onClick={(e) => handleNav(e, '/docs/getting-started/')}
+                        className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/[0.14] bg-white/[0.04] px-5 py-3 text-sm font-medium text-zinc-100 transition-colors hover:border-cyan-400/40 hover:bg-white/[0.08]"
+                      >
+                        Getting Started Guide
+                        <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                      </a>
+                      <a
+                        href={REPO_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/[0.1] bg-transparent px-4 py-3 text-sm font-medium text-zinc-400 transition-colors hover:border-white/[0.2] hover:text-white"
+                      >
+                        <Github className="h-4 w-4" aria-hidden="true" />
+                        Star on GitHub
+                      </a>
+                    </>
+                  }
+                />
               </div>
             </div>
           </ScrollReveal>
