@@ -3663,6 +3663,8 @@ pub async fn auto_merge_upstream_worktrees_for_task_with_resolver(
                 .await
                 .map_err(|e| e.to_string())?;
 
+                cleanup_merged_teamwork_task_worktree(db, None, &working_dir, &up, &branch).await;
+
                 if let Ok(updated) = get_teamwork_task(db, &up.id).await {
                     emit_task_updated(sink, &updated);
                 }
@@ -3841,6 +3843,76 @@ async fn unblock_downstream_tasks_and_resume_after_merge(
     Ok(())
 }
 
+/// Best-effort cleanup of a teamwork task's worktree directory (and safe-deletion of its merged
+/// local branch via `git branch -d`) after its branch has been merged into `working_dir`.
+async fn cleanup_merged_teamwork_task_worktree(
+    db: &Db,
+    acp_manager: Option<&Arc<AcpSessionManager>>,
+    working_dir: &str,
+    task: &TeamworkTask,
+    branch: &str,
+) {
+    let mut worktree_path: Option<String> = None;
+    if let Some(ref wsid) = task.worker_session_id {
+        if let Some(mgr) = acp_manager {
+            if let Some(cached) = mgr.sessions.lock().await.remove(wsid) {
+                let _ = cached.client.close().await;
+            }
+            mgr.pty_manager.close_for_session(wsid);
+        }
+        if let Ok(sess) = service::get_session(db, wsid.clone()).await {
+            worktree_path = sess
+                .worktree_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+        }
+    }
+
+    if worktree_path.is_none() {
+        let wd = working_dir.to_string();
+        let br = branch.to_string();
+        worktree_path =
+            tokio::task::spawn_blocking(move || find_worktree_path_for_branch(&wd, &br))
+                .await
+                .ok()
+                .flatten();
+    }
+
+    let Some(wt_path) = worktree_path else {
+        return;
+    };
+
+    let wd = working_dir.to_string();
+    let wt = wt_path.clone();
+    let br = branch.to_string();
+    let outcome = tokio::task::spawn_blocking(move || {
+        crate::worktree::cleanup_worktree_if_safe(&wd, &wt, Some(&br), true, true)
+    })
+    .await
+    .ok()
+    .and_then(Result::ok);
+
+    if matches!(
+        outcome,
+        Some(
+            crate::worktree::SafeWorktreeCleanupOutcome::Removed { .. }
+                | crate::worktree::SafeWorktreeCleanupOutcome::NotFound { .. }
+        )
+    ) {
+        if let Some(ref wsid) = task.worker_session_id {
+            let _ = crate::worktree::prune_checkpoints_for_sessions(db, &[wsid.clone()]).await;
+            let now = Utc::now();
+            let _ = query("UPDATE sessions SET worktree_path = NULL, updated_at = ? WHERE id = ?")
+                .bind(&now)
+                .bind(wsid)
+                .execute(db)
+                .await;
+        }
+    }
+}
+
 pub async fn merge_teamwork_task_worktree(
     sink: Option<&Arc<dyn EventSink>>,
     db: &Db,
@@ -3916,6 +3988,9 @@ pub async fn merge_teamwork_task_worktree_with_resolver(
             .execute(db)
             .await
             .map_err(|e| e.to_string())?;
+
+            cleanup_merged_teamwork_task_worktree(db, acp_manager, &working_dir, &task, &branch)
+                .await;
 
             let updated = get_teamwork_task(db, &task_id).await?;
             emit_task_updated(sink, &updated);

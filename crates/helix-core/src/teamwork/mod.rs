@@ -1810,6 +1810,60 @@ pub async fn delete_teamwork_task(
     task_id: String,
 ) -> Result<(), String> {
     let task = get_teamwork_task(db, &task_id).await?;
+    if let Some(ref wsid) = task.worker_session_id {
+        if let Ok(sess) = crate::service::get_session(db, wsid.clone()).await {
+            if let Some(wt_path) = sess
+                .worktree_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+            {
+                let branch = task
+                    .worktree_branch
+                    .clone()
+                    .or(sess.worktree_branch.clone());
+                let repo_dir = match get_teamwork_run(db, &task.run_id).await {
+                    Ok(run) => engine::resolve_run_working_dir(db, &run).await.ok(),
+                    Err(_) => None,
+                }
+                .or_else(|| crate::worktree::resolve_main_repo_root_from_worktree(&wt_path));
+                if let Some(repo) = repo_dir {
+                    let wt_clone = wt_path.clone();
+                    let br_clone = branch.clone();
+                    let outcome = tokio::task::spawn_blocking(move || {
+                        crate::worktree::cleanup_worktree_if_safe(
+                            &repo,
+                            &wt_clone,
+                            br_clone.as_deref(),
+                            true,
+                            true,
+                        )
+                    })
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                    if matches!(
+                        outcome,
+                        Some(
+                            crate::worktree::SafeWorktreeCleanupOutcome::Removed { .. }
+                                | crate::worktree::SafeWorktreeCleanupOutcome::NotFound { .. }
+                        )
+                    ) {
+                        let now = Utc::now();
+                        let _ = query(
+                            "UPDATE sessions SET worktree_path = NULL, updated_at = ? WHERE id = ?",
+                        )
+                        .bind(&now)
+                        .bind(wsid)
+                        .execute(db)
+                        .await;
+                    }
+                }
+            }
+        }
+    }
+
     query("DELETE FROM teamwork_tasks WHERE id = ?")
         .bind(&task_id)
         .execute(db)

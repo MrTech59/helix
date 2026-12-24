@@ -1478,6 +1478,15 @@ pub async fn delete_session(
     acp_manager: &AcpSessionManager,
     id: String,
 ) -> Result<(), String> {
+    let worktree_targets: Vec<(Option<String>, Option<String>, Option<String>)> = query_as(
+        "SELECT project_id, worktree_path, worktree_branch FROM sessions WHERE id = ? OR parent_session_id = ?",
+    )
+    .bind(&id)
+    .bind(&id)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
     let child_ids: Vec<(String,)> =
         query_as("SELECT id FROM sessions WHERE parent_session_id = ?")
             .bind(&id)
@@ -1552,6 +1561,44 @@ pub async fn delete_session(
     .await;
     let _ = crate::ui_preferences::remove_pinned_sessions(db, &deleted_session_ids, None).await;
     let _ = crate::worktree::prune_checkpoints_for_sessions(db, &deleted_session_ids).await;
+
+    // Best-effort safe cleanup of worktrees belonging to the deleted session(s).
+    // Only removes worktrees that are clean and merged (or have no unmerged commits);
+    // dirty or unmerged worktrees are preserved on disk to avoid data loss.
+    for (project_id, wt_path_opt, wt_branch_opt) in worktree_targets {
+        let Some(wt_path) = wt_path_opt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+        else {
+            continue;
+        };
+        let mut repo_dir: Option<String> = None;
+        if let Some(pid) = project_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok(proj) = get_project(db, pid.to_string()).await {
+                if !proj.working_dir.trim().is_empty() {
+                    repo_dir = Some(proj.working_dir);
+                }
+            }
+        }
+        let repo_dir = repo_dir
+            .or_else(|| crate::worktree::resolve_main_repo_root_from_worktree(&wt_path));
+        if let Some(repo) = repo_dir {
+            let wt_clone = wt_path.clone();
+            let br_clone = wt_branch_opt.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = crate::worktree::cleanup_worktree_if_safe(
+                    &repo,
+                    &wt_clone,
+                    br_clone.as_deref(),
+                    true,
+                    true,
+                );
+            })
+            .await;
+        }
+    }
 
     query("DELETE FROM sessions WHERE id = ?")
         .bind(&id)

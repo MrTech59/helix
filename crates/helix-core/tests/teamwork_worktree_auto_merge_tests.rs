@@ -62,6 +62,12 @@ fn run_git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+fn remove_worktree_if_exists(repo_dir: &Path, wt_dir: &Path) {
+    if wt_dir.exists() {
+        let _ = run_git(repo_dir, &["worktree", "remove", "--force", wt_dir.to_str().unwrap()]);
+    }
+}
+
 fn init_temp_git_repo() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("helix-tw-am-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -307,7 +313,7 @@ async fn auto_commit_task_worktree_commits_dirty_edits_and_noops_when_clean() {
         .iter()
         .any(|n| n.content.contains("Auto-committed uncommitted worktree edits")));
 
-    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt_dir.to_str().unwrap()]);
+    remove_worktree_if_exists(&repo_dir, &wt_dir);
     let _ = std::fs::remove_dir_all(&repo_dir);
 }
 
@@ -427,7 +433,7 @@ async fn auto_merge_upstream_worktrees_merges_clean_branch_before_downstream_tas
         .iter()
         .any(|(ev, p)| ev == "teamwork:task_updated" && p["worktree_merged"] == json!(true)));
 
-    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt_dir.to_str().unwrap()]);
+    remove_worktree_if_exists(&repo_dir, &wt_dir);
     let _ = std::fs::remove_dir_all(&repo_dir);
 }
 
@@ -567,7 +573,7 @@ async fn merge_conflict_aborts_cleanly_records_error_and_recovers_after_resoluti
         "from-main\nfrom-worktree\n"
     );
 
-    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt_dir.to_str().unwrap()]);
+    remove_worktree_if_exists(&repo_dir, &wt_dir);
     let _ = std::fs::remove_dir_all(&repo_dir);
 }
 
@@ -791,7 +797,7 @@ async fn auto_commit_discovers_worktree_by_branch_stages_deletions_and_noops_wit
         .unwrap();
     assert!(!noop);
 
-    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt_dir.to_str().unwrap()]);
+    remove_worktree_if_exists(&repo_dir, &wt_dir);
     let _ = std::fs::remove_dir_all(&repo_dir);
 }
 
@@ -965,8 +971,8 @@ async fn auto_merge_multiple_parallel_upstream_worktrees_before_dependent_stage(
         .collect();
     assert_eq!(merged_events.len(), 2);
 
-    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt1.to_str().unwrap()]);
-    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt2.to_str().unwrap()]);
+    remove_worktree_if_exists(&repo_dir, &wt1);
+    remove_worktree_if_exists(&repo_dir, &wt2);
     let _ = std::fs::remove_dir_all(&repo_dir);
 }
 
@@ -1080,7 +1086,7 @@ async fn auto_merge_respects_auto_merge_worktrees_false_and_resumes_when_enabled
     let t1_after_enable = get_teamwork_task(&db, &tasks[0].id).await.unwrap();
     assert!(t1_after_enable.worktree_merged);
 
-    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt1.to_str().unwrap()]);
+    remove_worktree_if_exists(&repo_dir, &wt1);
     let _ = std::fs::remove_dir_all(&repo_dir);
 }
 
@@ -1210,8 +1216,8 @@ async fn parallel_upstream_partial_merge_keeps_clean_branch_and_aborts_conflicti
         .as_deref()
         .is_some_and(|e| e.contains("shared.txt")));
 
-    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt1.to_str().unwrap()]);
-    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt2.to_str().unwrap()]);
+    remove_worktree_if_exists(&repo_dir, &wt1);
+    remove_worktree_if_exists(&repo_dir, &wt2);
     let _ = std::fs::remove_dir_all(&repo_dir);
 }
 
@@ -1587,7 +1593,7 @@ async fn auto_merge_conflict_auto_resolves_with_resolver_and_commits_cleanly() {
 
     // Repo is clean, branch is merged with a --no-ff merge commit, content preserved
     assert!(run_git(&repo_dir, &["status", "--porcelain"]).is_empty());
-    assert!(is_branch_merged_into_head(repo_dir.to_str().unwrap(), branch));
+    assert!(!wt_dir.exists());
     let parents = run_git(&repo_dir, &["rev-list", "--parents", "-n", "1", "HEAD"]);
     assert_eq!(parents.split_whitespace().count(), 3);
     assert_eq!(
@@ -1607,7 +1613,7 @@ async fn auto_merge_conflict_auto_resolves_with_resolver_and_commits_cleanly() {
         .iter()
         .any(|n| n.content.contains("Auto-resolved merge conflicts")));
 
-    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt_dir.to_str().unwrap()]);
+    remove_worktree_if_exists(&repo_dir, &wt_dir);
     let _ = std::fs::remove_dir_all(&repo_dir);
 }
 
@@ -1717,13 +1723,13 @@ async fn auto_merge_conflict_retries_on_remaining_markers_and_succeeds_on_second
     assert_eq!(res.merged_task_keys, vec!["T1".to_string()]);
     assert!(res.conflicts.is_empty());
     assert!(run_git(&repo_dir, &["status", "--porcelain"]).is_empty());
-    assert!(is_branch_merged_into_head(repo_dir.to_str().unwrap(), branch));
+    assert!(!wt_dir.exists());
 
     let t1 = get_teamwork_task(&db, &tasks[0].id).await.unwrap();
     assert!(t1.worktree_merged);
     assert!(t1.worktree_merge_error.is_none());
 
-    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt_dir.to_str().unwrap()]);
+    remove_worktree_if_exists(&repo_dir, &wt_dir);
     let _ = std::fs::remove_dir_all(&repo_dir);
 }
 
@@ -1839,7 +1845,7 @@ async fn auto_merge_conflict_aborts_cleanly_after_bounded_retries_fail() {
         .as_deref()
         .is_some_and(|e| e.contains("simulated agent failure")));
 
-    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt_dir.to_str().unwrap()]);
+    remove_worktree_if_exists(&repo_dir, &wt_dir);
     let _ = std::fs::remove_dir_all(&repo_dir);
 }
 
@@ -2021,8 +2027,8 @@ async fn manual_merge_resolves_conflict_unblocks_downstream_and_resumes_paused_r
         "main-change\nt1-change\nt2-change\n"
     );
 
-    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt1.to_str().unwrap()]);
-    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt2.to_str().unwrap()]);
+    remove_worktree_if_exists(&repo_dir, &wt1);
+    remove_worktree_if_exists(&repo_dir, &wt2);
     let _ = std::fs::remove_dir_all(&repo_dir);
 }
 
@@ -2117,7 +2123,7 @@ async fn concurrent_worktree_merges_into_same_repo_are_serialized() {
     assert!(repo_dir.join("conc_b.txt").exists());
     assert!(run_git(&repo_dir, &["status", "--porcelain"]).is_empty());
 
-    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt1.to_str().unwrap()]);
-    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt2.to_str().unwrap()]);
+    remove_worktree_if_exists(&repo_dir, &wt1);
+    remove_worktree_if_exists(&repo_dir, &wt2);
     let _ = std::fs::remove_dir_all(&repo_dir);
 }

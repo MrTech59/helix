@@ -698,10 +698,20 @@ pub async fn delete_queued_task(db: &Db, id: &str) -> Result<(), String> {
             .fetch_one(db)
             .await
         {
-            if !project.working_dir.trim().is_empty() && std::path::Path::new(wt_path).exists() {
-                let _ = git_cmd(&project.working_dir)
-                    .args(["worktree", "remove", "--force", wt_path])
-                    .output();
+            if !project.working_dir.trim().is_empty() {
+                let repo = project.working_dir.clone();
+                let wt = wt_path.clone();
+                let br = existing.worktree_branch.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = crate::worktree::remove_worktree_and_prune(
+                        &repo,
+                        &wt,
+                        br.as_deref(),
+                        true,
+                        true,
+                    );
+                })
+                .await;
             }
         }
     }
@@ -869,20 +879,73 @@ pub async fn cancel_queued_task(
         return Ok(existing);
     }
     let _ = abort_running_task_handle(id);
+
+    let mut cleared_worktree = false;
+    if let Some(ref wt_path) = existing.worktree_path {
+        if let Ok(project) = query_as::<_, Project>("SELECT * FROM projects WHERE id = ?")
+            .bind(&existing.project_id)
+            .fetch_one(db)
+            .await
+        {
+            if !project.working_dir.trim().is_empty() {
+                let repo = project.working_dir.clone();
+                let wt = wt_path.clone();
+                let br = existing.worktree_branch.clone();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    crate::worktree::cleanup_worktree_if_safe(
+                        &repo,
+                        &wt,
+                        br.as_deref(),
+                        true,
+                        true,
+                    )
+                })
+                .await
+                .ok()
+                .and_then(Result::ok);
+                if matches!(
+                    outcome,
+                    Some(
+                        crate::worktree::SafeWorktreeCleanupOutcome::Removed { .. }
+                            | crate::worktree::SafeWorktreeCleanupOutcome::NotFound { .. }
+                    )
+                ) {
+                    cleared_worktree = true;
+                }
+            }
+        }
+    }
+
     let now = Utc::now();
-    query(
-        "UPDATE queued_tasks
-         SET status = ?, claimed_by = NULL, error = COALESCE(error, 'Cancelled by user'),
-             completed_at = ?, updated_at = ?
-         WHERE id = ?",
-    )
-    .bind(TASK_STATUS_CANCELLED)
-    .bind(&now)
-    .bind(&now)
-    .bind(id)
-    .execute(db)
-    .await
-    .map_err(|e| e.to_string())?;
+    if cleared_worktree {
+        query(
+            "UPDATE queued_tasks
+             SET status = ?, claimed_by = NULL, error = COALESCE(error, 'Cancelled by user'),
+                 worktree_path = NULL, completed_at = ?, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(TASK_STATUS_CANCELLED)
+        .bind(&now)
+        .bind(&now)
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    } else {
+        query(
+            "UPDATE queued_tasks
+             SET status = ?, claimed_by = NULL, error = COALESCE(error, 'Cancelled by user'),
+                 completed_at = ?, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(TASK_STATUS_CANCELLED)
+        .bind(&now)
+        .bind(&now)
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
 
     let updated = get_queued_task(db, id).await?;
     emit_task_updated(sink, &updated);
@@ -1186,9 +1249,65 @@ pub async fn approve_queued_task(
                 ));
             }
 
-            let _ = git_cmd(&project.working_dir)
-                .args(["worktree", "remove", "--force", wt_path])
-                .output();
+            let repo = project.working_dir.clone();
+            let wt = wt_path.to_string();
+            let br = wt_branch.to_string();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = crate::worktree::remove_worktree_and_prune(
+                    &repo,
+                    &wt,
+                    Some(&br),
+                    true,
+                    true,
+                );
+            })
+            .await;
+
+            let _ = query("UPDATE queued_tasks SET worktree_path = NULL WHERE id = ?")
+                .bind(task_id)
+                .execute(db)
+                .await;
+        }
+    } else if let Some(wt_path) = task
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(project) = query_as::<_, Project>("SELECT * FROM projects WHERE id = ?")
+            .bind(&task.project_id)
+            .fetch_one(db)
+            .await
+        {
+            if !project.working_dir.trim().is_empty() {
+                let repo = project.working_dir.clone();
+                let wt = wt_path.to_string();
+                let br = task.worktree_branch.clone();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    crate::worktree::cleanup_worktree_if_safe(
+                        &repo,
+                        &wt,
+                        br.as_deref(),
+                        true,
+                        true,
+                    )
+                })
+                .await
+                .ok()
+                .and_then(Result::ok);
+                if matches!(
+                    outcome,
+                    Some(
+                        crate::worktree::SafeWorktreeCleanupOutcome::Removed { .. }
+                            | crate::worktree::SafeWorktreeCleanupOutcome::NotFound { .. }
+                    )
+                ) {
+                    let _ = query("UPDATE queued_tasks SET worktree_path = NULL WHERE id = ?")
+                        .bind(task_id)
+                        .execute(db)
+                        .await;
+                }
+            }
         }
     }
 

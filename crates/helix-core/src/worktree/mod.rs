@@ -1,4 +1,5 @@
 pub mod checkpoints;
+pub mod cleanup;
 pub mod config;
 pub mod copy;
 pub mod hooks;
@@ -10,6 +11,10 @@ pub use checkpoints::{
     restore_git_checkpoint, CheckpointAffectedFile, CheckpointRestorePreview,
     CheckpointRestoreResult, GitCheckpointSnapshot, WorktreeCheckpoint,
     WORKTREE_CHECKPOINT_CREATED_EVENT, WORKTREE_CHECKPOINT_RESTORED_EVENT,
+};
+pub use cleanup::{
+    cleanup_worktree_if_safe, is_branch_merged_into_target, is_worktree_clean,
+    remove_worktree_and_prune, resolve_main_repo_root_from_worktree, SafeWorktreeCleanupOutcome,
 };
 pub use config::{
     compute_hooks_hash, load_worktree_config, parse_helix_yaml, parse_worktreeinclude,
