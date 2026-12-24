@@ -2,7 +2,7 @@
 name = "helix-acp-harness"
 version = "0.1.100"
 description = "Desktop ACP agent harness with projects, sessions, and memory"
-authors = ["Justim Odendaal"]
+authors = ["Toolsmith Dev"]
 edition = "2024"
 
 [lib]

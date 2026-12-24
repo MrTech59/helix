@@ -2,6 +2,7 @@ pub use helix_core::{acp, models};
 pub mod commands;
 pub mod db;
 pub mod media_protocol;
+pub mod migration;
 pub mod native_browser;
 pub mod project_sync_commands;
 pub mod remote_server;
@@ -261,6 +262,27 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let (pool, acp_manager) = tauri::async_runtime::block_on(async move {
+                let app_dir = handle
+                    .path()
+                    .app_data_dir()
+                    .expect("failed to resolve app data directory");
+                let db_filename = db::db_filename_for_build(cfg!(debug_assertions));
+                if let Err(e) = migration::migrate_legacy_app_data_dir(&app_dir, db_filename) {
+                    eprintln!(
+                        "[helix] Warning: failed to migrate legacy app data directory: {}",
+                        e
+                    );
+                }
+                #[cfg(target_os = "macos")]
+                if let Ok(home_dir) = handle.path().home_dir() {
+                    if migration::cleanup_legacy_macos_launch_agent_in(&home_dir) {
+                        #[cfg(not(debug_assertions))]
+                        {
+                            use tauri_plugin_autostart::ManagerExt;
+                            let _ = handle.autolaunch().enable();
+                        }
+                    }
+                }
                 let pool = db::init_db(&handle).await.expect("failed to init db");
                 if let Err(e) =
                     helix_core::teamwork::engine::reconcile_interrupted_teamwork_runs(&pool, None)
@@ -271,10 +293,6 @@ pub fn run() {
                         e
                     );
                 }
-                let app_dir = handle
-                    .path()
-                    .app_data_dir()
-                    .expect("failed to resolve app data directory");
                 let secret_store = helix_core::secrets::SecretStore::init(Some(&app_dir))
                     .expect("failed to initialize secret store");
                 let acp_manager = Arc::new(
