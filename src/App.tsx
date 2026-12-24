@@ -337,6 +337,28 @@ function App() {
     null,
   );
   const [layoutMode, setLayoutMode] = useState<LayoutMode>("single");
+  const layoutModeRef = useRef<LayoutMode>(layoutMode);
+  layoutModeRef.current = layoutMode;
+  const [splitPair, setSplitPair] = useState<{
+    parentId: string;
+    childId: string;
+    returnToSingleOnClose: boolean;
+  } | null>(null);
+  const splitPairRef = useRef<{
+    parentId: string;
+    childId: string;
+    returnToSingleOnClose: boolean;
+  } | null>(null);
+  splitPairRef.current = splitPair;
+  const updateLayoutMode = (next: LayoutMode) => {
+    layoutModeRef.current = next;
+    setLayoutMode(next);
+  };
+  const handleChangeLayoutMode = (next: LayoutMode) => {
+    splitPairRef.current = null;
+    setSplitPair(null);
+    updateLayoutMode(next);
+  };
   const hadInitialStoredSettingsRef = useRef<boolean>(hasStoredSettings());
   const hadInitialStoredAppearanceRef = useRef<boolean>(hasStoredAppearance());
   const hadInitialStoredCustomThemesRef = useRef<boolean>(
@@ -927,7 +949,11 @@ function App() {
   openSessionsRef.current = openSessions;
   const allSessionsRef = useRef<Session[]>([]);
   const openSessionRef = useRef<
-    (session: Session, mode: "focus" | "tile") => void
+    (
+      session: Session,
+      mode: "focus" | "tile" | "split",
+      options?: { parentSessionId?: string; focusComposer?: boolean },
+    ) => void
   >(() => {});
 
   const clearSessionCompletion = useCallback(
@@ -2204,7 +2230,7 @@ function App() {
       for (const result of results) {
         try {
           const child = await getSession(result.sessionId);
-          openSession(child, "tile");
+          openSession(child, "split", { parentSessionId: parentSession.id });
         } catch {
           // Ignore if mirror session cannot be fetched immediately
         }
@@ -2228,7 +2254,7 @@ function App() {
     } else {
       await loadProjects();
     }
-    openSession(child, "tile");
+    openSession(child, "split", { parentSessionId: parentSession.id });
     await createMessage(child.id, "user", opts.prompt);
     void sendPrompt(child.id, opts.prompt).catch(() => {});
   };
@@ -2278,10 +2304,13 @@ function App() {
           parentContext: opts.context?.trim() || undefined,
         },
       }));
-      openSession(child, "tile");
+      openSession(child, "split", {
+        parentSessionId: parentSession.id,
+        focusComposer: true,
+      });
       return;
     }
-    openSession(child, "tile");
+    openSession(child, "split", { parentSessionId: parentSession.id });
     if (question) {
       const promptToSend = opts.context?.trim()
         ? `Context from the parent conversation "${parentSession.title}" (read-only background for this side question):\n\n${opts.context.trim()}\n\nSide question:\n${question}`
@@ -2310,6 +2339,8 @@ function App() {
 
   const swapSessions = (sourceId: string, targetId: string) => {
     if (sourceId === targetId) return;
+    splitPairRef.current = null;
+    setSplitPair(null);
     setOpenSessions((prev) => {
       const fromIdx = prev.findIndex((s) => s.id === sourceId);
       const toIdx = prev.findIndex((s) => s.id === targetId);
@@ -2418,29 +2449,112 @@ function App() {
     };
   }, [draggedTileId]);
 
-  const openSessionInMainWindow = (session: Session, mode: "focus" | "tile") => {
+  const resolveSplitPairOnClose = (
+    closedIds: Set<string>,
+    remainingSessions: Session[],
+  ) => {
+    const activePair = splitPairRef.current;
+    if (!activePair) {
+      return {
+        preferredFocusId: null as string | null,
+        shouldReturnToSingle: false,
+      };
+    }
+    if (closedIds.has(activePair.childId)) {
+      splitPairRef.current = null;
+      setSplitPair(null);
+      const parentStillOpen = remainingSessions.some(
+        (s) => s.id === activePair.parentId,
+      );
+      return {
+        preferredFocusId: parentStillOpen ? activePair.parentId : null,
+        shouldReturnToSingle:
+          activePair.returnToSingleOnClose &&
+          layoutModeRef.current === "split",
+      };
+    }
+    if (closedIds.has(activePair.parentId)) {
+      splitPairRef.current = null;
+      setSplitPair(null);
+    }
+    return {
+      preferredFocusId: null as string | null,
+      shouldReturnToSingle: false,
+    };
+  };
+
+  const openSessionInMainWindow = (
+    session: Session,
+    mode: "focus" | "tile" | "split",
+    options?: { parentSessionId?: string; focusComposer?: boolean },
+  ) => {
     clearSessionCompletion(session.id);
+    const currentOpen = openSessionsRef.current;
+    const alreadyOpen = currentOpen.some((s) => s.id === session.id);
+    const nextLength = alreadyOpen ? currentOpen.length : currentOpen.length + 1;
+    const currentLayoutMode = layoutModeRef.current;
+
     startTransition(() => {
       setSelectedProjectId(session.project_id);
       setOpenSessions((prev) => {
         const exists = prev.some((s) => s.id === session.id);
-        const next = exists ? prev : [...prev, session];
-        if (mode === "tile") {
-          if (next.length === 2 && layoutMode === "single") {
-            setLayoutMode("split");
-          } else if (next.length >= 3 && layoutMode !== "grid") {
-            setLayoutMode("grid");
+        let next: Session[];
+        if (exists) {
+          next = prev;
+        } else if (options?.parentSessionId) {
+          const parentIdx = prev.findIndex(
+            (s) => s.id === options.parentSessionId,
+          );
+          if (parentIdx >= 0) {
+            next = [
+              ...prev.slice(0, parentIdx + 1),
+              session,
+              ...prev.slice(parentIdx + 1),
+            ];
+          } else {
+            next = [...prev, session];
           }
+        } else {
+          next = [...prev, session];
         }
+        openSessionsRef.current = next;
         return next;
       });
+      if (mode === "tile") {
+        splitPairRef.current = null;
+        setSplitPair(null);
+        if (nextLength === 2 && currentLayoutMode === "single") {
+          updateLayoutMode("split");
+        } else if (nextLength >= 3 && currentLayoutMode !== "grid") {
+          updateLayoutMode("grid");
+        }
+      } else if (mode === "split") {
+        const shouldSwitchToSplit =
+          currentLayoutMode === "single" && nextLength >= 2;
+        if (shouldSwitchToSplit) {
+          updateLayoutMode("split");
+        }
+        if (
+          options?.parentSessionId &&
+          options.parentSessionId !== session.id &&
+          currentLayoutMode !== "grid"
+        ) {
+          const nextPair = {
+            parentId: options.parentSessionId,
+            childId: session.id,
+            returnToSingleOnClose: shouldSwitchToSplit,
+          };
+          splitPairRef.current = nextPair;
+          setSplitPair(nextPair);
+        }
+      }
       setFocusedPrTabId(null);
       setFocusedIssueTabId(null);
       setFocusedProjectTabId(null);
       setShowMissionControl(false);
       setShowInbox(false);
       setFocusedSessionId(session.id);
-      if (mode === "focus") {
+      if (mode === "focus" || options?.focusComposer) {
         requestComposerFocus(session.id);
       }
     });
@@ -2449,12 +2563,16 @@ function App() {
     }
   };
 
-  const openSession = (session: Session, mode: "focus" | "tile") => {
+  const openSession = (
+    session: Session,
+    mode: "focus" | "tile" | "split",
+    options?: { parentSessionId?: string; focusComposer?: boolean },
+  ) => {
     if (detachedSessionIdsRef.current.has(session.id)) {
       void focusSessionWindow(session.id).then((focused) => {
         if (!focused) {
           detachedSessionIdsRef.current.delete(session.id);
-          openSessionInMainWindow(session, mode);
+          openSessionInMainWindow(session, mode, options);
         }
       });
       if (isMobile) {
@@ -2462,7 +2580,7 @@ function App() {
       }
       return;
     }
-    openSessionInMainWindow(session, mode);
+    openSessionInMainWindow(session, mode, options);
   };
   openSessionRef.current = openSession;
 
@@ -2517,11 +2635,18 @@ function App() {
     });
     setOpenSessions((prev) => {
       const next = prev.filter((s) => s.id !== session.id);
+      const { preferredFocusId, shouldReturnToSingle } =
+        resolveSplitPairOnClose(new Set([session.id]), next);
       if (focusedSessionId === session.id) {
-        setFocusedSessionId(next[next.length - 1]?.id ?? null);
+        setFocusedSessionId(
+          preferredFocusId ?? next[next.length - 1]?.id ?? null,
+        );
       }
-      if (next.length <= 1 && layoutMode !== "single") {
-        setLayoutMode("single");
+      if (
+        (next.length <= 1 || shouldReturnToSingle) &&
+        layoutModeRef.current !== "single"
+      ) {
+        updateLayoutMode("single");
       }
       return next;
     });
@@ -2939,8 +3064,11 @@ function App() {
     }
     setOpenSessions((prev) => {
       const next = prev.filter((s) => s.id !== sessionId);
+      const { preferredFocusId, shouldReturnToSingle } =
+        resolveSplitPairOnClose(new Set([sessionId]), next);
       if (focusedSessionId === sessionId) {
-        const fallbackSessionId = next[next.length - 1]?.id ?? null;
+        const fallbackSessionId =
+          preferredFocusId ?? next[next.length - 1]?.id ?? null;
         setFocusedSessionId(fallbackSessionId);
         if (
           !fallbackSessionId &&
@@ -2964,8 +3092,11 @@ function App() {
           }
         }
       }
-      if (next.length <= 1 && layoutMode !== "single") {
-        setLayoutMode("single");
+      if (
+        (next.length <= 1 || shouldReturnToSingle) &&
+        layoutModeRef.current !== "single"
+      ) {
+        updateLayoutMode("single");
       }
       return next;
     });
@@ -2993,8 +3124,11 @@ function App() {
     const toClose = new Set(sessionIds);
     setOpenSessions((prev) => {
       const next = prev.filter((s) => !toClose.has(s.id));
+      const { preferredFocusId, shouldReturnToSingle } =
+        resolveSplitPairOnClose(toClose, next);
       if (focusedSessionId && toClose.has(focusedSessionId)) {
-        const fallbackSessionId = next[next.length - 1]?.id ?? null;
+        const fallbackSessionId =
+          preferredFocusId ?? next[next.length - 1]?.id ?? null;
         setFocusedSessionId(fallbackSessionId);
         if (
           !fallbackSessionId &&
@@ -3018,8 +3152,11 @@ function App() {
           }
         }
       }
-      if (next.length <= 1 && layoutMode !== "single") {
-        setLayoutMode("single");
+      if (
+        (next.length <= 1 || shouldReturnToSingle) &&
+        layoutModeRef.current !== "single"
+      ) {
+        updateLayoutMode("single");
       }
       return next;
     });
@@ -3090,10 +3227,17 @@ function App() {
       remainingMc = true;
     }
 
+    let preferredFocusAfterClose: string | null = null;
     if (sessionIdsToClose.size > 0) {
+      const { preferredFocusId, shouldReturnToSingle } =
+        resolveSplitPairOnClose(sessionIdsToClose, remainingSessions);
+      preferredFocusAfterClose = preferredFocusId;
       setOpenSessions(remainingSessions);
-      if (remainingSessions.length <= 1 && layoutMode !== "single") {
-        setLayoutMode("single");
+      if (
+        (remainingSessions.length <= 1 || shouldReturnToSingle) &&
+        layoutModeRef.current !== "single"
+      ) {
+        updateLayoutMode("single");
       }
     }
     if (projectIdsToClose.size > 0) {
@@ -3126,7 +3270,9 @@ function App() {
 
     if (focusedSessionId && sessionIdsToClose.has(focusedSessionId)) {
       setFocusedSessionId(
-        remainingSessions[remainingSessions.length - 1]?.id ?? null,
+        preferredFocusAfterClose ??
+          remainingSessions[remainingSessions.length - 1]?.id ??
+          null,
       );
     }
     if (focusedProjectTabId && projectIdsToClose.has(focusedProjectTabId)) {
@@ -3150,7 +3296,8 @@ function App() {
         const nextSessionId =
           focusedSessionId && !sessionIdsToClose.has(focusedSessionId)
             ? focusedSessionId
-            : remainingSessions[remainingSessions.length - 1].id;
+            : (preferredFocusAfterClose ??
+              remainingSessions[remainingSessions.length - 1].id);
         setFocusedSessionId(nextSessionId);
       } else if (remainingProjectIds.length > 0) {
         setFocusedProjectTabId(
@@ -3269,6 +3416,18 @@ function App() {
     if (isMobile || layoutMode === "single") {
       const focused = openSessions.find((s) => s.id === focusedSessionId);
       return focused ? [focused] : [];
+    }
+    if (layoutMode === "split" && splitPair) {
+      const parent = openSessions.find((s) => s.id === splitPair.parentId);
+      const child = openSessions.find((s) => s.id === splitPair.childId);
+      if (
+        parent &&
+        child &&
+        parent.id !== child.id &&
+        (focusedSessionId === parent.id || focusedSessionId === child.id)
+      ) {
+        return [parent, child];
+      }
     }
     const maxTiles = layoutMode === "split" ? 2 : 4;
     const base = openSessions.slice(0, maxTiles);
@@ -4027,7 +4186,7 @@ function App() {
     setAppearance: (patch) => updateAppearance(patch),
     setSidebarOpen: (open: boolean) => setSidebarOpen(open),
     setSidebarWidth: (width: number) => setSidebarWidth(width),
-    setLayoutMode: (mode: LayoutMode) => setLayoutMode(mode),
+    setLayoutMode: (mode: LayoutMode) => handleChangeLayoutMode(mode),
     setSplitColRatio: (ratio: number) => setSplitColRatio(ratio),
     setSplitRowRatio: (ratio: number) => setSplitRowRatio(ratio),
     openModal: (modal: AppModalName, settingsTab?: SettingsTab) => {
@@ -4539,7 +4698,7 @@ function App() {
       <AppTooltipLayer />
       <TitleBar
         layoutMode={layoutMode}
-        onChangeLayoutMode={setLayoutMode}
+        onChangeLayoutMode={handleChangeLayoutMode}
         sidebarOpen={sidebarOpen}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onOpenCommandPalette={() => setShowPalette(true)}
@@ -5261,7 +5420,7 @@ function App() {
                       visibleSessions.length > 1
                         ? () => {
                             setFocusedSessionId(sess.id);
-                            setLayoutMode("single");
+                            handleChangeLayoutMode("single");
                           }
                         : undefined
                     }

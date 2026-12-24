@@ -1069,6 +1069,336 @@ describe("App", () => {
     }
   });
 
+  it("opens a BTW side question side-by-side with its parent in split view (not grid) when 3+ tabs are open, and restores single view on close", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listProjects).mockResolvedValue([
+      {
+        id: "p1",
+        name: "Alpha",
+        description: "",
+        instructions: "",
+        working_dir: "",
+        default_agent_connection_id: "a1",
+        default_config_options: "{}",
+        permission_policy: "ask" as const,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Hermes",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    const s1 = {
+      id: "s1",
+      project_id: "p1",
+      title: "Chat One",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const s2 = {
+      id: "s2",
+      project_id: "p1",
+      title: "Chat Two",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const s3 = {
+      id: "s3",
+      project_id: "p1",
+      title: "Chat Three",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const btwSession = {
+      id: "s-btw",
+      project_id: "p1",
+      title: "BTW: Why split?",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(api.listSessionsForProject)
+      .mockResolvedValueOnce([s1, s2, s3])
+      .mockResolvedValue([s1, s2, s3, btwSession]);
+    vi.mocked(api.createSession).mockResolvedValue(btwSession);
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-btw",
+      session_id: "s-btw",
+      role: "user",
+      content: "Why split?",
+      created_at: "2026-01-01T00:00:01Z",
+    });
+
+    render(<App />);
+    await user.click(await screen.findByText("Chat One"));
+    await user.click(await screen.findByText("Chat Two"));
+    await user.click(await screen.findByText("Chat Three"));
+    // Focus middle tab (Chat Two) in single view
+    await user.click(screen.getAllByText("Chat Two")[0]);
+
+    const input = await screen.findByPlaceholderText("Type a message...");
+    await user.type(input, "/btw Why split?");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    // Should switch to split view showing [Chat Two, BTW: Why split?] — NOT grid
+    await waitFor(() => {
+      const headings = screen.getAllByRole("heading", { level: 2 });
+      expect(headings.map((h) => h.textContent)).toEqual([
+        "Chat Two",
+        "BTW: Why split?",
+      ]);
+    });
+
+    // Tab order should insert the BTW tab right after its parent (s2)
+    await waitFor(() => {
+      const saved = JSON.parse(
+        localStorage.getItem("helix_open_workspace_local") ?? "null",
+      );
+      expect(saved.layoutMode).toBe("split");
+      expect(saved.openSessionIds).toEqual(["s1", "s2", "s-btw", "s3"]);
+      expect(saved.focusedSessionId).toBe("s-btw");
+    });
+
+    // Closing the BTW tab restores single view focused on the parent (Chat Two)
+    await user.click(
+      screen.getByRole("button", { name: "Close tab BTW: Why split?" }),
+    );
+    await waitFor(() => {
+      const headings = screen.getAllByRole("heading", { level: 2 });
+      expect(headings.map((h) => h.textContent)).toEqual(["Chat Two"]);
+    });
+    await waitFor(() => {
+      const saved = JSON.parse(
+        localStorage.getItem("helix_open_workspace_local") ?? "null",
+      );
+      expect(saved.layoutMode).toBe("single");
+      expect(saved.focusedSessionId).toBe("s2");
+    });
+  });
+
+  it("stays in grid view when opening a BTW side question while already in grid view", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listProjects).mockResolvedValue([
+      {
+        id: "p1",
+        name: "Alpha",
+        description: "",
+        instructions: "",
+        working_dir: "",
+        default_agent_connection_id: "a1",
+        default_config_options: "{}",
+        permission_policy: "ask" as const,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Hermes",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    const s1 = {
+      id: "s1",
+      project_id: "p1",
+      title: "Chat One",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const s2 = {
+      id: "s2",
+      project_id: "p1",
+      title: "Chat Two",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const s3 = {
+      id: "s3",
+      project_id: "p1",
+      title: "Chat Three",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const btwSession = {
+      id: "s-btw",
+      project_id: "p1",
+      title: "BTW: Grid check",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(api.listSessionsForProject)
+      .mockResolvedValueOnce([s1, s2, s3])
+      .mockResolvedValue([s1, s2, s3, btwSession]);
+    vi.mocked(api.createSession).mockResolvedValue(btwSession);
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-btw",
+      session_id: "s-btw",
+      role: "user",
+      content: "Grid check",
+      created_at: "2026-01-01T00:00:01Z",
+    });
+
+    render(<App />);
+    await user.click(await screen.findByText("Chat One"));
+    await user.click(await screen.findByText("Chat Two"));
+    await user.click(await screen.findByText("Chat Three"));
+    await user.click(screen.getByRole("button", { name: "Grid view" }));
+
+    await waitFor(() => {
+      const headings = screen.getAllByRole("heading", { level: 2 });
+      expect(headings.map((h) => h.textContent)).toEqual([
+        "Chat One",
+        "Chat Two",
+        "Chat Three",
+      ]);
+    });
+
+    const input = await screen.findByPlaceholderText("Type a message...");
+    await user.type(input, "/btw Grid check");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      const headings = screen.getAllByRole("heading", { level: 2 });
+      expect(headings.map((h) => h.textContent)).toEqual([
+        "Chat One",
+        "Chat Two",
+        "Chat Three",
+        "BTW: Grid check",
+      ]);
+    });
+    await waitFor(() => {
+      const saved = JSON.parse(
+        localStorage.getItem("helix_open_workspace_local") ?? "null",
+      );
+      expect(saved.layoutMode).toBe("grid");
+    });
+  });
+
+  it("does not auto-restore single view on close if layout mode was manually changed", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listProjects).mockResolvedValue([
+      {
+        id: "p1",
+        name: "Alpha",
+        description: "",
+        instructions: "",
+        working_dir: "",
+        default_agent_connection_id: "a1",
+        default_config_options: "{}",
+        permission_policy: "ask" as const,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Hermes",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    const s1 = {
+      id: "s1",
+      project_id: "p1",
+      title: "Chat One",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const s2 = {
+      id: "s2",
+      project_id: "p1",
+      title: "Chat Two",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const btwSession = {
+      id: "s-btw",
+      project_id: "p1",
+      title: "BTW: Keep split",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(api.listSessionsForProject)
+      .mockResolvedValueOnce([s1, s2])
+      .mockResolvedValue([s1, s2, btwSession]);
+    vi.mocked(api.createSession).mockResolvedValue(btwSession);
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-btw",
+      session_id: "s-btw",
+      role: "user",
+      content: "Keep split",
+      created_at: "2026-01-01T00:00:01Z",
+    });
+
+    render(<App />);
+    await user.click(await screen.findByText("Chat One"));
+    await user.click(await screen.findByText("Chat Two"));
+
+    const input = await screen.findByPlaceholderText("Type a message...");
+    await user.type(input, "/btw Keep split");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      const headings = screen.getAllByRole("heading", { level: 2 });
+      expect(headings.map((h) => h.textContent)).toEqual([
+        "Chat Two",
+        "BTW: Keep split",
+      ]);
+    });
+
+    // Manually click Split view to affirm split layout
+    await user.click(screen.getByRole("button", { name: "Split view" }));
+    await user.click(
+      screen.getByRole("button", { name: "Close tab BTW: Keep split" }),
+    );
+
+    await waitFor(() => {
+      const saved = JSON.parse(
+        localStorage.getItem("helix_open_workspace_local") ?? "null",
+      );
+      expect(saved.layoutMode).toBe("split");
+      expect(saved.openSessionIds).toEqual(["s1", "s2"]);
+    });
+  });
+
   it("renders flush tiled chat panes with a draggable resize splitter", async () => {
     const user = userEvent.setup();
     localStorage.removeItem("helix_split_col_ratio");
