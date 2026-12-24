@@ -1196,4 +1196,99 @@ describe("SessionTabBar", () => {
     );
     expect(onCloseInboxTab).toHaveBeenCalledTimes(2);
   });
+
+  it("hides the overflow button with 6+ open tabs when not overflowing, keeps the menu open when overflowing, and closes it when overflow ends", async () => {
+    const user = userEvent.setup();
+    const extraSessions: Session[] = [
+      projectSession,
+      quickChatSession,
+      {
+        ...quickChatSession,
+        id: "s3",
+        title: "Session Three",
+      },
+      {
+        ...quickChatSession,
+        id: "s4",
+        title: "Session Four",
+      },
+    ];
+
+    render(
+      <SessionTabBar
+        openMissionControlTab
+        focusedMissionControlTab={false}
+        openInboxTab
+        focusedInboxTab={false}
+        openSessions={extraSessions}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+      />,
+    );
+
+    const strip = screen.getByTestId("session-tab-strip");
+
+    // 6 open tabs (Mission Control + Inbox + 4 sessions), plenty of room -> not overflowing
+    Object.defineProperty(strip, "clientWidth", {
+      configurable: true,
+      value: 1200,
+    });
+    Object.defineProperty(strip, "scrollWidth", {
+      configurable: true,
+      value: 720,
+    });
+    fireEvent(window, new Event("resize"));
+
+    expect(
+      screen.queryByRole("button", { name: "Show all open tabs" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("dialog", { name: "All open tabs" }),
+    ).not.toBeInTheDocument();
+
+    // Narrow the strip so the 6 tabs actually overflow
+    Object.defineProperty(strip, "clientWidth", {
+      configurable: true,
+      value: 300,
+    });
+    Object.defineProperty(strip, "scrollWidth", {
+      configurable: true,
+      value: 720,
+    });
+    fireEvent(window, new Event("resize"));
+
+    const trigger = screen.getByRole("button", { name: "Show all open tabs" });
+    expect(trigger).toHaveTextContent("» 6");
+
+    await user.click(trigger);
+
+    const dialog = screen.getByRole("dialog", { name: "All open tabs" });
+    expect(dialog).toBeInTheDocument();
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(within(dialog).getByText("Mission Control")).toBeInTheDocument();
+    expect(within(dialog).getByText("Inbox")).toBeInTheDocument();
+    expect(within(dialog).getByText("Session Four")).toBeInTheDocument();
+
+    // Widen the strip so tabs no longer overflow -> open menu closes and button hides
+    Object.defineProperty(strip, "clientWidth", {
+      configurable: true,
+      value: 1200,
+    });
+    Object.defineProperty(strip, "scrollWidth", {
+      configurable: true,
+      value: 720,
+    });
+    fireEvent(window, new Event("resize"));
+
+    expect(
+      screen.queryByRole("dialog", { name: "All open tabs" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Show all open tabs" }),
+    ).not.toBeInTheDocument();
+  });
 });

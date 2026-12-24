@@ -1516,7 +1516,7 @@ export default function SessionTabBar({
           </button>
         )}
 
-        {(isOverflowing || totalOpenTabCount >= 6) && (
+        {isOverflowing && (
           <button
             ref={allTabsButtonRef}
             type="button"
