@@ -220,6 +220,27 @@ impl TelegramConnector {
             .ok_or_else(|| "Telegram getMe returned empty result".to_string())
     }
 
+    async fn call_set_my_commands(&self) {
+        let Ok(url) = self.endpoint("setMyCommands") else {
+            return;
+        };
+        let payload = json!({
+            "commands": [
+                { "command": "new", "description": "Start a new session (optional: project)" },
+                { "command": "clear", "description": "Clear chat context and start fresh" },
+                { "command": "task", "description": "Enqueue a background task with worktree" },
+                { "command": "projects", "description": "List configured Helix projects" },
+                { "command": "sessions", "description": "List recent Helix sessions" },
+                { "command": "switch", "description": "Switch this chat to an existing session" },
+                { "command": "status", "description": "Show active sessions and queue status" },
+                { "command": "cancel", "description": "Cancel a running prompt or task" },
+                { "command": "help", "description": "Show available Helix bot commands" },
+                { "command": "pair", "description": "Pair your Telegram account with Helix" }
+            ]
+        });
+        let _ = self.inner.http.post(&url).json(&payload).send().await;
+    }
+
     async fn send_single_chunk(
         &self,
         chat_id: &str,
@@ -575,6 +596,8 @@ impl MessagingConnector for TelegramConnector {
 
         // Validate bot credentials via getMe and capture bot username.
         let me = self.call_get_me().await?;
+        // Register native Telegram slash-command autocomplete menu (best-effort).
+        self.call_set_my_commands().await;
         if let Some(ref reporter) = self.inner.status_reporter {
             reporter
                 .report(ConnectorRuntimeState::Connected, me.username.clone(), None)

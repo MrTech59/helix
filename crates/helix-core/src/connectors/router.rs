@@ -26,9 +26,10 @@ use super::audio::{
 use super::telegram::{escape_telegram_html, markdown_to_telegram_html, TELEGRAM_MAX_MESSAGE_LEN};
 use super::{
     consume_pairing_code, create_message_link, find_message_link_by_external_id, get_connector,
-    get_thread_binding, is_dispatcher_session, is_sender_allowed, record_connector_event,
-    set_session_origin, touch_allowed_sender, upsert_thread_binding, CreateMessageLinkInput,
-    InboundAttachment, InboundCallbackAction, InboundHandler, InboundMessage, MessagingConnector,
+    get_thread_binding, is_dispatcher_session, is_sender_allowed,
+    parse_connector_default_config_options, record_connector_event, set_session_origin,
+    touch_allowed_sender, upsert_thread_binding, CreateMessageLinkInput, InboundAttachment,
+    InboundCallbackAction, InboundHandler, InboundMessage, MessagingConnector,
     MessagingConnectorRecord, OutboundActionButton, OutboundMessage, UpsertThreadBindingInput,
     BINDING_KIND_DISPATCHER, BINDING_KIND_SESSION, MESSAGE_DIRECTION_INBOUND,
     MESSAGE_DIRECTION_OUTBOUND,
@@ -91,7 +92,7 @@ impl EventSink for MilestoneForwardingSink {
 
 fn extract_milestone_from_event(event: &str, payload: &Value) -> Option<String> {
     match event {
-        "acp-session-update" | "session-update" => {
+        "prompt-update" | "acp-session-update" | "session-update" => {
             let update = payload.get("update").unwrap_or(payload);
             let kind = update
                 .get("sessionUpdate")
@@ -103,6 +104,7 @@ fn extract_milestone_from_event(event: &str, payload: &Value) -> Option<String> 
                     let title = update
                         .get("title")
                         .or_else(|| update.get("toolName"))
+                        .or_else(|| update.get("name"))
                         .and_then(|v| v.as_str())
                         .unwrap_or("tool");
                     Some(format!("Running tool: {}", title))
@@ -112,6 +114,7 @@ fn extract_milestone_from_event(event: &str, payload: &Value) -> Option<String> 
                     let title = update
                         .get("title")
                         .or_else(|| update.get("toolName"))
+                        .or_else(|| update.get("name"))
                         .and_then(|v| v.as_str())
                         .unwrap_or("tool");
                     if !status.is_empty() {
@@ -124,10 +127,11 @@ fn extract_milestone_from_event(event: &str, payload: &Value) -> Option<String> 
                 _ => None,
             }
         }
-        "permission-request" => {
+        "acp-permission-request" | "permission-request" => {
             let tool = payload
                 .get("toolName")
                 .or_else(|| payload.get("tool_name"))
+                .or_else(|| payload.get("title"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("action");
             Some(format!("Waiting for approval: {}", tool))
@@ -435,6 +439,7 @@ impl ConnectorRouter {
              <code>/sessions [project]</code> — List recent sessions\n\
              <code>/switch &lt;id&gt;</code> — Switch this chat/topic to a session\n\
              <code>/new [project]</code> — Start a new session in this chat/topic\n\
+             <code>/clear</code> — Clear context and start a fresh session\n\
              <code>/status</code> — Show active sessions, binding, and task queue status\n\
              <code>/cancel [id]</code> — Cancel a running prompt or queued task\n\
              <code>/help</code> — Show this help message",
@@ -702,31 +707,45 @@ impl ConnectorRouter {
             (None, None)
         };
 
-        let title = match project_name.as_deref() {
-            Some(name) => format!("Telegram — {}", name),
-            None => format!("Telegram — {}", record.name),
+        let is_dispatcher = project_id.is_none()
+            && matches!(
+                resolve_execution_mode(record, msg.external_thread_id.as_deref()),
+                ConnectorExecutionMode::Dispatcher
+            );
+
+        let session = if is_dispatcher {
+            self.create_dispatcher_session_with_suffix(record, msg, true)
+                .await?
+        } else {
+            let base_title = match project_name.as_deref() {
+                Some(name) => format!("Telegram — {}", name),
+                None => format!("Telegram — {}", record.name),
+            };
+            let title = self.disambiguate_session_title(&base_title).await;
+
+            let session = service::create_session(
+                &self.db,
+                project_id,
+                title,
+                record.default_agent_connection_id.clone(),
+            )
+            .await?;
+            set_session_origin(&self.db, &session.id, &record.id, &record.platform).await?;
+
+            upsert_thread_binding(
+                &self.db,
+                UpsertThreadBindingInput {
+                    connector_id: record.id.clone(),
+                    external_chat_id: msg.external_chat_id.clone(),
+                    external_thread_id: msg.external_thread_id.clone(),
+                    session_id: session.id.clone(),
+                    binding_kind: Some(BINDING_KIND_SESSION.to_string()),
+                },
+            )
+            .await?;
+            self.emit_session_updated(&session.id).await;
+            session
         };
-
-        let session = service::create_session(
-            &self.db,
-            project_id,
-            title,
-            record.default_agent_connection_id.clone(),
-        )
-        .await?;
-        set_session_origin(&self.db, &session.id, &record.id, &record.platform).await?;
-
-        upsert_thread_binding(
-            &self.db,
-            UpsertThreadBindingInput {
-                connector_id: record.id.clone(),
-                external_chat_id: msg.external_chat_id.clone(),
-                external_thread_id: msg.external_thread_id.clone(),
-                session_id: session.id.clone(),
-                binding_kind: Some(BINDING_KIND_SESSION.to_string()),
-            },
-        )
-        .await?;
 
         let proj_suffix = project_name
             .as_deref()
@@ -741,6 +760,100 @@ impl ConnectorRouter {
                     escape_telegram_html(&session.title),
                     short_id(&session.id),
                     proj_suffix
+                ),
+                vec![],
+            )
+            .await;
+        Ok(())
+    }
+
+    async fn handle_clear_command(
+        &self,
+        connector: &Arc<dyn MessagingConnector>,
+        record: &MessagingConnectorRecord,
+        msg: &InboundMessage,
+    ) -> Result<(), String> {
+        let current_binding = get_thread_binding(
+            &self.db,
+            &msg.connector_id,
+            &msg.external_chat_id,
+            msg.external_thread_id.as_deref(),
+        )
+        .await?;
+
+        // If this chat/topic is already bound to a session, reset its AI context in-place
+        // and insert a visual divider so the open Helix session tab stays live.
+        if let Some(binding) = current_binding {
+            let acp_manager = self.acp_manager()?;
+            let session = service::reset_session_context(
+                self.event_sink.clone(),
+                &self.db,
+                &acp_manager,
+                &binding.session_id,
+                "Context cleared via Telegram — fresh AI session",
+            )
+            .await?;
+            let _ = self
+                .send_reply(
+                    connector,
+                    msg,
+                    format!(
+                        "Cleared AI context in <b>{}</b> (<code>{}</code>). Your next message will start with a fresh context window.",
+                        escape_telegram_html(&session.title),
+                        short_id(&session.id),
+                    ),
+                    vec![],
+                )
+                .await;
+            return Ok(());
+        }
+
+        // No existing binding yet — create an initial session matching the connector's mode.
+        let session = match resolve_execution_mode(record, msg.external_thread_id.as_deref()) {
+            ConnectorExecutionMode::Dispatcher => self.create_dispatcher_session(record, msg).await?,
+            ConnectorExecutionMode::DirectSession { project_id }
+            | ConnectorExecutionMode::DirectTaskQueue { project_id, .. } => {
+                let projects = service::list_projects(&self.db).await?;
+                let proj_name = projects
+                    .iter()
+                    .find(|p| p.id == project_id)
+                    .map(|p| p.name.clone());
+                let title = match proj_name.as_deref() {
+                    Some(name) => format!("Telegram — {}", name),
+                    None => format!("Telegram — {}", record.name),
+                };
+                let session = service::create_session(
+                    &self.db,
+                    Some(project_id),
+                    title,
+                    record.default_agent_connection_id.clone(),
+                )
+                .await?;
+                set_session_origin(&self.db, &session.id, &record.id, &record.platform).await?;
+                upsert_thread_binding(
+                    &self.db,
+                    UpsertThreadBindingInput {
+                        connector_id: record.id.clone(),
+                        external_chat_id: msg.external_chat_id.clone(),
+                        external_thread_id: msg.external_thread_id.clone(),
+                        session_id: session.id.clone(),
+                        binding_kind: Some(BINDING_KIND_SESSION.to_string()),
+                    },
+                )
+                .await?;
+                self.emit_session_updated(&session.id).await;
+                session
+            }
+        };
+
+        let _ = self
+            .send_reply(
+                connector,
+                msg,
+                format!(
+                    "Started fresh session <b>{}</b> (<code>{}</code>).",
+                    escape_telegram_html(&session.title),
+                    short_id(&session.id),
                 ),
                 vec![],
             )
@@ -815,6 +928,12 @@ impl ConnectorRouter {
         use_worktree: bool,
     ) -> Result<(), String> {
         let title = summarize_title(prompt_text, 72);
+        let connector_cfg_opts = parse_connector_default_config_options(&record.config_json);
+        let config_options_json = if connector_cfg_opts.is_empty() {
+            "{}".to_string()
+        } else {
+            serde_json::to_string(&connector_cfg_opts).unwrap_or_else(|_| "{}".to_string())
+        };
         let task = task_queue::create_queued_task(
             &self.db,
             self.event_sink.as_ref(),
@@ -826,7 +945,7 @@ impl ConnectorRouter {
                 priority: 0,
                 execution_mode: EXECUTION_MODE_PROMPT.to_string(),
                 agent_connection_id: record.default_agent_connection_id.clone(),
-                config_options_json: "{}".to_string(),
+                config_options_json,
                 team_preset_id: None,
                 target_node_id: None,
                 use_worktree: Some(use_worktree),
@@ -1161,14 +1280,57 @@ impl ConnectorRouter {
         }
     }
 
+    async fn disambiguate_session_title(&self, base_title: &str) -> String {
+        let existing_count: i64 = query_scalar("SELECT COUNT(*) FROM sessions WHERE title = ?")
+            .bind(base_title)
+            .fetch_one(&self.db)
+            .await
+            .unwrap_or(0);
+        if existing_count > 0 {
+            format!("{} ({})", base_title, chrono::Utc::now().format("%H:%M"))
+        } else {
+            base_title.to_string()
+        }
+    }
+
+    async fn emit_session_updated(&self, session_id: &str) {
+        if let Some(ref sink) = self.event_sink {
+            if let Ok(Some(session)) =
+                query_as::<_, Session>("SELECT * FROM sessions WHERE id = ? LIMIT 1")
+                    .bind(session_id)
+                    .fetch_optional(&self.db)
+                    .await
+            {
+                if let Ok(val) = serde_json::to_value(&session) {
+                    sink.emit("session-updated", val);
+                }
+            }
+        }
+    }
+
     async fn create_dispatcher_session(
         &self,
         record: &MessagingConnectorRecord,
         msg: &InboundMessage,
     ) -> Result<Session, String> {
-        let title = match msg.external_thread_id.as_deref().filter(|s| !s.is_empty()) {
+        self.create_dispatcher_session_with_suffix(record, msg, false)
+            .await
+    }
+
+    async fn create_dispatcher_session_with_suffix(
+        &self,
+        record: &MessagingConnectorRecord,
+        msg: &InboundMessage,
+        disambiguate: bool,
+    ) -> Result<Session, String> {
+        let base_title = match msg.external_thread_id.as_deref().filter(|s| !s.is_empty()) {
             Some(tid) => format!("Telegram Dispatcher (Topic {})", tid),
             None => format!("Telegram Dispatcher — {}", record.name),
+        };
+        let title = if disambiguate {
+            self.disambiguate_session_title(&base_title).await
+        } else {
+            base_title
         };
         let session = service::create_session(
             &self.db,
@@ -1189,6 +1351,7 @@ impl ConnectorRouter {
             },
         )
         .await?;
+        self.emit_session_updated(&session.id).await;
         Ok(session)
     }
 
@@ -1566,6 +1729,7 @@ impl ConnectorRouter {
 
         // 3. Throttled milestone updater task
         let (milestone_tx, mut milestone_rx) = mpsc::unbounded_channel::<String>();
+        let (stop_milestone_tx, mut stop_milestone_rx) = watch::channel(false);
         let milestone_connector = Arc::clone(connector);
         let milestone_chat_id = msg.external_chat_id.clone();
         let milestone_ack_id = ack_msg_id.clone();
@@ -1573,7 +1737,22 @@ impl ConnectorRouter {
         let throttle = Duration::from_millis(self.milestone_throttle_ms);
         let milestone_handle = tokio::spawn(async move {
             let mut last_edit: Option<Instant> = None;
-            while let Some(status_line) = milestone_rx.recv().await {
+            loop {
+                let status_line = tokio::select! {
+                    biased;
+                    _ = stop_milestone_rx.changed() => {
+                        if *stop_milestone_rx.borrow() {
+                            break;
+                        }
+                        continue;
+                    }
+                    maybe_line = milestone_rx.recv() => {
+                        match maybe_line {
+                            Some(line) => line,
+                            None => break,
+                        }
+                    }
+                };
                 let should_emit = last_edit
                     .map(|t| t.elapsed() >= throttle)
                     .unwrap_or(true);
@@ -1614,6 +1793,7 @@ impl ConnectorRouter {
                 Ok(_) => None,
                 Err(err) => {
                     let _ = stop_typing_tx.send(true);
+                    let _ = stop_milestone_tx.send(true);
                     let _ = typing_handle.await;
                     drop(milestone_tx);
                     let _ = milestone_handle.await;
@@ -1669,6 +1849,7 @@ impl ConnectorRouter {
 
         // 5. Stop typing & milestone tasks cleanly
         let _ = stop_typing_tx.send(true);
+        let _ = stop_milestone_tx.send(true);
         let _ = typing_handle.await;
         let _ = milestone_handle.await;
 
@@ -1842,6 +2023,7 @@ impl InboundHandler for ConnectorRouter {
                 "sessions" => self.handle_sessions_command(&connector, &msg, args).await,
                 "switch" => self.handle_switch_command(&connector, &msg, args).await,
                 "new" => self.handle_new_command(&connector, &record, &msg, args).await,
+                "clear" | "reset" => self.handle_clear_command(&connector, &record, &msg).await,
                 "task" => self.handle_task_command(&connector, &record, &msg, args).await,
                 "status" => self.handle_status_command(&connector, &record, &msg).await,
                 "cancel" => self.handle_cancel_command(&connector, &msg, args).await,
@@ -2132,6 +2314,10 @@ fn normalize_known_cmd(cmd: &str) -> &str {
         "switch"
     } else if cmd.eq_ignore_ascii_case("new") {
         "new"
+    } else if cmd.eq_ignore_ascii_case("clear") {
+        "clear"
+    } else if cmd.eq_ignore_ascii_case("reset") {
+        "reset"
     } else if cmd.eq_ignore_ascii_case("status") {
         "status"
     } else if cmd.eq_ignore_ascii_case("cancel") {

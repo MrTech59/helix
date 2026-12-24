@@ -30,6 +30,7 @@ const apiMocks = vi.hoisted(() => ({
   onConnectorEventLogged: vi.fn(),
   listProjects: vi.fn(),
   listAgentConnections: vi.fn(),
+  probeAgentConfigOptions: vi.fn(),
   listSecrets: vi.fn(),
   upsertSecret: vi.fn(),
 }));
@@ -53,6 +54,7 @@ vi.mock("../api", () => ({
   onConnectorEventLogged: apiMocks.onConnectorEventLogged,
   listProjects: apiMocks.listProjects,
   listAgentConnections: apiMocks.listAgentConnections,
+  probeAgentConfigOptions: apiMocks.probeAgentConfigOptions,
   listSecrets: apiMocks.listSecrets,
   upsertSecret: apiMocks.upsertSecret,
 }));
@@ -131,6 +133,7 @@ describe("ConnectorsSettingsPanel", () => {
         created_at: "2026-01-01T00:00:00Z",
       },
     ]);
+    apiMocks.probeAgentConfigOptions.mockResolvedValue([]);
     apiMocks.listSecrets.mockResolvedValue([
       {
         id: "sec-tg",
@@ -408,5 +411,50 @@ describe("ConnectorsSettingsPanel", () => {
     expect(
       within(log).getByText("Received prompt from @alice"),
     ).toBeInTheDocument();
+  });
+
+  it("probes agent config options and saves selected model inside configJson", async () => {
+    apiMocks.probeAgentConfigOptions.mockResolvedValue([
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "claude-sonnet-4-5",
+        options: [
+          { value: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+          { value: "claude-opus-4-1", name: "Claude Opus 4.1" },
+        ],
+      },
+    ]);
+
+    render(<ConnectorsSettingsPanel />);
+    await screen.findByText("Personal Telegram");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit Personal Telegram" }),
+    );
+
+    await waitFor(() => {
+      expect(apiMocks.probeAgentConfigOptions).toHaveBeenCalledWith("agent-1");
+    });
+
+    const modelBtn = await screen.findByRole("button", {
+      name: "Default Model",
+    });
+    fireEvent.click(modelBtn);
+    const opusOption = await screen.findByText("Claude Opus 4.1");
+    fireEvent.click(opusOption);
+
+    fireEvent.click(screen.getByRole("button", { name: /save changes/i }));
+
+    await waitFor(() => {
+      expect(apiMocks.updateMessagingConnector).toHaveBeenCalledWith(
+        "conn-1",
+        expect.objectContaining({
+          configJson: expect.stringContaining('"claude-opus-4-1"'),
+        }),
+      );
+    });
   });
 });

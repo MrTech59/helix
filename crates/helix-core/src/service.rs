@@ -2172,6 +2172,77 @@ async fn evict_agent_clients(acp_manager: &AcpSessionManager, agent_id: &str) {
     }
 }
 
+/// Reset a session's underlying ACP context window in-place while preserving message history.
+/// Evicts the cached ACP client, clears `acp_session_id`, inserts a `context_reset` divider
+/// message, and emits `session-updated` + `prompt-update` (`stop`) so open UI views refresh live.
+pub async fn reset_session_context(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: &str,
+    divider_label: &str,
+) -> Result<Session, String> {
+    let stale_client = {
+        let mut map = acp_manager.sessions.lock().await;
+        acp_manager.clear_session_memory_versions(session_id);
+        map.remove(session_id).map(|cached| cached.client)
+    };
+    if let Some(client) = stale_client {
+        let _ = client.close().await;
+    }
+
+    let now = Utc::now();
+    query(
+        "UPDATE sessions
+         SET acp_session_id = NULL,
+             pending_context_mode = NULL,
+             pending_context_payload = NULL,
+             updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(now)
+    .bind(session_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let divider_id = Uuid::new_v4().to_string();
+    let label = if divider_label.trim().is_empty() {
+        "Context cleared — fresh AI session"
+    } else {
+        divider_label.trim()
+    };
+    query(
+        "INSERT INTO messages (id, session_id, role, content, created_at)
+         VALUES (?, ?, 'context_reset', ?, ?)",
+    )
+    .bind(&divider_id)
+    .bind(session_id)
+    .bind(label)
+    .bind(now)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let updated = fetch_session(db, session_id).await?;
+    emit_event(sink.as_ref(), "session-updated", updated.clone());
+    emit_event(
+        sink.as_ref(),
+        "prompt-update",
+        PromptUpdateEvent {
+            session_id: session_id.to_string(),
+            update: PromptUpdate::Stop {
+                stop_reason: "context_reset".to_string(),
+                steps: None,
+                llm_ms: None,
+                tool_ms: None,
+                ttft_ms: None,
+            },
+        },
+    );
+    Ok(updated)
+}
+
 pub async fn update_agent_connection(
     db: &Db,
     acp_manager: &AcpSessionManager,
@@ -3805,6 +3876,8 @@ async fn ensure_acp_session(
         &agent.default_config_options,
         project.as_ref().map(|p| p.default_config_options.as_str()),
     );
+    let connector_defaults =
+        crate::connectors::get_connector_default_config_options_for_session(db, session_id).await;
     let session_overrides = acp_manager
         .session_config_overrides
         .lock()
@@ -3813,6 +3886,9 @@ async fn ensure_acp_session(
         .cloned()
         .unwrap_or_default();
     let mut effective_config: HashMap<String, String> = merged_defaults.into_iter().collect();
+    for (k, v) in connector_defaults {
+        effective_config.insert(k, v);
+    }
     for (k, v) in session_overrides {
         effective_config.insert(k, v);
     }
@@ -3997,12 +4073,17 @@ pub async fn connect_acp_session(
     let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent.config);
 
     let mut options = probe_agent_config_options(db, acp_manager, agent_id.clone(), Some(cwd)).await?;
-    let merged_defaults: HashMap<String, String> = merge_default_config_options(
+    let mut merged_defaults: HashMap<String, String> = merge_default_config_options(
         &agent.default_config_options,
         project.as_ref().map(|p| p.default_config_options.as_str()),
     )
     .into_iter()
     .collect();
+    for (k, v) in
+        crate::connectors::get_connector_default_config_options_for_session(db, &session_id).await
+    {
+        merged_defaults.insert(k, v);
+    }
     apply_config_option_values(&mut options, &merged_defaults);
 
     if let Some(overrides) = acp_manager
@@ -4289,12 +4370,17 @@ pub async fn set_session_config_option(
     let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent.config);
 
     let mut options = probe_agent_config_options(db, acp_manager, agent_id, Some(cwd)).await?;
-    let merged_defaults: HashMap<String, String> = merge_default_config_options(
+    let mut merged_defaults: HashMap<String, String> = merge_default_config_options(
         &agent.default_config_options,
         project.as_ref().map(|p| p.default_config_options.as_str()),
     )
     .into_iter()
     .collect();
+    for (k, v) in
+        crate::connectors::get_connector_default_config_options_for_session(db, &session_id).await
+    {
+        merged_defaults.insert(k, v);
+    }
     apply_config_option_values(&mut options, &merged_defaults);
 
     if let Some(overrides) = acp_manager

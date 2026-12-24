@@ -7778,6 +7778,21 @@ export default function SessionView({
             if (!parsedHandoff) return null;
             return <HandoffDivider key={msg.id} item={parsedHandoff} />;
           }
+          if (msg.role === "context_reset") {
+            return (
+              <div
+                key={msg.id}
+                className="my-4 flex items-center gap-3 text-xs text-muted-foreground select-none"
+                data-testid="context-reset-divider"
+              >
+                <div className="h-px flex-1 bg-border/70" />
+                <span className="px-2.5 py-0.5 rounded-full border border-border/60 bg-muted/40">
+                  {msg.content || "Context cleared — fresh AI session"}
+                </span>
+                <div className="h-px flex-1 bg-border/70" />
+              </div>
+            );
+          }
           if (msg.role === "tool") {
             return null;
           }

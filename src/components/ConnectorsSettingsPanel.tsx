@@ -34,6 +34,7 @@ import {
   listSecrets,
   onConnectorEventLogged,
   onConnectorStatusChanged,
+  probeAgentConfigOptions,
   removeConnectorAllowedSender,
   startConnectorPairing,
   testMessagingConnector,
@@ -52,6 +53,7 @@ import type {
   MessagingConnectorRecord,
   Project,
   SecretSummary,
+  SessionConfigOption,
 } from "../types";
 import { cn } from "../lib/utils";
 import SearchableConfigSelect, {
@@ -142,9 +144,44 @@ function getConnectorMode(configJson: string): ConnectorMode {
   return cfg.mode === "direct" ? "direct" : "dispatcher";
 }
 
-function withConnectorMode(configJson: string, mode: ConnectorMode): string {
+function getConnectorDefaultConfigOptions(
+  configJson: string,
+): Record<string, string> {
   const cfg = parseConnectorConfig(configJson);
-  return JSON.stringify({ ...cfg, mode });
+  const raw =
+    cfg.defaultConfigOptions ?? cfg.default_config_options ?? null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === "string" && v.trim()) {
+      out[k] = v.trim();
+    }
+  }
+  return out;
+}
+
+function withConnectorConfig(
+  configJson: string,
+  mode: ConnectorMode,
+  defaultConfigOptions: Record<string, string>,
+): string {
+  const cfg = parseConnectorConfig(configJson);
+  const cleanedOptions: Record<string, string> = {};
+  for (const [k, v] of Object.entries(defaultConfigOptions)) {
+    if (k.trim() && v.trim()) {
+      cleanedOptions[k.trim()] = v.trim();
+    }
+  }
+  const next: Record<string, unknown> = { ...cfg, mode };
+  delete next.default_config_options;
+  if (Object.keys(cleanedOptions).length > 0) {
+    next.defaultConfigOptions = cleanedOptions;
+  } else {
+    delete next.defaultConfigOptions;
+  }
+  return JSON.stringify(next);
 }
 
 function formatCountdown(expiresAtIso: string, nowMs: number): {
@@ -294,6 +331,13 @@ export default function ConnectorsSettingsPanel() {
   const [formPendingToken, setFormPendingToken] = useState("");
   const [formDefaultProjectId, setFormDefaultProjectId] = useState("");
   const [formDefaultAgentId, setFormDefaultAgentId] = useState("");
+  const [formDefaultConfigOptions, setFormDefaultConfigOptions] = useState<
+    Record<string, string>
+  >({});
+  const [agentConfigOptions, setAgentConfigOptions] = useState<
+    SessionConfigOption[]
+  >([]);
+  const [isProbingAgent, setIsProbingAgent] = useState(false);
   const [formPermissionPolicy, setFormPermissionPolicy] =
     useState<ConnectorPermissionPolicy>("interactive");
   const [formEnabled, setFormEnabled] = useState(true);
@@ -501,6 +545,35 @@ export default function ConnectorsSettingsPanel() {
     return `{{secret:${match ? match.name : tokenSecretId}}}`;
   };
 
+  const effectiveProbeAgentId = useMemo(() => {
+    if (formDefaultAgentId) return formDefaultAgentId;
+    const def = agents.find((a) => a.is_default);
+    return def ? def.id : "";
+  }, [formDefaultAgentId, agents]);
+
+  useEffect(() => {
+    if (!isEditorOpen || !effectiveProbeAgentId) {
+      setAgentConfigOptions([]);
+      setIsProbingAgent(false);
+      return;
+    }
+    let active = true;
+    setIsProbingAgent(true);
+    probeAgentConfigOptions(effectiveProbeAgentId)
+      .then((opts) => {
+        if (active) setAgentConfigOptions(Array.isArray(opts) ? opts : []);
+      })
+      .catch(() => {
+        if (active) setAgentConfigOptions([]);
+      })
+      .finally(() => {
+        if (active) setIsProbingAgent(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isEditorOpen, effectiveProbeAgentId]);
+
   const openAddModal = () => {
     setEditingConnector(null);
     setFormPlatform("telegram");
@@ -510,6 +583,7 @@ export default function ConnectorsSettingsPanel() {
     setFormPendingToken("");
     setFormDefaultProjectId("");
     setFormDefaultAgentId("");
+    setFormDefaultConfigOptions({});
     setFormPermissionPolicy("interactive");
     setFormEnabled(true);
     setFormMirrorDesktop(true);
@@ -527,6 +601,9 @@ export default function ConnectorsSettingsPanel() {
     setFormPendingToken("");
     setFormDefaultProjectId(connector.defaultProjectId ?? "");
     setFormDefaultAgentId(connector.defaultAgentConnectionId ?? "");
+    setFormDefaultConfigOptions(
+      getConnectorDefaultConfigOptions(connector.configJson),
+    );
     setFormPermissionPolicy(
       (connector.permissionPolicy as ConnectorPermissionPolicy) ||
         "interactive",
@@ -575,9 +652,10 @@ export default function ConnectorsSettingsPanel() {
         resolvedTokenSecretId = matched ? matched.id : parsedRef.secretName;
       }
 
-      const configJson = withConnectorMode(
+      const configJson = withConnectorConfig(
         editingConnector?.configJson ?? "{}",
         formMode,
+        formDefaultConfigOptions,
       );
 
       if (editingConnector) {
@@ -934,6 +1012,18 @@ export default function ConnectorsSettingsPanel() {
                           <span>Agent: {agentName}</span>
                         </>
                       )}
+                      {(() => {
+                        const opts = getConnectorDefaultConfigOptions(
+                          connector.configJson,
+                        );
+                        const modelVal = opts.model;
+                        return modelVal ? (
+                          <>
+                            <span>·</span>
+                            <span>Model: {modelVal}</span>
+                          </>
+                        ) : null;
+                      })()}
                     </div>
                     {status?.state === "error" && status.lastError && (
                       <p className="text-[11px] text-destructive">
@@ -1364,11 +1454,56 @@ export default function ConnectorsSettingsPanel() {
                         optionName="Agent"
                         choices={agentChoices}
                         value={formDefaultAgentId}
-                        onChange={setFormDefaultAgentId}
+                        onChange={(val) => {
+                          setFormDefaultAgentId(val);
+                          setFormDefaultConfigOptions({});
+                        }}
                         emptyOptionLabel="System default agent"
                       />
                     </div>
                   </div>
+
+                  {effectiveProbeAgentId && isProbingAgent && (
+                    <p className="text-[11px] text-muted-foreground">
+                      Loading agent model &amp; options…
+                    </p>
+                  )}
+
+                  {agentConfigOptions.length > 0 && (
+                    <div
+                      className={`grid grid-cols-1 gap-3 ${
+                        agentConfigOptions.length === 3
+                          ? "sm:grid-cols-3"
+                          : "sm:grid-cols-2"
+                      }`}
+                    >
+                      {agentConfigOptions.map((opt) => (
+                        <div key={opt.id} className="space-y-1">
+                          <label className="text-xs font-medium text-muted-foreground block">
+                            {opt.name}
+                          </label>
+                          <SearchableConfigSelect
+                            ariaLabel={`Default ${opt.name}`}
+                            optionName={opt.name}
+                            optionId={opt.id}
+                            optionCategory={opt.category}
+                            choices={opt.options}
+                            value={formDefaultConfigOptions[opt.id] ?? ""}
+                            emptyOptionLabel="Agent default"
+                            variant="form"
+                            onChange={(val) => {
+                              setFormDefaultConfigOptions((prev) => {
+                                const next = { ...prev };
+                                if (val) next[opt.id] = val;
+                                else delete next[opt.id];
+                                return next;
+                              });
+                            }}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                   <div className="space-y-2.5 pt-2 border-t border-border/60">
                     <div className="flex items-center justify-between gap-3">

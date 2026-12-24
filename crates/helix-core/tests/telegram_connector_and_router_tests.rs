@@ -1026,3 +1026,334 @@ async fn execution_modes_dispatcher_direct_task_and_turn_ack_typing_milestones_s
 
     server_handle.abort();
 }
+
+struct RetainingMilestoneExecutor {
+    retained_senders: Arc<Mutex<Vec<tokio::sync::mpsc::UnboundedSender<String>>>>,
+}
+
+#[async_trait]
+impl PromptExecutor for RetainingMilestoneExecutor {
+    async fn execute_prompt(
+        &self,
+        _db: &Db,
+        _acp_manager: &Arc<AcpSessionManager>,
+        _sink: Option<Arc<dyn EventSink>>,
+        _session_id: &str,
+        _prompt: &str,
+        _attachments: Option<Vec<helix_core::service::PromptAttachment>>,
+        milestone_tx: tokio::sync::mpsc::UnboundedSender<String>,
+    ) -> Result<PromptExecutionOutcome, String> {
+        let _ = milestone_tx.send("Running tool: app_list_projects".to_string());
+        // Simulate AcpSessionManager keeping the forwarding EventSink alive across turns.
+        self.retained_senders.lock().unwrap().push(milestone_tx);
+        Ok(PromptExecutionOutcome {
+            response_text: "You have **8 projects** configured.".to_string(),
+            message_id: Some("assistant-msg-retained".to_string()),
+        })
+    }
+}
+
+#[tokio::test]
+async fn router_completes_turn_even_when_executor_retains_milestone_sender() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let state = Arc::new(Mutex::new(MockTelegramState::new()));
+    let (base_url, server_handle) = start_mock_telegram_server(Arc::clone(&state)).await;
+
+    let (conn_id, connector) = setup_connector_with_mock_telegram(
+        &db,
+        &acp_manager,
+        &base_url,
+        None,
+        json!({ "mode": "dispatcher" }),
+    )
+    .await;
+
+    add_allowed_sender(
+        &db,
+        &conn_id,
+        AddConnectorAllowedSenderInput {
+            platform_user_id: "u1".to_string(),
+            platform_username: Some("alice".to_string()),
+            display_name: Some("Alice".to_string()),
+            role: "admin".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let retained = Arc::new(Mutex::new(Vec::new()));
+    let router = Arc::new(
+        ConnectorRouter::new(db.clone(), Arc::downgrade(&acp_manager), None)
+            .with_executor(Arc::new(RetainingMilestoneExecutor {
+                retained_senders: Arc::clone(&retained),
+            }))
+            .with_timings(50, 50),
+    );
+
+    // Must complete promptly without deadlocking on milestone_handle.await even though
+    // `retained` still holds a clone of `milestone_tx`.
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        router.handle_message(
+            Arc::clone(&connector),
+            make_inbound(&conn_id, "500", None, "10", "u1", "list projects", None),
+        ),
+    )
+    .await
+    .expect("interactive turn must not deadlock when milestone_tx is retained")
+    .unwrap();
+
+    assert_eq!(retained.lock().unwrap().len(), 1);
+    let st = state.lock().unwrap();
+    let edits: Vec<&RecordedRequest> = st
+        .requests
+        .iter()
+        .filter(|r| r.path.ends_with("/editMessageText"))
+        .collect();
+    assert!(!edits.is_empty());
+    let final_text = edits.last().unwrap().body["text"].as_str().unwrap();
+    assert!(final_text.contains("<b>8 projects</b>"));
+
+    let events = list_connector_events(&db, &conn_id, Some(10)).await.unwrap();
+    assert!(events.iter().any(|e| e.event_type == "turn_completed"));
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn connector_default_config_options_resolve_for_sessions_and_queued_tasks() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let state = Arc::new(Mutex::new(MockTelegramState::new()));
+    let (base_url, server_handle) = start_mock_telegram_server(Arc::clone(&state)).await;
+
+    let project = service::create_project(
+        &db,
+        "ModelProj".to_string(),
+        "".to_string(),
+        "/tmp/modelproj".to_string(),
+        "".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("project");
+
+    let (conn_id, connector) = setup_connector_with_mock_telegram(
+        &db,
+        &acp_manager,
+        &base_url,
+        Some(project.id.clone()),
+        json!({
+            "mode": "direct",
+            "executionMode": "direct_task",
+            "defaultConfigOptions": {
+                "model": "claude-opus-4-1",
+                "thought_level": "high"
+            }
+        }),
+    )
+    .await;
+
+    let parsed = helix_core::connectors::parse_connector_default_config_options(
+        &get_connector(&db, &conn_id).await.unwrap().config_json,
+    );
+    assert_eq!(parsed.get("model").map(String::as_str), Some("claude-opus-4-1"));
+    assert_eq!(parsed.get("thought_level").map(String::as_str), Some("high"));
+
+    let session = service::create_session(&db, Some(project.id.clone()), "TG Session".into(), None)
+        .await
+        .unwrap();
+    helix_core::connectors::set_session_origin(&db, &session.id, &conn_id, PLATFORM_TELEGRAM)
+        .await
+        .unwrap();
+    let session_opts = helix_core::connectors::get_connector_default_config_options_for_session(
+        &db,
+        &session.id,
+    )
+    .await;
+    assert_eq!(
+        session_opts.get("model").map(String::as_str),
+        Some("claude-opus-4-1")
+    );
+
+    add_allowed_sender(
+        &db,
+        &conn_id,
+        AddConnectorAllowedSenderInput {
+            platform_user_id: "u1".to_string(),
+            platform_username: None,
+            display_name: None,
+            role: "user".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let router = Arc::new(ConnectorRouter::new(
+        db.clone(),
+        Arc::downgrade(&acp_manager),
+        None,
+    ));
+    router
+        .handle_message(
+            Arc::clone(&connector),
+            make_inbound(&conn_id, "700", None, "20", "u1", "Run model check", None),
+        )
+        .await
+        .unwrap();
+
+    let queued = list_queued_tasks(&db, &project.id).await.unwrap();
+    assert_eq!(queued.len(), 1);
+    let task_cfg: serde_json::Value =
+        serde_json::from_str(&queued[0].config_options_json).unwrap();
+    assert_eq!(task_cfg["model"], "claude-opus-4-1");
+    assert_eq!(task_cfg["thought_level"], "high");
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn slash_clear_and_new_preserve_dispatcher_and_project_context() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let state = Arc::new(Mutex::new(MockTelegramState::new()));
+    let (base_url, server_handle) = start_mock_telegram_server(Arc::clone(&state)).await;
+
+    let project = service::create_project(
+        &db,
+        "Alpha".to_string(),
+        "".to_string(),
+        "/tmp/alpha".to_string(),
+        "".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("project");
+
+    let (conn_id, connector) = setup_connector_with_mock_telegram(
+        &db,
+        &acp_manager,
+        &base_url,
+        None,
+        json!({ "mode": "dispatcher" }),
+    )
+    .await;
+
+    add_allowed_sender(
+        &db,
+        &conn_id,
+        AddConnectorAllowedSenderInput {
+            platform_user_id: "u1".to_string(),
+            platform_username: Some("alice".to_string()),
+            display_name: Some("Alice".to_string()),
+            role: "admin".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let router = Arc::new(ConnectorRouter::new(
+        db.clone(),
+        Arc::downgrade(&acp_manager),
+        None,
+    ));
+
+    // 1. `/new` in Dispatcher mode creates a fresh Dispatcher session
+    router
+        .handle_message(
+            Arc::clone(&connector),
+            make_inbound(&conn_id, "800", None, "1", "u1", "/new", None),
+        )
+        .await
+        .unwrap();
+    let b1 = get_thread_binding(&db, &conn_id, "800", None)
+        .await
+        .unwrap()
+        .expect("dispatcher binding after /new");
+    assert_eq!(b1.binding_kind, helix_core::connectors::BINDING_KIND_DISPATCHER);
+    assert!(is_dispatcher_session(&db, &b1.session_id).await);
+
+    // 2. `/clear` while bound to Dispatcher resets context IN-PLACE (same session, clears acp_session_id, inserts divider)
+    sqlx::query("UPDATE sessions SET acp_session_id = 'acp-old-123' WHERE id = ?")
+        .bind(&b1.session_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    router
+        .handle_message(
+            Arc::clone(&connector),
+            make_inbound(&conn_id, "800", None, "2", "u1", "/clear", None),
+        )
+        .await
+        .unwrap();
+    let b2 = get_thread_binding(&db, &conn_id, "800", None)
+        .await
+        .unwrap()
+        .expect("dispatcher binding after /clear");
+    assert_eq!(b2.session_id, b1.session_id, "/clear keeps the same session bound");
+    assert_eq!(b2.binding_kind, helix_core::connectors::BINDING_KIND_DISPATCHER);
+    assert!(is_dispatcher_session(&db, &b2.session_id).await);
+
+    let s2: helix_core::models::Session =
+        sqlx::query_as("SELECT * FROM sessions WHERE id = ?")
+            .bind(&b2.session_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(
+        s2.acp_session_id.is_none(),
+        "/clear must reset acp_session_id so next turn starts fresh AI context"
+    );
+    let divider_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE session_id = ? AND role = 'context_reset'",
+    )
+    .bind(&b2.session_id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(divider_count, 1, "/clear must insert a context_reset divider message");
+
+    // 3. `/new Alpha` creates a separate project session, and `/clear` resets it in-place too
+    router
+        .handle_message(
+            Arc::clone(&connector),
+            make_inbound(&conn_id, "800", None, "3", "u1", "/new Alpha", None),
+        )
+        .await
+        .unwrap();
+    let b3 = get_thread_binding(&db, &conn_id, "800", None)
+        .await
+        .unwrap()
+        .expect("project binding after /new Alpha");
+    assert_ne!(b3.session_id, b2.session_id);
+    assert_eq!(b3.binding_kind, helix_core::connectors::BINDING_KIND_SESSION);
+
+    router
+        .handle_message(
+            Arc::clone(&connector),
+            make_inbound(&conn_id, "800", None, "4", "u1", "/clear", None),
+        )
+        .await
+        .unwrap();
+    let b4 = get_thread_binding(&db, &conn_id, "800", None)
+        .await
+        .unwrap()
+        .expect("project binding after /clear");
+    assert_eq!(b4.session_id, b3.session_id, "/clear keeps the same project session bound");
+    assert_eq!(b4.binding_kind, helix_core::connectors::BINDING_KIND_SESSION);
+    let s4: helix_core::models::Session =
+        sqlx::query_as("SELECT * FROM sessions WHERE id = ?")
+            .bind(&b4.session_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(s4.project_id.as_deref(), Some(project.id.as_str()));
+
+    server_handle.abort();
+}

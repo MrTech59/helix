@@ -992,6 +992,78 @@ pub async fn get_connector_policy_for_session(db: &Db, session_id: &str) -> Opti
     .flatten()
 }
 
+/// Extract per-connector ACP config option overrides (e.g. `model`, `thought_level`) from `config_json`.
+pub fn parse_connector_default_config_options(
+    config_json: &str,
+) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(config_json) else {
+        return out;
+    };
+    let Some(map) = val
+        .get("defaultConfigOptions")
+        .or_else(|| val.get("default_config_options"))
+        .and_then(|v| v.as_object())
+    else {
+        return out;
+    };
+    for (k, v) in map {
+        let key = k.trim();
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            out.insert(key.to_string(), s.to_string());
+        }
+    }
+    out
+}
+
+/// Resolve per-connector default ACP config options (model, thinking, etc.) for a session
+/// bound to or originated from a messaging connector.
+pub async fn get_connector_default_config_options_for_session(
+    db: &Db,
+    session_id: &str,
+) -> std::collections::HashMap<String, String> {
+    let trimmed = session_id.trim();
+    if trimmed.is_empty() {
+        return std::collections::HashMap::new();
+    }
+    if let Ok(Some(cfg_json)) = query_scalar::<_, String>(
+        "SELECT mc.config_json
+         FROM connector_thread_bindings b
+         JOIN messaging_connectors mc ON mc.id = b.connector_id
+         WHERE b.session_id = ?
+         ORDER BY b.updated_at DESC
+         LIMIT 1",
+    )
+    .bind(trimmed)
+    .fetch_optional(db)
+    .await
+    {
+        let parsed = parse_connector_default_config_options(&cfg_json);
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+
+    if let Ok(Some(cfg_json)) = query_scalar::<_, String>(
+        "SELECT mc.config_json
+         FROM sessions s
+         JOIN messaging_connectors mc ON mc.id = s.origin_connector_id
+         WHERE s.id = ?
+         LIMIT 1",
+    )
+    .bind(trimmed)
+    .fetch_optional(db)
+    .await
+    {
+        return parse_connector_default_config_options(&cfg_json);
+    }
+
+    std::collections::HashMap::new()
+}
+
 pub async fn has_message_link_for_message_id(
     db: &Db,
     connector_id: &str,
