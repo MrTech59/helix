@@ -116,6 +116,18 @@ pub struct ActiveSessionBrief {
     pub title: String,
     pub is_teamwork: bool,
     pub has_pending_permission: bool,
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
+    #[serde(default)]
+    pub teamwork_run_id: Option<String>,
+    #[serde(default)]
+    pub teamwork_run_status: Option<String>,
+    #[serde(default)]
+    pub teamwork_task_key: Option<String>,
+    #[serde(default)]
+    pub teamwork_role: Option<String>,
+    #[serde(default)]
+    pub teamwork_task_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -244,6 +256,24 @@ struct FailedTeamworkRunRow {
     status: String,
     error: Option<String>,
     updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ActiveTeamworkRunRow {
+    run_id: String,
+    session_id: String,
+    status: String,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct TeamworkWorkerSessionRow {
+    worker_session_id: String,
+    run_id: String,
+    run_session_id: String,
+    run_status: String,
+    task_key: String,
+    assigned_role: String,
+    task_status: String,
 }
 
 fn has_recorded_question_answer(output: Option<&str>) -> bool {
@@ -513,6 +543,20 @@ pub async fn get_inbox_summary(
     }
 
     // 2. Pending QuestionChoiceCard prompts (maintained incrementally via triggers in pending_session_questions)
+    // Ignore stale pre-run questions on sessions that currently have an actively running Teamwork run.
+    let active_tw_run_started_by_session: HashMap<String, DateTime<Utc>> = {
+        let rows: Vec<(String, DateTime<Utc>)> = query_as(
+            "SELECT session_id, MAX(created_at)
+             FROM teamwork_runs
+             WHERE status IN ('planning', 'running', 'synthesizing')
+             GROUP BY session_id",
+        )
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        rows.into_iter().collect()
+    };
+
     let question_rows = query_as::<_, PendingQuestionRow>(
         "SELECT message_id, session_id, content, created_at
          FROM pending_session_questions
@@ -528,6 +572,12 @@ pub async fn get_inbox_summary(
             continue;
         }
         if snoozed_session_ids.contains(&row.session_id) {
+            continue;
+        }
+        if active_tw_run_started_by_session
+            .get(&row.session_id)
+            .is_some_and(|run_created_at| row.created_at <= *run_created_at)
+        {
             continue;
         }
         let Some(questions_val) = parse_ask_question_payload(&row.content) else {
@@ -586,9 +636,23 @@ pub async fn get_inbox_summary(
          INNER JOIN teamwork_runs r ON r.id = t.run_id
          WHERE r.status NOT IN ('completed', 'cancelled')
            AND (
-               t.status IN ('failed', 'blocked')
-               OR (t.status = 'needs_rework' AND r.status != 'running')
-               OR (t.worktree_merge_error IS NOT NULL AND TRIM(t.worktree_merge_error) != '')
+               t.status = 'blocked'
+               OR (
+                   t.status = 'failed'
+                   AND (
+                       r.status NOT IN ('planning', 'running', 'synthesizing')
+                       OR t.retry_count >= t.max_retries
+                   )
+               )
+               OR (
+                   t.status = 'needs_rework'
+                   AND r.status NOT IN ('planning', 'running', 'synthesizing')
+               )
+               OR (
+                   t.worktree_merged = 0
+                   AND t.worktree_merge_error IS NOT NULL
+                   AND TRIM(t.worktree_merge_error) != ''
+               )
            )
          ORDER BY t.updated_at DESC",
     )
@@ -1321,21 +1385,69 @@ async fn compute_rollup_for_projects(
             .or_insert(dt);
     }
 
-    // 4. Collect live active sessions (prompt turns + teamwork runs) & pending permissions
+    // 4. Collect live active sessions (prompt turns + actively running teamwork runs & subtasks) & pending permissions
     let prompt_session_ids: HashSet<String> = acp_manager
         .active_turns
         .lock()
         .map(|map| map.keys().cloned().collect())
         .unwrap_or_default();
 
-    let teamwork_session_ids: HashSet<String> = query_scalar::<_, String>(
-        "SELECT DISTINCT session_id FROM teamwork_runs WHERE status IN ('planning', 'running', 'synthesizing', 'paused')",
+    let active_tw_run_rows = query_as::<_, ActiveTeamworkRunRow>(
+        "SELECT id AS run_id, session_id, status
+         FROM teamwork_runs
+         WHERE status IN ('planning', 'running', 'synthesizing')
+         ORDER BY updated_at DESC",
     )
     .fetch_all(db)
     .await
-    .map_err(|e| e.to_string())?
-    .into_iter()
-    .collect();
+    .map_err(|e| e.to_string())?;
+
+    let mut active_teamwork_runs_by_session: HashMap<String, (String, String)> = HashMap::new();
+    let mut teamwork_parent_session_ids: HashSet<String> = HashSet::new();
+    for row in active_tw_run_rows {
+        teamwork_parent_session_ids.insert(row.session_id.clone());
+        active_teamwork_runs_by_session
+            .entry(row.session_id)
+            .or_insert((row.run_id, row.status));
+    }
+
+    let tw_worker_rows = query_as::<_, TeamworkWorkerSessionRow>(
+        "SELECT
+            t.worker_session_id AS worker_session_id,
+            t.run_id AS run_id,
+            r.session_id AS run_session_id,
+            r.status AS run_status,
+            t.task_key AS task_key,
+            t.assigned_role AS assigned_role,
+            t.status AS task_status
+         FROM teamwork_tasks t
+         INNER JOIN teamwork_runs r ON r.id = t.run_id
+         WHERE t.worker_session_id IS NOT NULL
+           AND TRIM(t.worker_session_id) != ''
+         ORDER BY t.updated_at DESC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut active_teamwork_worker_session_ids: HashSet<String> = HashSet::new();
+    let mut teamwork_worker_meta: HashMap<String, TeamworkWorkerSessionRow> = HashMap::new();
+    for row in tw_worker_rows {
+        let is_active_run = matches!(
+            row.run_status.as_str(),
+            "planning" | "running" | "synthesizing"
+        );
+        if is_active_run && row.task_status == "in_progress" {
+            active_teamwork_worker_session_ids.insert(row.worker_session_id.clone());
+            teamwork_parent_session_ids.insert(row.run_session_id.clone());
+            active_teamwork_runs_by_session
+                .entry(row.run_session_id.clone())
+                .or_insert((row.run_id.clone(), row.run_status.clone()));
+        }
+        teamwork_worker_meta
+            .entry(row.worker_session_id.clone())
+            .or_insert(row);
+    }
 
     let pending_perms_snapshot: Vec<PendingPermissionBrief> = {
         let guard = acp_manager.pending_permissions.lock().await;
@@ -1351,10 +1463,16 @@ async fn compute_rollup_for_projects(
             .collect()
     };
 
-    // Map session_id -> (project_id, title) for all relevant sessions
+    // Map session_id -> (project_id, title, parent_session_id) for all relevant sessions
     let mut relevant_session_ids: HashSet<String> = HashSet::new();
     relevant_session_ids.extend(prompt_session_ids.iter().cloned());
-    relevant_session_ids.extend(teamwork_session_ids.iter().cloned());
+    relevant_session_ids.extend(teamwork_parent_session_ids.iter().cloned());
+    relevant_session_ids.extend(active_teamwork_worker_session_ids.iter().cloned());
+    for sid in &prompt_session_ids {
+        if let Some(worker) = teamwork_worker_meta.get(sid) {
+            relevant_session_ids.insert(worker.run_session_id.clone());
+        }
+    }
     for p in &pending_perms_snapshot {
         if !p.session_id.is_empty() {
             relevant_session_ids.insert(p.session_id.clone());
@@ -1370,16 +1488,27 @@ async fn compute_rollup_for_projects(
         }
     }
 
-    let mut session_meta: HashMap<String, (Option<String>, String)> = HashMap::new();
+    let mut session_meta: HashMap<String, (Option<String>, String, Option<String>)> =
+        HashMap::new();
     if !relevant_session_ids.is_empty() {
-        let rows: Vec<(String, Option<String>, String)> =
-            query_as("SELECT id, project_id, title FROM sessions")
+        let rows: Vec<(String, Option<String>, String, Option<String>)> =
+            query_as("SELECT id, project_id, title, parent_session_id FROM sessions")
                 .fetch_all(db)
                 .await
                 .map_err(|e| e.to_string())?;
-        for (sid, pid, title) in rows {
-            if relevant_session_ids.contains(&sid) {
-                session_meta.insert(sid, (pid, title));
+        // Include parent sessions referenced by relevant child sessions so project_id fallbacks resolve.
+        let mut parent_ids_needed: HashSet<String> = HashSet::new();
+        for (sid, _, _, parent_sid) in &rows {
+            if relevant_session_ids.contains(sid) {
+                if let Some(psid) = parent_sid.as_deref().filter(|s| !s.trim().is_empty()) {
+                    parent_ids_needed.insert(psid.to_string());
+                }
+            }
+        }
+        for (sid, pid, title, parent_sid) in rows {
+            if relevant_session_ids.contains(&sid) || parent_ids_needed.contains(&sid) {
+                let normalized_parent = parent_sid.filter(|s| !s.trim().is_empty());
+                session_meta.insert(sid, (pid, title, normalized_parent));
             }
         }
     }
@@ -1391,14 +1520,19 @@ async fn compute_rollup_for_projects(
         if !perm.session_id.is_empty() {
             perm_session_ids.insert(perm.session_id.clone());
         }
-        if let Some(parent_id) = perm
+        let payload_parent_id = perm
             .event_payload
             .get("parentSessionId")
             .and_then(|v| v.as_str())
-        {
-            if !parent_id.is_empty() {
-                perm_session_ids.insert(parent_id.to_string());
-            }
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                session_meta
+                    .get(&perm.session_id)
+                    .and_then(|(_, _, parent_sid)| parent_sid.clone())
+            });
+        if let Some(ref parent_id) = payload_parent_id {
+            perm_session_ids.insert(parent_id.clone());
         }
 
         let resolved_pid = perm
@@ -1407,14 +1541,13 @@ async fn compute_rollup_for_projects(
             .or_else(|| {
                 session_meta
                     .get(&perm.session_id)
-                    .and_then(|(pid, _)| pid.clone())
+                    .and_then(|(pid, _, _)| pid.clone())
             })
             .or_else(|| {
-                perm.event_payload
-                    .get("parentSessionId")
-                    .and_then(|v| v.as_str())
+                payload_parent_id
+                    .as_deref()
                     .and_then(|parent_id| session_meta.get(parent_id))
-                    .and_then(|(pid, _)| pid.clone())
+                    .and_then(|(pid, _, _)| pid.clone())
             });
 
         if let Some(pid) = resolved_pid {
@@ -1426,23 +1559,60 @@ async fn compute_rollup_for_projects(
     let mut active_sessions_by_proj: HashMap<String, Vec<ActiveSessionBrief>> = HashMap::new();
     let mut combined_running_sessions: HashSet<String> = HashSet::new();
     combined_running_sessions.extend(prompt_session_ids.iter().cloned());
-    combined_running_sessions.extend(teamwork_session_ids.iter().cloned());
+    combined_running_sessions.extend(teamwork_parent_session_ids.iter().cloned());
+    combined_running_sessions.extend(active_teamwork_worker_session_ids.iter().cloned());
 
     for sid in combined_running_sessions {
-        if let Some((Some(pid), title)) = session_meta.get(&sid) {
-            active_sessions_by_proj
-                .entry(pid.clone())
-                .or_default()
-                .push(ActiveSessionBrief {
-                    session_id: sid.clone(),
-                    title: title.clone(),
-                    is_teamwork: teamwork_session_ids.contains(&sid),
-                    has_pending_permission: perm_session_ids.contains(&sid),
-                });
+        if let Some((pid_opt, title, db_parent_sid)) = session_meta.get(&sid) {
+            let worker_info = teamwork_worker_meta.get(&sid);
+            let parent_run_info = active_teamwork_runs_by_session.get(&sid);
+            let resolved_parent_sid = worker_info
+                .map(|w| w.run_session_id.clone())
+                .or_else(|| db_parent_sid.clone());
+            let resolved_pid = pid_opt.clone().or_else(|| {
+                resolved_parent_sid
+                    .as_deref()
+                    .and_then(|psid| session_meta.get(psid))
+                    .and_then(|(ppid, _, _)| ppid.clone())
+            });
+
+            if let Some(pid) = resolved_pid {
+                let is_teamwork = parent_run_info.is_some() || worker_info.is_some();
+                let (teamwork_run_id, teamwork_run_status) = if let Some(w) = worker_info {
+                    (Some(w.run_id.clone()), Some(w.run_status.clone()))
+                } else if let Some((run_id, run_status)) = parent_run_info {
+                    (Some(run_id.clone()), Some(run_status.clone()))
+                } else {
+                    (None, None)
+                };
+
+                active_sessions_by_proj
+                    .entry(pid)
+                    .or_default()
+                    .push(ActiveSessionBrief {
+                        session_id: sid.clone(),
+                        title: title.clone(),
+                        is_teamwork,
+                        has_pending_permission: perm_session_ids.contains(&sid),
+                        parent_session_id: resolved_parent_sid,
+                        teamwork_run_id,
+                        teamwork_run_status,
+                        teamwork_task_key: worker_info.map(|w| w.task_key.clone()),
+                        teamwork_role: worker_info.map(|w| w.assigned_role.clone()),
+                        teamwork_task_status: worker_info.map(|w| w.task_status.clone()),
+                    });
+            }
         }
     }
     for list in active_sessions_by_proj.values_mut() {
-        list.sort_by(|a, b| a.title.cmp(&b.title));
+        list.sort_by(|a, b| {
+            a.parent_session_id
+                .is_some()
+                .cmp(&b.parent_session_id.is_some())
+                .then_with(|| a.teamwork_task_key.cmp(&b.teamwork_task_key))
+                .then_with(|| a.title.cmp(&b.title))
+                .then_with(|| a.session_id.cmp(&b.session_id))
+        });
     }
 
     // 5. Assemble per-project summaries
