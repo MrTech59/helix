@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import TeamworkDagGraph, { computeDagStages } from "./TeamworkDagGraph";
 import type {
   TeamworkRun,
@@ -1296,5 +1303,136 @@ describe("TeamworkDagGraph", () => {
     expect(screen.getByTestId("teamwork-goal-prompt-body").textContent).toBe(
       "Build mdnotes\nwith live preview",
     );
+  });
+
+  it("shows loading state, prevents duplicate merges, displays inline errors, and updates to Merged on success", async () => {
+    let rejectFirst!: (err: Error) => void;
+    let resolveSecond!: () => void;
+    const onMerge = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    const conflictedTask: TeamworkTask = {
+      ...makeTask("t-conflict", "T1", "implementer", [], "completed"),
+      title: "Conflicted branch task",
+      use_worktree: true,
+      worktree_branch: "helix-tw-run1-t1",
+      worktree_merged: false,
+      worktree_merge_error: "Conflict in src/app.ts",
+    };
+    const cleanTask: TeamworkTask = {
+      ...makeTask("t-clean", "T2", "implementer", [], "completed"),
+      title: "Clean unmerged task",
+      use_worktree: true,
+      worktree_branch: "helix-tw-run1-t2",
+      worktree_merged: false,
+      worktree_merge_error: null,
+    };
+
+    const { rerender } = render(
+      <TeamworkDagGraph
+        run={run}
+        tasks={[conflictedTask, cleanTask]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={onMerge}
+      />,
+    );
+
+    const conflictCard = screen
+      .getByText("Conflicted branch task")
+      .closest("[data-task-key]") as HTMLElement;
+    const resolveBtn = within(conflictCard).getByRole("button", {
+      name: /resolve \/ merge/i,
+    });
+
+    fireEvent.click(resolveBtn);
+    const resolvingBtn = within(conflictCard).getByRole("button", {
+      name: /resolving\.\.\./i,
+    });
+    expect(resolvingBtn).toBeDisabled();
+    expect(resolvingBtn.querySelector(".animate-spin")).toBeTruthy();
+
+    // Duplicate click while in flight is ignored
+    fireEvent.click(resolvingBtn);
+    expect(onMerge).toHaveBeenCalledTimes(1);
+
+    // Reject first attempt -> inline error shown and button re-enabled
+    await act(async () => {
+      rejectFirst(new Error("Auto-resolve failed: dirty working tree"));
+    });
+    await waitFor(() => {
+      expect(
+        within(conflictCard).getByTestId("worktree-merge-error"),
+      ).toHaveTextContent("Auto-resolve failed: dirty working tree");
+    });
+    const retryResolveBtn = within(conflictCard).getByRole("button", {
+      name: /resolve \/ merge/i,
+    });
+    expect(retryResolveBtn).not.toBeDisabled();
+
+    // Clean task loading state ("Merging...")
+    const cleanCard = screen
+      .getByText("Clean unmerged task")
+      .closest("[data-task-key]") as HTMLElement;
+    fireEvent.click(within(cleanCard).getByRole("button", { name: /^merge$/i }));
+    const mergingBtn = within(cleanCard).getByRole("button", {
+      name: /merging\.\.\./i,
+    });
+    expect(mergingBtn).toBeDisabled();
+    expect(mergingBtn.querySelector(".animate-spin")).toBeTruthy();
+
+    await act(async () => {
+      resolveSecond();
+    });
+
+    // Simulate parent updating task state to merged on success
+    rerender(
+      <TeamworkDagGraph
+        run={run}
+        tasks={[
+          {
+            ...conflictedTask,
+            worktree_merged: true,
+            worktree_merge_error: null,
+          },
+          {
+            ...cleanTask,
+            worktree_merged: true,
+            worktree_merge_error: null,
+          },
+        ]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={onMerge}
+      />,
+    );
+
+    expect(
+      within(conflictCard).getByTestId("worktree-merged-badge"),
+    ).toHaveTextContent("Merged");
+    expect(
+      within(conflictCard).queryByTestId("worktree-merge-error"),
+    ).toBeNull();
+    expect(
+      within(cleanCard).getByTestId("worktree-merged-badge"),
+    ).toHaveTextContent("Merged");
   });
 });

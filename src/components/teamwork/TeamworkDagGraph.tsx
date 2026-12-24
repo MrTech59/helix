@@ -62,6 +62,7 @@ import TeamworkTaskModal, {
   isTaskRunning,
   taskStatusPillClass,
 } from "./TeamworkTaskModal";
+import { useWorktreeMergeState } from "./useWorktreeMergeState";
 
 interface TeamworkDagGraphProps {
   run: TeamworkRun;
@@ -82,7 +83,9 @@ interface TeamworkDagGraphProps {
     configOptions?: Record<string, string> | null,
   ) => void;
   onSkipTask: (taskId: string) => void;
-  onMergeWorktree: (taskId: string) => void;
+  onMergeWorktree: (taskId: string) => Promise<void> | void;
+  mergingTaskIds?: ReadonlySet<string>;
+  mergeErrorsByTaskId?: Readonly<Record<string, string>>;
   onUpdateTask?: (taskId: string, patch: UpdateTeamworkTaskPatch) => void;
   onUpdateRunConfig?: (
     runId: string,
@@ -323,9 +326,22 @@ export default function TeamworkDagGraph({
   onRetryTask,
   onSkipTask,
   onMergeWorktree,
+  mergingTaskIds,
+  mergeErrorsByTaskId,
   onUpdateTask,
   onUpdateRunConfig,
 }: TeamworkDagGraphProps) {
+  const {
+    effectiveMergingTaskIds,
+    effectiveMergeErrorsByTaskId,
+    isMerging,
+    getMergeError,
+    triggerMerge,
+  } = useWorktreeMergeState({
+    onMergeWorktree,
+    mergingTaskIds,
+    mergeErrorsByTaskId,
+  });
   const [inspectedTaskId, setInspectedTaskId] = useState<string | null>(null);
   const [configuringTaskId, setConfiguringTaskId] = useState<string | null>(
     null,
@@ -962,6 +978,10 @@ export default function TeamworkDagGraph({
                       !task.worktree_merged &&
                       task.worktree_merge_error,
                   );
+                  const merging = isMerging(task.id);
+                  const mergeError = !task.worktree_merged
+                    ? getMergeError(task.id)
+                    : null;
                   const tStats = stats?.byTask?.[task.id];
                   const tMs = (tStats?.llmMs ?? 0) + (tStats?.toolMs ?? 0);
                   const taskDuration = computeTeamworkTaskDuration(task, nowMs, {
@@ -1180,28 +1200,38 @@ export default function TeamworkDagGraph({
                                   type="button"
                                   size="sm"
                                   variant="outline"
+                                  disabled={merging}
                                   className="h-5 px-1.5 text-[10px] shrink-0 border-red-500/45 bg-red-500/15 text-red-300 hover:bg-red-500/25 hover:text-red-200"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    onMergeWorktree(task.id);
+                                    void triggerMerge(task.id);
                                   }}
                                 >
-                                  <GitMerge className="h-2.5 w-2.5 mr-1" />
-                                  Resolve / Merge
+                                  {merging ? (
+                                    <Loader2 className="h-2.5 w-2.5 mr-1 animate-spin" />
+                                  ) : (
+                                    <GitMerge className="h-2.5 w-2.5 mr-1" />
+                                  )}
+                                  {merging ? "Resolving..." : "Resolve / Merge"}
                                 </Button>
                               ) : task.status === "completed" ? (
                                 <Button
                                   type="button"
                                   size="sm"
                                   variant="secondary"
+                                  disabled={merging}
                                   className="h-5 px-1.5 text-[10px] shrink-0"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    onMergeWorktree(task.id);
+                                    void triggerMerge(task.id);
                                   }}
                                 >
-                                  <GitMerge className="h-2.5 w-2.5 mr-1" />
-                                  Merge
+                                  {merging ? (
+                                    <Loader2 className="h-2.5 w-2.5 mr-1 animate-spin" />
+                                  ) : (
+                                    <GitMerge className="h-2.5 w-2.5 mr-1" />
+                                  )}
+                                  {merging ? "Merging..." : "Merge"}
                                 </Button>
                               ) : isTaskRunning(task.status) ? (
                                 <span className="text-muted-foreground/80 shrink-0">
@@ -1220,6 +1250,19 @@ export default function TeamworkDagGraph({
                             <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
                             <span className="min-w-0 flex-1 line-clamp-3 leading-snug">
                               {task.worktree_merge_error}
+                            </span>
+                          </div>
+                        )}
+
+                        {mergeError && mergeError !== task.worktree_merge_error && (
+                          <div
+                            role="alert"
+                            data-testid="worktree-merge-error"
+                            className="flex items-start gap-1.5 rounded-lg bg-red-500/10 border border-red-500/30 px-2.5 py-1.5 text-[11px] text-red-300"
+                          >
+                            <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
+                            <span className="min-w-0 flex-1 line-clamp-3 leading-snug">
+                              {mergeError}
                             </span>
                           </div>
                         )}
@@ -1632,7 +1675,9 @@ export default function TeamworkDagGraph({
           workerNodes={workerNodes}
           onClose={() => setInspectedTaskId(null)}
           onUpdateTask={onUpdateTask}
-          onMergeWorktree={onMergeWorktree}
+          onMergeWorktree={triggerMerge}
+          mergingTaskIds={effectiveMergingTaskIds}
+          mergeErrorsByTaskId={effectiveMergeErrorsByTaskId}
           onOpenWorkerSession={onOpenWorkerSession}
           onOpenWorkspaceFile={onOpenWorkspaceFile}
           onViewOutput={(taskId) => {

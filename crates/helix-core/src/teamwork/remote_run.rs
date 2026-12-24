@@ -1502,13 +1502,19 @@ pub async fn add_teamwork_note_live(
 pub async fn merge_teamwork_task_worktree_live(
     sink: Option<&Arc<dyn EventSink>>,
     db: &Db,
-    acp_manager: &AcpSessionManager,
+    acp_manager: &Arc<AcpSessionManager>,
     task_id: String,
 ) -> Result<TeamworkTask, String> {
     let existing = get_teamwork_task(db, &task_id).await?;
     let run = get_teamwork_run(db, &existing.run_id).await?;
     if !is_remote_native_run(&run) {
-        return super::engine::merge_teamwork_task_worktree(sink, db, task_id).await;
+        return super::engine::merge_teamwork_task_worktree_with_acp(
+            sink,
+            db,
+            acp_manager,
+            task_id,
+        )
+        .await;
     }
     let (endpoint, _, _) = resolve_endpoint_for_run(db, acp_manager, &run).await?;
     let remote_task: TeamworkTask = peer_rpc_call(

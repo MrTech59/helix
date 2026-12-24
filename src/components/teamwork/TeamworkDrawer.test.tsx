@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import TeamworkDrawer from "./TeamworkDrawer";
 import type { TeamworkNote, TeamworkRun, TeamworkTask } from "../../types";
 
@@ -1091,5 +1098,145 @@ describe("TeamworkDrawer", () => {
     expect(
       screen.queryByTestId("teamwork-goal-prompt"),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows merge loading state, inline error feedback on failure, and Merged badge on success", async () => {
+    let rejectConflict!: (err: Error) => void;
+    let resolveClean!: () => void;
+    const onMerge = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectConflict = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveClean = resolve;
+          }),
+      );
+
+    const conflictedTask: TeamworkTask = {
+      ...tasks[0],
+      id: "t-conflict",
+      task_key: "T1",
+      title: "Conflicted task",
+      status: "completed",
+      use_worktree: true,
+      worktree_branch: "helix-tw-run1-t1",
+      worktree_merged: false,
+      worktree_merge_error: "Conflict in README.md",
+    };
+    const cleanTask: TeamworkTask = {
+      ...tasks[0],
+      id: "t-clean",
+      task_key: "T2",
+      title: "Clean task",
+      status: "completed",
+      use_worktree: true,
+      worktree_branch: "helix-tw-run1-t2",
+      worktree_merged: false,
+      worktree_merge_error: null,
+    };
+
+    const { rerender } = render(
+      <TeamworkDrawer
+        run={{ ...run, status: "paused" }}
+        tasks={[conflictedTask, cleanTask]}
+        notes={[]}
+        agents={[]}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={onMerge}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    const conflictCard = screen
+      .getByText("Conflicted task")
+      .closest('[role="button"]') as HTMLElement;
+    fireEvent.click(
+      within(conflictCard).getByRole("button", { name: /resolve \/ merge/i }),
+    );
+    const resolvingBtn = within(conflictCard).getByRole("button", {
+      name: /resolving\.\.\./i,
+    });
+    expect(resolvingBtn).toBeDisabled();
+    expect(resolvingBtn.querySelector(".animate-spin")).toBeTruthy();
+
+    fireEvent.click(resolvingBtn);
+    expect(onMerge).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      rejectConflict(new Error("Merge failed: git index locked"));
+    });
+    await waitFor(() => {
+      expect(
+        within(conflictCard).getByTestId("worktree-merge-error"),
+      ).toHaveTextContent("Merge failed: git index locked");
+    });
+    expect(
+      within(conflictCard).getByRole("button", { name: /resolve \/ merge/i }),
+    ).not.toBeDisabled();
+
+    const cleanCard = screen
+      .getByText("Clean task")
+      .closest('[role="button"]') as HTMLElement;
+    fireEvent.click(within(cleanCard).getByRole("button", { name: /^merge$/i }));
+    const mergingBtn = within(cleanCard).getByRole("button", {
+      name: /merging\.\.\./i,
+    });
+    expect(mergingBtn).toBeDisabled();
+    expect(mergingBtn.querySelector(".animate-spin")).toBeTruthy();
+
+    await act(async () => {
+      resolveClean();
+    });
+
+    rerender(
+      <TeamworkDrawer
+        run={{ ...run, status: "running" }}
+        tasks={[
+          {
+            ...conflictedTask,
+            worktree_merged: true,
+            worktree_merge_error: null,
+          },
+          {
+            ...cleanTask,
+            worktree_merged: true,
+            worktree_merge_error: null,
+          },
+        ]}
+        notes={[]}
+        agents={[]}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={onMerge}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    expect(
+      within(conflictCard).getByTestId("worktree-merged-badge"),
+    ).toHaveTextContent("Merged");
+    expect(
+      within(conflictCard).queryByTestId("worktree-merge-error"),
+    ).toBeNull();
+    expect(
+      within(cleanCard).getByTestId("worktree-merged-badge"),
+    ).toHaveTextContent("Merged");
   });
 });

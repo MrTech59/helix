@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import TeamworkMissionCard, {
   computeTeamworkCardInsertIndex,
   DEFAULT_VISIBLE_ARTIFACTS,
@@ -736,6 +736,114 @@ describe("TeamworkMissionCard", () => {
     expect(screen.getByTestId("teamwork-goal-prompt-body").textContent).toBe(
       "Build teamwork mode\nwith initial prompt viewer",
     );
+  });
+
+  it("shows Resolving.../Merging... loading states, inline errors on failure, and Merged badge on success", async () => {
+    let rejectConflict!: (err: Error) => void;
+    let rejectClean!: (err: Error) => void;
+    const onMerge = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectConflict = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectClean = reject;
+          }),
+      );
+
+    const conflictedTask: TeamworkTask = {
+      ...baseTasks[0],
+      id: "t-conflict",
+      task_key: "T1",
+      worktree_branch: "helix-tw-run1-t1",
+      worktree_merged: false,
+      worktree_merge_error: "Conflict in src/types.ts",
+    };
+    const cleanTask: TeamworkTask = {
+      ...baseTasks[0],
+      id: "t-clean",
+      task_key: "T2",
+      worktree_branch: "helix-tw-run1-t2",
+      worktree_merged: false,
+      worktree_merge_error: null,
+    };
+
+    const { rerender } = render(
+      <TeamworkMissionCard
+        run={{ ...baseRun, status: "paused" }}
+        tasks={[conflictedTask, cleanTask]}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={onMerge}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /resolve \/ merge/i }));
+    const resolvingBtn = screen.getByRole("button", { name: /resolving\.\.\./i });
+    expect(resolvingBtn).toBeDisabled();
+    expect(resolvingBtn.querySelector(".animate-spin")).toBeTruthy();
+
+    fireEvent.click(resolvingBtn);
+    expect(onMerge).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      rejectConflict(new Error("Resolver agent timed out"));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("worktree-merge-error")).toHaveTextContent(
+        "Resolver agent timed out",
+      );
+    });
+    expect(
+      screen.getByRole("button", { name: /resolve \/ merge/i }),
+    ).not.toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: /merge branch/i }));
+    const mergingBtn = screen.getByRole("button", { name: /merging\.\.\./i });
+    expect(mergingBtn).toBeDisabled();
+    expect(mergingBtn.querySelector(".animate-spin")).toBeTruthy();
+
+    await act(async () => {
+      rejectClean(new Error("Branch helix-tw-run1-t2 not found"));
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Branch helix-tw-run1-t2 not found/i),
+      ).toBeInTheDocument();
+    });
+
+    rerender(
+      <TeamworkMissionCard
+        run={{ ...baseRun, status: "running" }}
+        tasks={[
+          {
+            ...conflictedTask,
+            worktree_merged: true,
+            worktree_merge_error: null,
+          },
+          {
+            ...cleanTask,
+            worktree_merged: true,
+            worktree_merge_error: null,
+          },
+        ]}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={onMerge}
+      />,
+    );
+
+    expect(screen.getByTestId("worktree-all-merged-badge")).toHaveTextContent(
+      "2 branches merged",
+    );
+    expect(screen.queryByTestId("worktree-merge-error")).toBeNull();
   });
 });
 

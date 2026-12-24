@@ -1,15 +1,19 @@
 ﻿use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use chrono::Utc;
 use helix_core::db::init_memory_db;
 use helix_core::events::EventSink;
 use helix_core::service::{create_project, create_session, AcpSessionManager};
 use helix_core::teamwork::engine::{
     auto_commit_task_worktree, auto_merge_upstream_worktrees_for_task,
-    is_branch_merged_into_head, merge_teamwork_task_worktree,
-    reconcile_run_worktree_merge_status, update_teamwork_run_config,
+    auto_merge_upstream_worktrees_for_task_with_resolver, is_branch_merged_into_head,
+    merge_teamwork_task_worktree, merge_teamwork_task_worktree_with_resolver,
+    reconcile_run_worktree_merge_status, update_teamwork_run_config, ConflictResolutionRequest,
+    MergeConflictResolver,
 };
 use helix_core::teamwork::{
     create_team_preset, default_team_roles, get_team_preset, get_teamwork_run,
@@ -1433,5 +1437,687 @@ async fn reconcile_emits_task_updated_event_and_handles_missing_branch_safely() 
         .iter()
         .any(|(ev, p)| ev == "teamwork:task_updated" && p["task_key"] == json!("T1") && p["worktree_merged"] == json!(true)));
 
+    let _ = std::fs::remove_dir_all(&repo_dir);
+}
+
+struct MockConflictResolver {
+    attempts: AtomicUsize,
+    recorded_requests: Mutex<Vec<ConflictResolutionRequest>>,
+    handler: Box<dyn Fn(&ConflictResolutionRequest) -> Result<(), String> + Send + Sync>,
+}
+
+impl MockConflictResolver {
+    fn new<F>(f: F) -> Self
+    where
+        F: Fn(&ConflictResolutionRequest) -> Result<(), String> + Send + Sync + 'static,
+    {
+        Self {
+            attempts: AtomicUsize::new(0),
+            recorded_requests: Mutex::new(Vec::new()),
+            handler: Box::new(f),
+        }
+    }
+
+    fn attempts(&self) -> usize {
+        self.attempts.load(Ordering::SeqCst)
+    }
+
+    fn requests(&self) -> Vec<ConflictResolutionRequest> {
+        self.recorded_requests.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl MergeConflictResolver for MockConflictResolver {
+    async fn resolve_conflicts(&self, req: &ConflictResolutionRequest) -> Result<(), String> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        self.recorded_requests.lock().unwrap().push(req.clone());
+        (self.handler)(req)
+    }
+}
+
+#[tokio::test]
+async fn auto_merge_conflict_auto_resolves_with_resolver_and_commits_cleanly() {
+    let repo_dir = init_temp_git_repo();
+    let wt_dir = std::env::temp_dir().join(format!("helix-tw-autoresolve-{}", uuid::Uuid::new_v4()));
+    let branch = "helix-tw-autoresolve-t1";
+
+    run_git(
+        &repo_dir,
+        &["worktree", "add", "-b", branch, wt_dir.to_str().unwrap()],
+    );
+
+    // Conflicting edits on branch and main
+    std::fs::write(wt_dir.join("shared.txt"), "from-worktree\n").unwrap();
+    run_git(&wt_dir, &["add", "shared.txt"]);
+    run_git(&wt_dir, &["commit", "-m", "worktree edit"]);
+
+    std::fs::write(repo_dir.join("shared.txt"), "from-main\n").unwrap();
+    run_git(&repo_dir, &["add", "shared.txt"]);
+    run_git(&repo_dir, &["commit", "-m", "main edit"]);
+
+    let db = init_memory_db().await.unwrap();
+    let proj = create_project(
+        &db,
+        "AutoResolve Proj".into(),
+        "".into(),
+        "".into(),
+        repo_dir.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let parent = create_session(&db, Some(proj.id), "Parent".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_run_with_cfg(&db, &parent.id, &TeamworkRunConfig::default()).await;
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T1".into(),
+                title: "Conflicting Feature".into(),
+                description: "Update shared.txt".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: true,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "Downstream QA".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "tester".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T1".into()],
+                use_worktree: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    sqlx::query("UPDATE teamwork_tasks SET status = 'completed', worktree_branch = ? WHERE id = ?")
+        .bind(branch)
+        .bind(&tasks[0].id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let resolver = MockConflictResolver::new(|req| {
+        assert_eq!(req.task_key, "T1");
+        assert!(req.conflicted_files.iter().any(|f| f == "shared.txt"));
+        // Verify merge is in progress with conflict markers when resolver is invoked
+        let raw = std::fs::read_to_string(Path::new(&req.working_dir).join("shared.txt")).unwrap();
+        assert!(raw.contains("<<<<<<<"));
+        // Resolve the file cleanly without committing; orchestrator will stage & commit
+        std::fs::write(
+            Path::new(&req.working_dir).join("shared.txt"),
+            "from-main\nfrom-worktree\n",
+        )
+        .unwrap();
+        Ok(())
+    });
+
+    let rec = RecordingSink::new();
+    let sink: Arc<dyn EventSink> = rec.clone();
+    let run = get_teamwork_run(&db, &run_id).await.unwrap();
+    let downstream = get_teamwork_task(&db, &tasks[1].id).await.unwrap();
+
+    let res = auto_merge_upstream_worktrees_for_task_with_resolver(
+        &db,
+        Some(&sink),
+        &run,
+        &downstream,
+        Some(&resolver),
+        2,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(resolver.attempts(), 1);
+    assert_eq!(res.merged_task_keys, vec!["T1".to_string()]);
+    assert!(res.conflicts.is_empty());
+
+    // Repo is clean, branch is merged with a --no-ff merge commit, content preserved
+    assert!(run_git(&repo_dir, &["status", "--porcelain"]).is_empty());
+    assert!(is_branch_merged_into_head(repo_dir.to_str().unwrap(), branch));
+    let parents = run_git(&repo_dir, &["rev-list", "--parents", "-n", "1", "HEAD"]);
+    assert_eq!(parents.split_whitespace().count(), 3);
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.join("shared.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "from-main\nfrom-worktree\n"
+    );
+
+    let updated_t1 = get_teamwork_task(&db, &tasks[0].id).await.unwrap();
+    assert!(updated_t1.worktree_merged);
+    assert!(updated_t1.worktree_merge_error.is_none());
+
+    let snap = get_teamwork_run_snapshot(&db, run_id).await.unwrap();
+    assert!(snap
+        .notes
+        .iter()
+        .any(|n| n.content.contains("Auto-resolved merge conflicts")));
+
+    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt_dir.to_str().unwrap()]);
+    let _ = std::fs::remove_dir_all(&repo_dir);
+}
+
+#[tokio::test]
+async fn auto_merge_conflict_retries_on_remaining_markers_and_succeeds_on_second_attempt() {
+    let repo_dir = init_temp_git_repo();
+    let wt_dir = std::env::temp_dir().join(format!("helix-tw-retryres-{}", uuid::Uuid::new_v4()));
+    let branch = "helix-tw-retryres-t1";
+
+    run_git(
+        &repo_dir,
+        &["worktree", "add", "-b", branch, wt_dir.to_str().unwrap()],
+    );
+    std::fs::write(wt_dir.join("shared.txt"), "branch-v2\n").unwrap();
+    run_git(&wt_dir, &["add", "shared.txt"]);
+    run_git(&wt_dir, &["commit", "-m", "branch edit"]);
+
+    std::fs::write(repo_dir.join("shared.txt"), "main-v2\n").unwrap();
+    run_git(&repo_dir, &["add", "shared.txt"]);
+    run_git(&repo_dir, &["commit", "-m", "main edit"]);
+
+    let db = init_memory_db().await.unwrap();
+    let proj = create_project(
+        &db,
+        "RetryResolve Proj".into(),
+        "".into(),
+        "".into(),
+        repo_dir.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let parent = create_session(&db, Some(proj.id), "Parent".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_run_with_cfg(&db, &parent.id, &TeamworkRunConfig::default()).await;
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T1".into(),
+                title: "Upstream".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: true,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "Downstream".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "tester".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T1".into()],
+                use_worktree: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    sqlx::query("UPDATE teamwork_tasks SET status = 'completed', worktree_branch = ? WHERE id = ?")
+        .bind(branch)
+        .bind(&tasks[0].id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    // Attempt 1 leaves conflict markers behind; attempt 2 resolves and commits directly
+    let resolver = MockConflictResolver::new(|req| {
+        if req.attempt == 1 {
+            return Ok(());
+        }
+        assert!(req
+            .previous_error
+            .as_deref()
+            .is_some_and(|e| e.contains("Conflict markers still remain") && e.contains("shared.txt")));
+        let wd = Path::new(&req.working_dir);
+        std::fs::write(wd.join("shared.txt"), "main-v2\nbranch-v2\n").unwrap();
+        run_git(wd, &["add", "shared.txt"]);
+        run_git(wd, &["commit", "-m", "agent resolved merge"]);
+        Ok(())
+    });
+
+    let run = get_teamwork_run(&db, &run_id).await.unwrap();
+    let downstream = get_teamwork_task(&db, &tasks[1].id).await.unwrap();
+
+    let res = auto_merge_upstream_worktrees_for_task_with_resolver(
+        &db,
+        None,
+        &run,
+        &downstream,
+        Some(&resolver),
+        2,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(resolver.attempts(), 2);
+    assert_eq!(res.merged_task_keys, vec!["T1".to_string()]);
+    assert!(res.conflicts.is_empty());
+    assert!(run_git(&repo_dir, &["status", "--porcelain"]).is_empty());
+    assert!(is_branch_merged_into_head(repo_dir.to_str().unwrap(), branch));
+
+    let t1 = get_teamwork_task(&db, &tasks[0].id).await.unwrap();
+    assert!(t1.worktree_merged);
+    assert!(t1.worktree_merge_error.is_none());
+
+    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt_dir.to_str().unwrap()]);
+    let _ = std::fs::remove_dir_all(&repo_dir);
+}
+
+#[tokio::test]
+async fn auto_merge_conflict_aborts_cleanly_after_bounded_retries_fail() {
+    let repo_dir = init_temp_git_repo();
+    let wt_dir = std::env::temp_dir().join(format!("helix-tw-failres-{}", uuid::Uuid::new_v4()));
+    let branch = "helix-tw-failres-t1";
+
+    run_git(
+        &repo_dir,
+        &["worktree", "add", "-b", branch, wt_dir.to_str().unwrap()],
+    );
+    std::fs::write(wt_dir.join("shared.txt"), "branch-fail\n").unwrap();
+    run_git(&wt_dir, &["add", "shared.txt"]);
+    run_git(&wt_dir, &["commit", "-m", "branch edit"]);
+
+    std::fs::write(repo_dir.join("shared.txt"), "main-fail\n").unwrap();
+    run_git(&repo_dir, &["add", "shared.txt"]);
+    run_git(&repo_dir, &["commit", "-m", "main edit"]);
+
+    let db = init_memory_db().await.unwrap();
+    let proj = create_project(
+        &db,
+        "FailResolve Proj".into(),
+        "".into(),
+        "".into(),
+        repo_dir.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let parent = create_session(&db, Some(proj.id), "Parent".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_run_with_cfg(&db, &parent.id, &TeamworkRunConfig::default()).await;
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T1".into(),
+                title: "Unresolvable".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: true,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "Downstream".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "tester".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T1".into()],
+                use_worktree: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    sqlx::query("UPDATE teamwork_tasks SET status = 'completed', worktree_branch = ? WHERE id = ?")
+        .bind(branch)
+        .bind(&tasks[0].id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    // Resolver fails every time
+    let resolver = MockConflictResolver::new(|_| Err("simulated agent failure".to_string()));
+
+    let run = get_teamwork_run(&db, &run_id).await.unwrap();
+    let downstream = get_teamwork_task(&db, &tasks[1].id).await.unwrap();
+
+    let res = auto_merge_upstream_worktrees_for_task_with_resolver(
+        &db,
+        None,
+        &run,
+        &downstream,
+        Some(&resolver),
+        2,
+    )
+    .await
+    .unwrap();
+
+    // Bounded to exactly 2 attempts
+    assert_eq!(resolver.attempts(), 2);
+    assert_eq!(resolver.requests().len(), 2);
+    assert!(res.merged_task_keys.is_empty());
+    assert_eq!(res.conflicts.len(), 1);
+    assert!(res.conflicts[0].1.contains("2 attempt(s)"));
+    assert!(res.conflicts[0].1.contains("shared.txt"));
+
+    // Repo must be completely clean (`git merge --abort` ran)
+    assert!(run_git(&repo_dir, &["status", "--porcelain"]).is_empty());
+    let content = std::fs::read_to_string(repo_dir.join("shared.txt"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert_eq!(content, "main-fail\n");
+    assert!(!content.contains("<<<<<<<"));
+
+    let t1 = get_teamwork_task(&db, &tasks[0].id).await.unwrap();
+    assert!(!t1.worktree_merged);
+    assert!(t1
+        .worktree_merge_error
+        .as_deref()
+        .is_some_and(|e| e.contains("simulated agent failure")));
+
+    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt_dir.to_str().unwrap()]);
+    let _ = std::fs::remove_dir_all(&repo_dir);
+}
+
+#[tokio::test]
+async fn manual_merge_resolves_conflict_unblocks_downstream_and_resumes_paused_run() {
+    let repo_dir = init_temp_git_repo();
+    let wt1 = std::env::temp_dir().join(format!("helix-tw-manres1-{}", uuid::Uuid::new_v4()));
+    let wt2 = std::env::temp_dir().join(format!("helix-tw-manres2-{}", uuid::Uuid::new_v4()));
+    let branch1 = "helix-tw-manres-t1";
+    let branch2 = "helix-tw-manres-t2";
+
+    run_git(&repo_dir, &["worktree", "add", "-b", branch1, wt1.to_str().unwrap()]);
+    run_git(&repo_dir, &["worktree", "add", "-b", branch2, wt2.to_str().unwrap()]);
+
+    std::fs::write(wt1.join("shared.txt"), "t1-change\n").unwrap();
+    run_git(&wt1, &["add", "shared.txt"]);
+    run_git(&wt1, &["commit", "-m", "t1 edit"]);
+
+    std::fs::write(wt2.join("shared.txt"), "t2-change\n").unwrap();
+    run_git(&wt2, &["add", "shared.txt"]);
+    run_git(&wt2, &["commit", "-m", "t2 edit"]);
+
+    std::fs::write(repo_dir.join("shared.txt"), "main-change\n").unwrap();
+    run_git(&repo_dir, &["add", "shared.txt"]);
+    run_git(&repo_dir, &["commit", "-m", "main edit"]);
+
+    let db = init_memory_db().await.unwrap();
+    let proj = create_project(
+        &db,
+        "ManualResolve Proj".into(),
+        "".into(),
+        "".into(),
+        repo_dir.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let parent = create_session(&db, Some(proj.id), "Parent".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_run_with_cfg(&db, &parent.id, &TeamworkRunConfig::default()).await;
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T1".into(),
+                title: "Conflict 1".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: true,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "Conflict 2".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: true,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T3".into(),
+                title: "Downstream Blocked".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "tester".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T1".into(), "T2".into()],
+                use_worktree: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    // Put both T1 and T2 in conflicted state, T3 blocked on merge resolution, run paused
+    sqlx::query(
+        "UPDATE teamwork_tasks SET status = 'completed', worktree_branch = ?, worktree_merged = 0, worktree_merge_error = 'Merge conflict on shared.txt' WHERE id = ?",
+    )
+    .bind(branch1)
+    .bind(&tasks[0].id)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE teamwork_tasks SET status = 'completed', worktree_branch = ?, worktree_merged = 0, worktree_merge_error = 'Merge conflict on shared.txt' WHERE id = ?",
+    )
+    .bind(branch2)
+    .bind(&tasks[1].id)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE teamwork_tasks SET status = 'blocked', rework_feedback = 'Blocked waiting for worktree merge resolution (T1: conflict)' WHERE id = ?",
+    )
+    .bind(&tasks[2].id)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE teamwork_runs SET status = 'paused', error = 'Paused due to worktree merge conflict on T1, T2. Resolve conflicts and merge, then click Resume.' WHERE id = ?",
+    )
+    .bind(&run_id)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let resolver1 = MockConflictResolver::new(|req| {
+        std::fs::write(
+            Path::new(&req.working_dir).join("shared.txt"),
+            "main-change\nt1-change\n",
+        )
+        .unwrap();
+        Ok(())
+    });
+
+    // Resolving T1 marks T1 merged, but T3 stays blocked & run stays paused while T2 still has conflict
+    let merged_t1 = merge_teamwork_task_worktree_with_resolver(
+        None,
+        &db,
+        None,
+        tasks[0].id.clone(),
+        Some(&resolver1),
+        2,
+    )
+    .await
+    .unwrap();
+    assert!(merged_t1.worktree_merged);
+    assert!(merged_t1.worktree_merge_error.is_none());
+    let t3_mid = get_teamwork_task(&db, &tasks[2].id).await.unwrap();
+    assert_eq!(t3_mid.status, "blocked");
+    let run_mid = get_teamwork_run(&db, &run_id).await.unwrap();
+    assert_eq!(run_mid.status, "paused");
+
+    // Resolving T2 marks T2 merged, unblocks T3 to pending, and resumes the paused run
+    let resolver2 = MockConflictResolver::new(|req| {
+        std::fs::write(
+            Path::new(&req.working_dir).join("shared.txt"),
+            "main-change\nt1-change\nt2-change\n",
+        )
+        .unwrap();
+        Ok(())
+    });
+
+    let merged_t2 = merge_teamwork_task_worktree_with_resolver(
+        None,
+        &db,
+        None,
+        tasks[1].id.clone(),
+        Some(&resolver2),
+        2,
+    )
+    .await
+    .unwrap();
+    assert!(merged_t2.worktree_merged);
+    assert!(merged_t2.worktree_merge_error.is_none());
+
+    let t3_after = get_teamwork_task(&db, &tasks[2].id).await.unwrap();
+    assert_eq!(t3_after.status, "pending");
+    assert!(t3_after.rework_feedback.is_none());
+
+    let run_after = get_teamwork_run(&db, &run_id).await.unwrap();
+    assert_eq!(run_after.status, "running");
+    assert!(run_after.error.is_none());
+
+    assert!(run_git(&repo_dir, &["status", "--porcelain"]).is_empty());
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.join("shared.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "main-change\nt1-change\nt2-change\n"
+    );
+
+    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt1.to_str().unwrap()]);
+    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt2.to_str().unwrap()]);
+    let _ = std::fs::remove_dir_all(&repo_dir);
+}
+
+#[tokio::test]
+async fn concurrent_worktree_merges_into_same_repo_are_serialized() {
+    let repo_dir = init_temp_git_repo();
+    let wt1 = std::env::temp_dir().join(format!("helix-tw-conc1-{}", uuid::Uuid::new_v4()));
+    let wt2 = std::env::temp_dir().join(format!("helix-tw-conc2-{}", uuid::Uuid::new_v4()));
+    let branch1 = "helix-tw-conc-t1";
+    let branch2 = "helix-tw-conc-t2";
+
+    run_git(&repo_dir, &["worktree", "add", "-b", branch1, wt1.to_str().unwrap()]);
+    run_git(&repo_dir, &["worktree", "add", "-b", branch2, wt2.to_str().unwrap()]);
+
+    std::fs::write(wt1.join("conc_a.txt"), "a\n").unwrap();
+    run_git(&wt1, &["add", "."]);
+    run_git(&wt1, &["commit", "-m", "conc a"]);
+
+    std::fs::write(wt2.join("conc_b.txt"), "b\n").unwrap();
+    run_git(&wt2, &["add", "."]);
+    run_git(&wt2, &["commit", "-m", "conc b"]);
+
+    let db = init_memory_db().await.unwrap();
+    let proj = create_project(
+        &db,
+        "Concurrent Merge Proj".into(),
+        "".into(),
+        "".into(),
+        repo_dir.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let parent = create_session(&db, Some(proj.id), "Parent".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_run_with_cfg(&db, &parent.id, &TeamworkRunConfig::default()).await;
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T1".into(),
+                title: "Conc A".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: true,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "Conc B".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: true,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    sqlx::query("UPDATE teamwork_tasks SET status = 'completed', worktree_branch = ? WHERE id = ?")
+        .bind(branch1)
+        .bind(&tasks[0].id)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE teamwork_tasks SET status = 'completed', worktree_branch = ? WHERE id = ?")
+        .bind(branch2)
+        .bind(&tasks[1].id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let (r1, r2) = tokio::join!(
+        merge_teamwork_task_worktree_with_resolver(None, &db, None, tasks[0].id.clone(), None, 0),
+        merge_teamwork_task_worktree_with_resolver(None, &db, None, tasks[1].id.clone(), None, 0),
+    );
+    let t1 = r1.unwrap();
+    let t2 = r2.unwrap();
+    assert!(t1.worktree_merged);
+    assert!(t2.worktree_merged);
+    assert!(repo_dir.join("conc_a.txt").exists());
+    assert!(repo_dir.join("conc_b.txt").exists());
+    assert!(run_git(&repo_dir, &["status", "--porcelain"]).is_empty());
+
+    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt1.to_str().unwrap()]);
+    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", wt2.to_str().unwrap()]);
     let _ = std::fs::remove_dir_all(&repo_dir);
 }

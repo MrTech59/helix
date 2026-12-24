@@ -127,6 +127,7 @@ import TeamworkRunDurationBadge from "./teamwork/TeamworkRunDurationBadge";
 import TeamworkSetupPanel, {
   getRoleVisualMeta,
 } from "./teamwork/TeamworkSetupPanel";
+import { formatWorktreeMergeError } from "./teamwork/useWorktreeMergeState";
 import AgentConnectionPanel from "./AgentConnectionPanel";
 import UnifiedModelPicker from "./UnifiedModelPicker";
 import BrowserPanel, {
@@ -1581,6 +1582,64 @@ export default function SessionView({
   const [selectedWorkerTaskId, setSelectedWorkerTaskId] = useState<
     string | null
   >(null);
+  const [mergingTaskIds, setMergingTaskIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const mergingTaskIdsRef = useRef<Set<string>>(new Set());
+  const [mergeErrorsByTaskId, setMergeErrorsByTaskId] = useState<
+    Record<string, string>
+  >({});
+
+  useEffect(() => {
+    mergingTaskIdsRef.current.clear();
+    setMergingTaskIds(new Set());
+    setMergeErrorsByTaskId({});
+  }, [activeTeamworkRun?.id]);
+
+  const handleMergeWorktree = useCallback(
+    async (taskId: string) => {
+      if (mergingTaskIdsRef.current.has(taskId)) return;
+      mergingTaskIdsRef.current.add(taskId);
+      setMergingTaskIds(new Set(mergingTaskIdsRef.current));
+      setMergeErrorsByTaskId((prev) => {
+        if (!(taskId in prev)) return prev;
+        const next = { ...prev };
+        delete next[taskId];
+        return next;
+      });
+      try {
+        const updated = await mergeTeamworkTaskWorktree(taskId);
+        if (updated) {
+          setTeamworkTasks((prev) =>
+            prev.map((t) => (t.id === updated.id ? updated : t)),
+          );
+        }
+        const runId = updated?.run_id ?? activeTeamworkRun?.id;
+        if (runId) {
+          try {
+            const snap = await getTeamworkRunSnapshot?.(runId);
+            if (snap) {
+              setActiveTeamworkRun(snap.run);
+              setTeamworkTasks(snap.tasks);
+              setTeamworkNotes(snap.notes);
+              setTeamworkStats(snap.stats ?? null);
+              setTeamworkArtifacts(snap.artifacts ?? []);
+            }
+          } catch {
+            // ignore transient snapshot refresh errors after successful merge
+          }
+        }
+      } catch (e) {
+        const message = formatWorktreeMergeError(e);
+        setMergeErrorsByTaskId((prev) => ({ ...prev, [taskId]: message }));
+        setError(message);
+      } finally {
+        mergingTaskIdsRef.current.delete(taskId);
+        setMergingTaskIds(new Set(mergingTaskIdsRef.current));
+      }
+    },
+    [activeTeamworkRun?.id],
+  );
 
   const handleResumeTeamworkRun = useCallback(async (runId: string) => {
     try {
@@ -7179,17 +7238,9 @@ export default function SessionView({
                     setError(String(e)),
                   );
                 }}
-                onMergeWorktree={(taskId) => {
-                  void mergeTeamworkTaskWorktree(taskId)
-                    .then((updated) => {
-                      if (updated) {
-                        setTeamworkTasks((prev) =>
-                          prev.map((t) => (t.id === updated.id ? updated : t)),
-                        );
-                      }
-                    })
-                    .catch((e) => setError(String(e)));
-                }}
+                mergingTaskIds={mergingTaskIds}
+                mergeErrorsByTaskId={mergeErrorsByTaskId}
+                onMergeWorktree={handleMergeWorktree}
               />
             ) : (
               <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3 text-muted-foreground">
@@ -7479,17 +7530,9 @@ export default function SessionView({
               onCancel={(runId) => {
                 void cancelTeamworkRun(runId).catch((e) => setError(String(e)));
               }}
-              onMergeWorktree={(taskId) => {
-                void mergeTeamworkTaskWorktree(taskId)
-                  .then((updated) => {
-                    if (updated) {
-                      setTeamworkTasks((prev) =>
-                        prev.map((t) => (t.id === updated.id ? updated : t)),
-                      );
-                    }
-                  })
-                  .catch((e) => setError(String(e)));
-              }}
+              mergingTaskIds={mergingTaskIds}
+              mergeErrorsByTaskId={mergeErrorsByTaskId}
+              onMergeWorktree={handleMergeWorktree}
             />
           ) : null;
           const hiddenMessageCount = Math.max(
@@ -11237,11 +11280,9 @@ export default function SessionView({
             onSkipTask={(taskId) => {
               void skipTeamworkTask(taskId).catch((e) => setError(String(e)));
             }}
-            onMergeWorktree={(taskId) => {
-              void mergeTeamworkTaskWorktree(taskId).catch((e) =>
-                setError(String(e)),
-              );
-            }}
+            mergingTaskIds={mergingTaskIds}
+            mergeErrorsByTaskId={mergeErrorsByTaskId}
+            onMergeWorktree={handleMergeWorktree}
             onAddNote={(runId, content) => {
               void addTeamworkNote(runId, "handoff", content).catch((e) =>
                 setError(String(e)),
