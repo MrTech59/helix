@@ -5034,3 +5034,134 @@ pub async fn unsnooze_session(
     let sink = sink_for(&app);
     helix_core::notifications::unsnooze_session(&db, &acp_manager, Some(&sink), &session_id).await
 }
+
+// ---------------------------------------------------------------------------
+// Messaging Connectors (Phase 1: #40)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn list_messaging_connectors(
+    db: State<'_, Db>,
+) -> Result<Vec<helix_core::connectors::MessagingConnectorRecord>, String> {
+    helix_core::connectors::list_connectors(&db).await
+}
+
+#[tauri::command]
+pub async fn create_messaging_connector(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    input: helix_core::connectors::CreateMessagingConnectorInput,
+) -> Result<helix_core::connectors::MessagingConnectorRecord, String> {
+    let record = helix_core::connectors::create_connector(&db, input).await?;
+    if record.enabled && acp_manager.connector_manager.has_factory(&record.platform).await {
+        let sink = sink_for(&app);
+        let _ = acp_manager
+            .connector_manager
+            .start_connector(&db, acp_manager.secret_store.clone(), &record.id, Some(sink))
+            .await;
+    }
+    Ok(record)
+}
+
+#[tauri::command]
+pub async fn update_messaging_connector(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+    input: helix_core::connectors::UpdateMessagingConnectorInput,
+) -> Result<helix_core::connectors::MessagingConnectorRecord, String> {
+    let record = helix_core::connectors::update_connector(&db, &id, input).await?;
+    let sink = sink_for(&app);
+    if record.enabled {
+        if acp_manager.connector_manager.has_factory(&record.platform).await {
+            let _ = acp_manager
+                .connector_manager
+                .restart_connector(&db, acp_manager.secret_store.clone(), &record.id, Some(sink))
+                .await;
+        }
+    } else {
+        let _ = acp_manager
+            .connector_manager
+            .stop_connector(&db, &record.id, Some(&sink))
+            .await;
+    }
+    Ok(record)
+}
+
+#[tauri::command]
+pub async fn delete_messaging_connector(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+) -> Result<(), String> {
+    acp_manager.connector_manager.remove_connector_state(&id).await;
+    helix_core::connectors::delete_connector(&db, &id).await
+}
+
+#[tauri::command]
+pub async fn test_messaging_connector(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+) -> Result<helix_core::connectors::ConnectorTestResult, String> {
+    let sink = sink_for(&app);
+    acp_manager
+        .connector_manager
+        .test_connector(&db, acp_manager.secret_store.clone(), &id, Some(sink))
+        .await
+}
+
+#[tauri::command]
+pub async fn start_connector_pairing(
+    db: State<'_, Db>,
+    connector_id: String,
+    ttl_seconds: Option<i64>,
+) -> Result<helix_core::connectors::ConnectorPairingCode, String> {
+    helix_core::connectors::create_pairing_code(&db, &connector_id, ttl_seconds).await
+}
+
+#[tauri::command]
+pub async fn list_connector_allowed_senders(
+    db: State<'_, Db>,
+    connector_id: String,
+) -> Result<Vec<helix_core::connectors::ConnectorAllowedSender>, String> {
+    helix_core::connectors::list_allowed_senders(&db, &connector_id).await
+}
+
+#[tauri::command]
+pub async fn add_connector_allowed_sender(
+    db: State<'_, Db>,
+    connector_id: String,
+    input: helix_core::connectors::AddConnectorAllowedSenderInput,
+) -> Result<helix_core::connectors::ConnectorAllowedSender, String> {
+    helix_core::connectors::add_allowed_sender(&db, &connector_id, input).await
+}
+
+#[tauri::command]
+pub async fn remove_connector_allowed_sender(
+    db: State<'_, Db>,
+    connector_id: String,
+    sender_id: String,
+) -> Result<(), String> {
+    helix_core::connectors::remove_allowed_sender(&db, &connector_id, &sender_id).await
+}
+
+#[tauri::command]
+pub async fn list_connector_events(
+    db: State<'_, Db>,
+    connector_id: String,
+    limit: Option<i64>,
+) -> Result<Vec<helix_core::connectors::ConnectorEvent>, String> {
+    helix_core::connectors::list_connector_events(&db, &connector_id, limit).await
+}
+
+#[tauri::command]
+pub async fn list_connector_statuses(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<Vec<helix_core::connectors::ConnectorStatus>, String> {
+    acp_manager.connector_manager.list_statuses(&db).await
+}

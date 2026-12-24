@@ -209,6 +209,7 @@ pub struct AcpSessionManager {
         TokioMutex<Option<Arc<crate::notifications::mcp::NotificationsMcpServer>>>,
     pub provider_quota: Arc<crate::provider_quota::ProviderQuotaService>,
     pub pending_messages: Arc<crate::pending_messages::PendingMessageStore>,
+    pub connector_manager: Arc<crate::connectors::ConnectorManager>,
 }
 
 impl Default for AcpSessionManager {
@@ -266,6 +267,7 @@ impl Default for AcpSessionManager {
             notifications_mcp: TokioMutex::new(None),
             provider_quota: Arc::new(crate::provider_quota::ProviderQuotaService::default()),
             pending_messages: Arc::new(crate::pending_messages::PendingMessageStore::default()),
+            connector_manager: Arc::new(crate::connectors::ConnectorManager::default()),
         }
     }
 }
@@ -4520,6 +4522,14 @@ pub async fn respond_permission(
             }
         }
         let _ = pending.tx.send(option_id);
+        let conn_mgr = Arc::clone(&acp_manager.connector_manager);
+        let req_id_sync = request_id.clone();
+        let scope_sync = scope.clone();
+        tokio::spawn(async move {
+            conn_mgr
+                .on_permission_resolved(&req_id_sync, is_allow, scope_sync.as_deref(), "Helix")
+                .await;
+        });
     }
     Ok(())
 }
@@ -6704,6 +6714,27 @@ async fn send_prompt_inner(
                     }
                 } else if get_quick_chat_permission_policy(&db_pool).await == "allow_all" {
                     auto_reason = Some("quick chat policy (allow_all)");
+                }
+                if auto_reason.is_none() && deny_reason.is_none() {
+                    if let Some(conn_policy) =
+                        crate::connectors::get_connector_policy_for_session(&db_pool, &session_id_perm)
+                            .await
+                    {
+                        match conn_policy.as_str() {
+                            "allow-all" | "allow_all" | "auto-approve" | "auto_approve" => {
+                                auto_reason = Some("connector policy (allow-all)");
+                            }
+                            "deny-all" | "deny_all" => {
+                                deny_reason = Some("connector policy (deny-all)");
+                            }
+                            "safe" => {
+                                if is_read_only_tool(kind.as_deref(), &tool_key) {
+                                    auto_reason = Some("connector policy (safe read-only)");
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                 }
                 if let Some(reason) = deny_reason {
                     emit_console(
@@ -15210,7 +15241,8 @@ pub async fn resolve_app_control_mcp_descriptor(
     supports_mcp_http: bool,
 ) -> Option<Value> {
     let app_ctrl_cfg = crate::app_control::load_app_control_config(db).await;
-    if !app_ctrl_cfg.enabled {
+    let is_dispatcher = crate::connectors::is_dispatcher_session(db, session_id).await;
+    if !app_ctrl_cfg.enabled && !is_dispatcher {
         return None;
     }
 
@@ -16151,8 +16183,12 @@ pub async fn list_secrets(
     let metas = secret_store.list_secrets(db).await?;
     let agents = list_agent_connections(db).await.unwrap_or_default();
     let mcps = list_mcp_servers(db).await.unwrap_or_default();
+    let connectors = crate::connectors::list_connectors(db)
+        .await
+        .unwrap_or_default();
 
     let mut usage: HashMap<String, Vec<String>> = HashMap::new();
+    let mut usage_by_id: HashMap<String, Vec<String>> = HashMap::new();
     for agent in agents {
         for r in crate::secrets::extract_secret_refs(&agent.config) {
             usage
@@ -16169,13 +16205,36 @@ pub async fn list_secrets(
                 .push(format!("MCP: {}", mcp.name));
         }
     }
+    for conn in connectors {
+        if let Some(ref secret_ref) = conn.token_secret_id {
+            let trimmed = secret_ref.trim();
+            if !trimmed.is_empty() {
+                let label = format!("Connector: {}", conn.name);
+                usage_by_id
+                    .entry(trimmed.to_string())
+                    .or_default()
+                    .push(label.clone());
+                usage
+                    .entry(trimmed.to_ascii_lowercase())
+                    .or_default()
+                    .push(label);
+            }
+        }
+    }
 
     Ok(metas
         .into_iter()
         .map(|m| {
-            let used_by = usage
+            let mut used_by = usage
                 .remove(&m.name.to_ascii_lowercase())
                 .unwrap_or_default();
+            if let Some(id_refs) = usage_by_id.remove(&m.id) {
+                for r in id_refs {
+                    if !used_by.contains(&r) {
+                        used_by.push(r);
+                    }
+                }
+            }
             SecretSummary {
                 id: m.id,
                 name: m.name,

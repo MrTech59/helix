@@ -859,13 +859,13 @@ async fn app_control_config_workspace_actions_backward_compat_and_persistence() 
 
 #[tokio::test]
 async fn workspace_tools_list_gating_and_disabled_blocking() {
-    assert_eq!(WORKSPACE_TOOL_NAMES.len(), 19);
+    assert_eq!(WORKSPACE_TOOL_NAMES.len(), 22);
     assert_eq!(
         app_control_workspace_tool_definitions()
             .as_array()
             .unwrap()
             .len(),
-        19
+        22
     );
     assert_eq!(
         app_control_tool_definitions_for_config(false)
@@ -879,7 +879,7 @@ async fn workspace_tools_list_gating_and_disabled_blocking() {
             .as_array()
             .unwrap()
             .len(),
-        31
+        34
     );
 
     let h = WorkspaceHarness::start(true, false).await;
@@ -902,7 +902,7 @@ async fn workspace_tools_list_gating_and_disabled_blocking() {
         false
     );
 
-    // 4. Enable workspace_actions_enabled -> tools/list exposes all 31 tools
+    // 4. Enable workspace_actions_enabled -> tools/list exposes all 34 tools
     save_app_control_config(
         &h.db,
         AppControlConfig {
@@ -914,7 +914,7 @@ async fn workspace_tools_list_gating_and_disabled_blocking() {
     .unwrap();
 
     let tools_on = h.list_tools().await;
-    assert_eq!(tools_on.len(), 31);
+    assert_eq!(tools_on.len(), 34);
     let names: Vec<&str> = tools_on
         .iter()
         .map(|t| t["name"].as_str().unwrap())

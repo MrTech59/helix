@@ -1702,6 +1702,8 @@ pub async fn spawn_automation_execution_with_context(
             source_issue_key,
             source_issue_url,
             source_issue_title,
+            origin_connector_id: None,
+            origin_platform: None,
         };
 
         match task_queue::create_queued_task(&db, sink.as_ref(), create_input).await {

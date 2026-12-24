@@ -213,6 +213,8 @@ export interface ActionNeededItem {
   projectAccentColor: string | null;
   sessionId: string | null;
   sessionTitle: string | null;
+  originConnectorId?: string | null;
+  originPlatform?: string | null;
   title: string;
   subtitle: string | null;
   createdAt: string;
@@ -231,6 +233,8 @@ export interface SnoozedSessionRef {
   projectName: string | null;
   title: string;
   snoozedUntil: string;
+  originConnectorId?: string | null;
+  originPlatform?: string | null;
 }
 
 export interface InboxSummary {
@@ -326,6 +330,10 @@ export interface Session {
   remote_sync_mode?: RemoteSyncMode | string | null;
   remote_agent_connection_id?: string | null;
   snoozed_until?: string | null;
+  origin_connector_id?: string | null;
+  origin_platform?: string | null;
+  originConnectorId?: string | null;
+  originPlatform?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -2934,6 +2942,8 @@ export interface QueuedTask {
   sourceIssueKey?: string | null;
   sourceIssueUrl?: string | null;
   sourceIssueTitle?: string | null;
+  originConnectorId?: string | null;
+  originPlatform?: string | null;
   claimedBy?: string | null;
   claimedAt?: string | null;
   attemptCount: number;
@@ -2965,6 +2975,8 @@ export interface CreateQueuedTaskInput {
   sourceIssueKey?: string | null;
   sourceIssueUrl?: string | null;
   sourceIssueTitle?: string | null;
+  originConnectorId?: string | null;
+  originPlatform?: string | null;
 }
 
 export interface UpdateQueuedTaskInput {
@@ -3129,4 +3141,123 @@ export interface CheckpointRestoreResult {
   checkpoint: WorktreeCheckpoint;
   restoredFilesCount: number;
   headReset: boolean;
+}
+
+// ── Messaging Connectors Framework & Telegram Bot (Issue #40) ──
+
+export type ConnectorPlatform = "telegram" | string;
+
+export type ConnectorPermissionPolicy =
+  | "interactive"
+  | "safe"
+  | "allow-all"
+  | "deny-all";
+
+export type ConnectorMode = "dispatcher" | "direct";
+
+export type ConnectorRuntimeState =
+  | "stopped"
+  | "starting"
+  | "connected"
+  | "reconnecting"
+  | "error";
+
+export interface MessagingConnectorRecord {
+  id: string;
+  platform: ConnectorPlatform;
+  name: string;
+  enabled: boolean;
+  tokenSecretId: string | null;
+  defaultProjectId: string | null;
+  defaultAgentConnectionId: string | null;
+  permissionPolicy: ConnectorPermissionPolicy | string;
+  forwardAllNotifications: boolean;
+  mirrorDesktopUpdates: boolean;
+  configJson: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateMessagingConnectorInput {
+  platform: ConnectorPlatform;
+  name: string;
+  enabled?: boolean;
+  tokenSecretId?: string | null;
+  defaultProjectId?: string | null;
+  defaultAgentConnectionId?: string | null;
+  permissionPolicy?: ConnectorPermissionPolicy | string;
+  forwardAllNotifications?: boolean;
+  mirrorDesktopUpdates?: boolean;
+  configJson?: string;
+}
+
+export interface UpdateMessagingConnectorInput {
+  name?: string;
+  enabled?: boolean;
+  tokenSecretId?: string | null;
+  defaultProjectId?: string | null;
+  defaultAgentConnectionId?: string | null;
+  permissionPolicy?: ConnectorPermissionPolicy | string;
+  forwardAllNotifications?: boolean;
+  mirrorDesktopUpdates?: boolean;
+  configJson?: string;
+}
+
+export interface ConnectorAllowedSender {
+  id: string;
+  connectorId: string;
+  platformUserId: string;
+  platformUsername: string | null;
+  displayName: string | null;
+  role: "user" | "admin" | string;
+  pairedAt: string;
+  lastSeenAt: string | null;
+}
+
+export interface AddConnectorAllowedSenderInput {
+  platformUserId: string;
+  platformUsername?: string | null;
+  displayName?: string | null;
+  role?: "user" | "admin" | string;
+}
+
+export interface ConnectorPairingCode {
+  id: string;
+  connectorId: string;
+  code: string;
+  expiresAt: string;
+  consumedAt: string | null;
+  consumedByPlatformUserId: string | null;
+  createdAt: string;
+}
+
+export interface ConnectorEvent {
+  id: string;
+  connectorId: string;
+  eventType: string;
+  level: "info" | "warn" | "error" | string;
+  summary: string;
+  payloadJson: string;
+  createdAt: string;
+}
+
+export interface ConnectorStatus {
+  connectorId: string;
+  platform: ConnectorPlatform;
+  name: string;
+  enabled: boolean;
+  state: ConnectorRuntimeState;
+  botUsername: string | null;
+  lastError: string | null;
+  connectedAt: string | null;
+  updatedAt: string;
+}
+
+export interface ConnectorTestResult {
+  ok: boolean;
+  platform: ConnectorPlatform;
+  botId: string | null;
+  botUsername: string | null;
+  displayName: string | null;
+  message: string;
 }

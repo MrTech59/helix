@@ -108,6 +108,10 @@ pub struct Session {
     pub remote_agent_connection_id: Option<String>,
     #[serde(default)]
     pub snoozed_until: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub origin_connector_id: Option<String>,
+    #[serde(default)]
+    pub origin_platform: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

@@ -5337,6 +5337,107 @@ async fn dispatch_command_tail(
                 "selfUpdateSupported": state.self_update_supported,
             }))
         }
+        // Messaging Connectors (Phase 1: #40)
+        "list_messaging_connectors" => {
+            let res = helix_core::connectors::list_connectors(db).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "create_messaging_connector" => {
+            let input: helix_core::connectors::CreateMessagingConnectorInput =
+                json_arg(args, "input")?;
+            let record = helix_core::connectors::create_connector(db, input).await?;
+            if record.enabled && acp.connector_manager.has_factory(&record.platform).await {
+                let _ = acp
+                    .connector_manager
+                    .start_connector(
+                        db,
+                        acp.secret_store.clone(),
+                        &record.id,
+                        Some(state.event_sink.clone()),
+                    )
+                    .await;
+            }
+            Ok(serde_json::to_value(record).map_err(|e| e.to_string())?)
+        }
+        "update_messaging_connector" => {
+            let id = str_arg(args, "id")?;
+            let input: helix_core::connectors::UpdateMessagingConnectorInput =
+                json_arg(args, "input")?;
+            let record = helix_core::connectors::update_connector(db, &id, input).await?;
+            if record.enabled {
+                if acp.connector_manager.has_factory(&record.platform).await {
+                    let _ = acp
+                        .connector_manager
+                        .restart_connector(
+                            db,
+                            acp.secret_store.clone(),
+                            &record.id,
+                            Some(state.event_sink.clone()),
+                        )
+                        .await;
+                }
+            } else {
+                let _ = acp
+                    .connector_manager
+                    .stop_connector(db, &record.id, Some(&state.event_sink))
+                    .await;
+            }
+            Ok(serde_json::to_value(record).map_err(|e| e.to_string())?)
+        }
+        "delete_messaging_connector" => {
+            let id = str_arg(args, "id")?;
+            acp.connector_manager.remove_connector_state(&id).await;
+            helix_core::connectors::delete_connector(db, &id).await?;
+            Ok(json!({ "ok": true }))
+        }
+        "test_messaging_connector" => {
+            let id = str_arg(args, "id")?;
+            let res = acp
+                .connector_manager
+                .test_connector(
+                    db,
+                    acp.secret_store.clone(),
+                    &id,
+                    Some(state.event_sink.clone()),
+                )
+                .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "start_connector_pairing" => {
+            let connector_id = str_arg(args, "connectorId")?;
+            let ttl_seconds = args.get("ttlSeconds").and_then(|v| v.as_i64());
+            let res =
+                helix_core::connectors::create_pairing_code(db, &connector_id, ttl_seconds).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_connector_allowed_senders" => {
+            let connector_id = str_arg(args, "connectorId")?;
+            let res = helix_core::connectors::list_allowed_senders(db, &connector_id).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "add_connector_allowed_sender" => {
+            let connector_id = str_arg(args, "connectorId")?;
+            let input: helix_core::connectors::AddConnectorAllowedSenderInput =
+                json_arg(args, "input")?;
+            let res = helix_core::connectors::add_allowed_sender(db, &connector_id, input).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "remove_connector_allowed_sender" => {
+            let connector_id = str_arg(args, "connectorId")?;
+            let sender_id = str_arg(args, "senderId")?;
+            helix_core::connectors::remove_allowed_sender(db, &connector_id, &sender_id).await?;
+            Ok(json!({ "ok": true }))
+        }
+        "list_connector_events" => {
+            let connector_id = str_arg(args, "connectorId")?;
+            let limit = args.get("limit").and_then(|v| v.as_i64());
+            let res = helix_core::connectors::list_connector_events(db, &connector_id, limit).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_connector_statuses" => {
+            let res = acp.connector_manager.list_statuses(db).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         other => Err(format!("Unknown RPC command: {}", other)),
     }
 }

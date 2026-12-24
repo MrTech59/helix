@@ -45,6 +45,7 @@ import type {
 } from "../types";
 import { cn } from "../lib/utils";
 import { computeSnoozePresetIso, formatRelativeTime } from "./ProjectSidebar";
+import OriginPlatformBadge, { getOriginPlatform } from "./OriginPlatformBadge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
@@ -260,6 +261,7 @@ export function reconcileProjectActivitySummary(
 
 export interface ActionNeededCardProps {
   item: ActionNeededItem;
+  originPlatform?: string | null;
   selected?: boolean;
   compact?: boolean;
   testId?: string;
@@ -469,6 +471,7 @@ export function buildActionNeededFallbackFromActivity(
 
 export default function ActionNeededCard({
   item,
+  originPlatform,
   selected = false,
   compact = false,
   testId,
@@ -732,6 +735,13 @@ export default function ActionNeededCard({
             >
               {kindMeta.label}
             </span>
+            {(originPlatform ?? getOriginPlatform(item)) && (
+              <OriginPlatformBadge
+                platform={originPlatform ?? getOriginPlatform(item)}
+                compact={compact}
+                testId={`inbox-origin-badge-${item.id}`}
+              />
+            )}
             {teamworkPayload?.taskKey && (
               <span className="px-1.5 py-0 rounded bg-muted text-[10px] font-mono text-muted-foreground shrink-0">
                 {teamworkPayload.role

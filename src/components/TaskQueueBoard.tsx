@@ -58,6 +58,7 @@ import type {
   WorkerNode,
 } from "../types";
 import SearchableConfigSelect from "./SearchableConfigSelect";
+import OriginPlatformBadge, { getOriginPlatform } from "./OriginPlatformBadge";
 import {
   TaskQueueHelpBanner,
   TaskQueueHelpButton,
@@ -491,6 +492,13 @@ export default function TaskQueueBoard({
               <Badge variant="outline" className={cn("text-[10px] px-1.5 py-0", prio.className)}>
                 {prio.label}
               </Badge>
+              {getOriginPlatform(task) && (
+                <OriginPlatformBadge
+                  platform={getOriginPlatform(task)}
+                  compact
+                  testId={`task-origin-badge-${task.id}`}
+                />
+              )}
               {task.sourceIssueKey && (
                 <Badge
                   variant="outline"

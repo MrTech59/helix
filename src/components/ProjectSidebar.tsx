@@ -57,6 +57,7 @@ import type {
   WorkerNode,
 } from "../types";
 import { getWorkerKindLabel, getWorkerKindStyle } from "./SessionWorkerPill";
+import OriginPlatformBadge, { getOriginPlatform } from "./OriginPlatformBadge";
 import { cn } from "../lib/utils";
 import {
   getPinnedSessions,
@@ -1413,6 +1414,7 @@ export default function ProjectSidebar({
       ? getWorkerKindStyle(boundWorkerNode?.kind)
       : null;
     const relativeTime = formatRelativeTime(session.updated_at);
+    const originPlatform = getOriginPlatform(session);
     const scopeBadge = project ? projectMonogram(project.name) : null;
     const isTopLevelSession = !isNestedChild(session);
     const isDraggable =
@@ -1684,8 +1686,9 @@ export default function ProjectSidebar({
               </div>
             </div>
 
-            {/* Row 2: Project Scope / Worker / Branch + Agent */}
+            {/* Row 2: Project Scope / Origin / Worker / Branch + Agent */}
             {(Boolean(options?.showScopeBadge && project && scopeBadge) ||
+              Boolean(originPlatform) ||
               isRemoteBound ||
               session.worktree_branch ||
               agentName) && (
@@ -1706,6 +1709,13 @@ export default function ProjectSidebar({
                       </span>
                       <span className="truncate">{project.name}</span>
                     </span>
+                  )}
+                  {originPlatform && (
+                    <OriginPlatformBadge
+                      platform={originPlatform}
+                      compact
+                      testId={`sidebar-origin-badge-${session.id}`}
+                    />
                   )}
                   {isRemoteBound && workerStyle && (
                     <span

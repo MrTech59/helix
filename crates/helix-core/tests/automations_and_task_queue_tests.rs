@@ -250,6 +250,8 @@ async fn task_queue_crash_safe_claiming_concurrency_retry_and_cancel() {
             source_issue_key: None,
             source_issue_url: None,
             source_issue_title: None,
+            origin_connector_id: None,
+            origin_platform: None,
         },
     )
     .await
@@ -275,6 +277,8 @@ async fn task_queue_crash_safe_claiming_concurrency_retry_and_cancel() {
             source_issue_key: Some("#42".to_string()),
             source_issue_url: Some("https://github.com/org/repo/issues/42".to_string()),
             source_issue_title: Some("Urgent bug".to_string()),
+            origin_connector_id: None,
+            origin_platform: None,
         },
     )
     .await
@@ -300,6 +304,8 @@ async fn task_queue_crash_safe_claiming_concurrency_retry_and_cancel() {
             source_issue_key: None,
             source_issue_url: None,
             source_issue_title: None,
+            origin_connector_id: None,
+            origin_platform: None,
         },
     )
     .await
@@ -418,6 +424,8 @@ async fn task_queue_worktree_isolation_diff_and_merge_approval() {
             source_issue_key: None,
             source_issue_url: None,
             source_issue_title: None,
+            origin_connector_id: None,
+            origin_platform: None,
         },
     )
     .await

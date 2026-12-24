@@ -161,6 +161,10 @@ vi.mock("../api", () => ({
   }),
   runStorageCleanup: vi.fn(),
   compactDatabase: vi.fn(),
+  listMessagingConnectors: vi.fn().mockResolvedValue([]),
+  listConnectorStatuses: vi.fn().mockResolvedValue([]),
+  onConnectorStatusChanged: vi.fn().mockResolvedValue(() => {}),
+  onConnectorEventLogged: vi.fn().mockResolvedValue(() => {}),
 }));
 
 describe("SettingsModal", () => {
@@ -1378,5 +1382,27 @@ describe("SettingsModal", () => {
     expect(onUpdateSettings).toHaveBeenCalledWith({
       workspaceShortcuts: DEFAULT_SETTINGS.workspaceShortcuts,
     });
+  });
+
+  it("mounts ConnectorsSettingsPanel under the Connectors tab", async () => {
+    const user = userEvent.setup();
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const connectorsTab = screen.getByRole("tab", { name: "Connectors" });
+    await user.click(connectorsTab);
+    expect(
+      await screen.findByText("Messaging Connectors"),
+    ).toBeInTheDocument();
   });
 });

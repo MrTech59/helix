@@ -41,6 +41,7 @@ import type {
   Notification,
   PendingPermissionActionPayload,
   Project,
+  Session,
   TaskNeedsReviewActionPayload,
   TeamworkBlockedActionPayload,
 } from "../types";
@@ -55,6 +56,7 @@ import ActionNeededCard, {
   subscribeDismissedActionItemIds,
 } from "./ActionNeededCard";
 import { formatRelativeTime } from "./ProjectSidebar";
+import OriginPlatformBadge, { getOriginPlatform } from "./OriginPlatformBadge";
 import SearchableConfigSelect from "./SearchableConfigSelect";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -64,6 +66,7 @@ export type InboxTab = "action_needed" | "notifications";
 
 export interface UnifiedInboxViewProps {
   projects: Project[];
+  sessions?: Session[];
   initialTab?: InboxTab;
   initialSummary?: InboxSummary | null;
   onOpenSession: (sessionId: string, projectId?: string | null) => void;
@@ -122,6 +125,7 @@ export function formatSnoozeUntilLabel(iso: string): string {
 
 export default function UnifiedInboxView({
   projects,
+  sessions = [],
   initialTab = "action_needed",
   initialSummary = null,
   onOpenSession,
@@ -161,6 +165,15 @@ export default function UnifiedInboxView({
   }, []);
 
   useEffect(() => subscribeDismissedActionItemIds(setDismissedActionIds), []);
+
+  const sessionOriginById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of sessions) {
+      const platform = getOriginPlatform(s);
+      if (platform) map.set(s.id, platform);
+    }
+    return map;
+  }, [sessions]);
 
   useEffect(() => {
     if (
@@ -941,21 +954,29 @@ export default function UnifiedInboxView({
                   data-testid="inbox-action-list"
                   className="space-y-2.5 min-w-0"
                 >
-                  {filteredActionItems.map((item, idx) => (
-                    <ActionNeededCard
-                      key={item.id}
-                      item={item}
-                      selected={idx === selectedIndex}
-                      onSelect={() => setSelectedIndex(idx)}
-                      onOpenSession={onOpenSession}
-                      onOpenTaskReview={(_taskId, pid) =>
-                        onOpenMissionControlTaskQueue?.(pid)
-                      }
-                      onDismissItem={handleDismissActionItem}
-                      onResolved={loadInbox}
-                      onError={setError}
-                    />
-                  ))}
+                  {filteredActionItems.map((item, idx) => {
+                    const resolvedOrigin =
+                      getOriginPlatform(item) ??
+                      (item.sessionId
+                        ? sessionOriginById.get(item.sessionId) ?? null
+                        : null);
+                    return (
+                      <ActionNeededCard
+                        key={item.id}
+                        item={item}
+                        originPlatform={resolvedOrigin}
+                        selected={idx === selectedIndex}
+                        onSelect={() => setSelectedIndex(idx)}
+                        onOpenSession={onOpenSession}
+                        onOpenTaskReview={(_taskId, pid) =>
+                          onOpenMissionControlTaskQueue?.(pid)
+                        }
+                        onDismissItem={handleDismissActionItem}
+                        onResolved={loadInbox}
+                        onError={setError}
+                      />
+                    );
+                  })}
                 </div>
 
                 {/* Right-hand Context Preview Pane on wide screens */}
@@ -1069,8 +1090,21 @@ export default function UnifiedInboxView({
                         className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-card/60 px-3 py-2 text-xs"
                       >
                         <div className="min-w-0">
-                          <div className="font-medium text-foreground truncate">
-                            {s.title}
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-medium text-foreground truncate">
+                              {s.title}
+                            </span>
+                            {(getOriginPlatform(s) ??
+                              sessionOriginById.get(s.sessionId)) && (
+                              <OriginPlatformBadge
+                                platform={
+                                  getOriginPlatform(s) ??
+                                  sessionOriginById.get(s.sessionId)
+                                }
+                                compact
+                                testId={`inbox-snoozed-origin-badge-${s.sessionId}`}
+                              />
+                            )}
                           </div>
                           <div className="text-[11px] text-muted-foreground">
                             {s.projectName ? `${s.projectName} · ` : ""}
@@ -1198,6 +1232,14 @@ export default function UnifiedInboxView({
                         >
                           {isAction ? "Action Needed" : "Info"}
                         </span>
+                        {notif.sessionId &&
+                          sessionOriginById.get(notif.sessionId) && (
+                            <OriginPlatformBadge
+                              platform={sessionOriginById.get(notif.sessionId)}
+                              compact
+                              testId={`inbox-notif-origin-badge-${notif.id}`}
+                            />
+                          )}
                       </div>
                       <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                         {projName && (

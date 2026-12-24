@@ -17,6 +17,7 @@ import {
   Mic,
   Palette,
   RotateCcw,
+  Send,
   Server,
   Settings,
   Sparkles,
@@ -115,6 +116,7 @@ import SourceControlSettingsPanel from "./sourceControl/SourceControlSettingsPan
 import StorageSettingsPanel from "./StorageSettingsPanel";
 import WorkerNodesPanel from "./WorkerNodesPanel";
 import AutomationsPanel from "./AutomationsPanel";
+import ConnectorsSettingsPanel from "./ConnectorsSettingsPanel";
 import WorktreeSettingsPanel from "./WorktreeSettingsPanel";
 
 const DEFAULT_HINDSIGHT_TIMEOUTS: HindsightTimeouts = {
@@ -151,6 +153,7 @@ export type SettingsTab =
   | "skills"
   | "voice"
   | "agents"
+  | "connectors"
   | "worker_nodes"
   | "secrets"
   | "source_control"
@@ -386,6 +389,8 @@ export default function SettingsModal({
         ? "Skills are stored as SKILL.md files on disk"
         : activeTab === "worker_nodes"
           ? "Worker nodes are saved automatically"
+          : activeTab === "connectors"
+            ? "Connector settings are saved automatically"
           : activeTab === "secrets"
             ? "Vault secrets are managed independently"
           : activeTab === "memory" || activeTab === "browser" || activeTab === "storage"
@@ -723,6 +728,7 @@ export default function SettingsModal({
     { id: "skills", label: "Skills", icon: Sparkles },
     ...(isDesktopApp ? [{ id: "voice" as const, label: "Voice", icon: Mic }] : []),
     { id: "agents", label: "ACP Agents", icon: Bot },
+    { id: "connectors", label: "Connectors", icon: Send },
     { id: "worker_nodes", label: "Worker Nodes", icon: Server },
     { id: "secrets", label: "Secrets", icon: KeyRound },
     { id: "source_control", label: "Source Control", icon: GitBranch },
@@ -798,6 +804,7 @@ export default function SettingsModal({
               />
             )}
             {activeTab === "worker_nodes" && <WorkerNodesPanel />}
+            {activeTab === "connectors" && <ConnectorsSettingsPanel />}
             {activeTab === "secrets" && <SecretsPanel />}
             {activeTab === "source_control" && <SourceControlSettingsPanel />}
             {activeTab === "worktrees" && (

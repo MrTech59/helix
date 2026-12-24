@@ -310,6 +310,32 @@ pub fn run() {
                     acp_manager.clone(),
                     Some(shared_event_sink.clone()),
                 );
+                {
+                    let conn_pool = pool.clone();
+                    let conn_acp = acp_manager.clone();
+                    let conn_secrets = acp_manager.secret_store.clone();
+                    let conn_sink = shared_event_sink.clone();
+                    helix_core::connectors::register_builtin_connectors(
+                        conn_pool.clone(),
+                        &conn_acp,
+                        Some(conn_sink.clone()),
+                    )
+                    .await;
+                    conn_acp
+                        .connector_manager
+                        .start_event_listener(
+                            conn_pool.clone(),
+                            event_hub.subscribe(),
+                            Some(conn_sink.clone()),
+                        )
+                        .await;
+                    let conn_mgr = conn_acp.connector_manager.clone();
+                    tokio::spawn(async move {
+                        conn_mgr
+                            .start_enabled_connectors(&conn_pool, conn_secrets, Some(conn_sink))
+                            .await;
+                    });
+                }
 
                 let embedded_server = remote_server::EmbeddedServerManager::default();
                 let cfg = remote_server::load_config(&pool).await;
@@ -807,6 +833,17 @@ pub fn run() {
             commands::dismiss_all_notifications,
             commands::snooze_session,
             commands::unsnooze_session,
+            commands::list_messaging_connectors,
+            commands::create_messaging_connector,
+            commands::update_messaging_connector,
+            commands::delete_messaging_connector,
+            commands::test_messaging_connector,
+            commands::start_connector_pairing,
+            commands::list_connector_allowed_senders,
+            commands::add_connector_allowed_sender,
+            commands::remove_connector_allowed_sender,
+            commands::list_connector_events,
+            commands::list_connector_statuses,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
