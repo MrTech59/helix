@@ -716,3 +716,255 @@ async fn app_control_task_tools_and_dispatcher_auto_enable() {
     assert_eq!(cancel_payload["ok"], true);
     assert_eq!(cancel_payload["data"]["task"]["status"], "cancelled");
 }
+
+#[tokio::test]
+async fn connectors_optional_fk_fields_normalize_empty_and_whitespace_to_null() {
+    let db = init_memory_db().await.expect("init memory db");
+    let secret_store = Arc::new(SecretStore::ephemeral());
+
+    let project = service::create_project(
+        &db,
+        "FK Test Project".to_string(),
+        "".to_string(),
+        "".to_string(),
+        "".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let agent = service::create_agent_connection(
+        &db,
+        "FK Test Agent".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let secret = secret_store
+        .create_secret(&db, "fk-bot-token", "123456:SECRET", "Bot token")
+        .await
+        .unwrap();
+
+    // 1. Create with empty & whitespace-only optional FK fields -> stored as SQL NULL
+    let created = create_connector(
+        &db,
+        CreateMessagingConnectorInput {
+            platform: PLATFORM_TELEGRAM.to_string(),
+            name: "Blank Optional Fields Bot".to_string(),
+            enabled: false,
+            token_secret_id: Some("   ".to_string()),
+            default_project_id: Some("".to_string()),
+            default_agent_connection_id: Some(" \t\n ".to_string()),
+            permission_policy: PERMISSION_POLICY_INTERACTIVE.to_string(),
+            forward_all_notifications: false,
+            mirror_desktop_updates: true,
+            config_json: "{}".to_string(),
+        },
+    )
+    .await
+    .expect("create with blank optional fields should succeed");
+    assert_eq!(created.token_secret_id, None);
+    assert_eq!(created.default_project_id, None);
+    assert_eq!(created.default_agent_connection_id, None);
+
+    // 2. JSON deserialization with omitted / null / "" / "   " optional FK fields
+    let create_from_json: CreateMessagingConnectorInput = serde_json::from_value(json!({
+        "platform": "telegram",
+        "name": "JSON Blank Bot",
+        "enabled": false,
+        "tokenSecretId": "",
+        "defaultProjectId": "   ",
+        "defaultAgentConnectionId": null
+    }))
+    .unwrap();
+    let created_json = create_connector(&db, create_from_json)
+        .await
+        .expect("create from JSON with empty/null optional fields should succeed");
+    assert_eq!(created_json.token_secret_id, None);
+    assert_eq!(created_json.default_project_id, None);
+    assert_eq!(created_json.default_agent_connection_id, None);
+
+    // 3. Populate valid FK values via update
+    let populated = update_connector(
+        &db,
+        &created.id,
+        UpdateMessagingConnectorInput {
+            token_secret_id: Some(Some(secret.id.clone())),
+            default_project_id: Some(Some(project.id.clone())),
+            default_agent_connection_id: Some(Some(agent.id.clone())),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("update with valid FK IDs should succeed");
+    assert_eq!(populated.token_secret_id.as_deref(), Some(secret.id.as_str()));
+    assert_eq!(
+        populated.default_project_id.as_deref(),
+        Some(project.id.as_str())
+    );
+    assert_eq!(
+        populated.default_agent_connection_id.as_deref(),
+        Some(agent.id.as_str())
+    );
+
+    // 4. Omitted fields in JSON patch preserve existing values
+    let partial_patch: UpdateMessagingConnectorInput = serde_json::from_value(json!({
+        "name": "Renamed Bot"
+    }))
+    .unwrap();
+    let preserved = update_connector(&db, &created.id, partial_patch)
+        .await
+        .expect("partial update should preserve optional FKs");
+    assert_eq!(preserved.name, "Renamed Bot");
+    assert_eq!(preserved.token_secret_id.as_deref(), Some(secret.id.as_str()));
+    assert_eq!(
+        preserved.default_project_id.as_deref(),
+        Some(project.id.as_str())
+    );
+    assert_eq!(
+        preserved.default_agent_connection_id.as_deref(),
+        Some(agent.id.as_str())
+    );
+
+    // 5. Clearing via null, "", and "   " in JSON patch sets SQL NULL without FK error
+    let clear_patch: UpdateMessagingConnectorInput = serde_json::from_value(json!({
+        "tokenSecretId": "",
+        "defaultProjectId": "   ",
+        "defaultAgentConnectionId": null
+    }))
+    .unwrap();
+    let cleared = update_connector(&db, &created.id, clear_patch)
+        .await
+        .expect("clearing optional FKs should store NULL");
+    assert_eq!(cleared.token_secret_id, None);
+    assert_eq!(cleared.default_project_id, None);
+    assert_eq!(cleared.default_agent_connection_id, None);
+}
+
+#[tokio::test]
+async fn connectors_resolve_token_secret_refs_and_validate_foreign_keys() {
+    let db = init_memory_db().await.expect("init memory db");
+    let secret_store = Arc::new(SecretStore::ephemeral());
+
+    let secret = secret_store
+        .create_secret(&db, "Telegram-Work-Bot-Token", "99999:XYZ", "Bot token")
+        .await
+        .unwrap();
+
+    // 1. Secret name (case-insensitive) resolves to secrets.id on create
+    let created_by_name = create_connector(
+        &db,
+        CreateMessagingConnectorInput {
+            platform: PLATFORM_TELEGRAM.to_string(),
+            name: "Name Lookup Bot".to_string(),
+            enabled: false,
+            token_secret_id: Some("telegram-work-bot-token".to_string()),
+            default_project_id: None,
+            default_agent_connection_id: None,
+            permission_policy: PERMISSION_POLICY_INTERACTIVE.to_string(),
+            forward_all_notifications: false,
+            mirror_desktop_updates: true,
+            config_json: "{}".to_string(),
+        },
+    )
+    .await
+    .expect("create with secret name should resolve to secret.id");
+    assert_eq!(
+        created_by_name.token_secret_id.as_deref(),
+        Some(secret.id.as_str())
+    );
+
+    // 2. {{secret:name}} syntax resolves to secrets.id on update, and empty ref clears to NULL
+    let updated_by_ref = update_connector(
+        &db,
+        &created_by_name.id,
+        UpdateMessagingConnectorInput {
+            token_secret_id: Some(Some("{{secret:TELEGRAM-WORK-BOT-TOKEN}}".to_string())),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("update with {{secret:...}} ref should resolve to secret.id");
+    assert_eq!(
+        updated_by_ref.token_secret_id.as_deref(),
+        Some(secret.id.as_str())
+    );
+
+    let cleared_empty_ref = update_connector(
+        &db,
+        &created_by_name.id,
+        UpdateMessagingConnectorInput {
+            token_secret_id: Some(Some("{{secret:   }}".to_string())),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("empty {{secret:   }} ref should normalize to NULL");
+    assert_eq!(cleared_empty_ref.token_secret_id, None);
+
+    // 3. Invalid / non-existent FK references return clear validation errors instead of SQLite 787
+    let bad_secret_err = create_connector(
+        &db,
+        CreateMessagingConnectorInput {
+            platform: PLATFORM_TELEGRAM.to_string(),
+            name: "Bad Secret Bot".to_string(),
+            enabled: false,
+            token_secret_id: Some("missing-secret-name".to_string()),
+            default_project_id: None,
+            default_agent_connection_id: None,
+            permission_policy: PERMISSION_POLICY_INTERACTIVE.to_string(),
+            forward_all_notifications: false,
+            mirror_desktop_updates: true,
+            config_json: "{}".to_string(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        bad_secret_err.contains("Bot token secret 'missing-secret-name' was not found"),
+        "unexpected error: {}",
+        bad_secret_err
+    );
+
+    let bad_project_err = create_connector(
+        &db,
+        CreateMessagingConnectorInput {
+            platform: PLATFORM_TELEGRAM.to_string(),
+            name: "Bad Project Bot".to_string(),
+            enabled: false,
+            token_secret_id: None,
+            default_project_id: Some("nonexistent-project".to_string()),
+            default_agent_connection_id: None,
+            permission_policy: PERMISSION_POLICY_INTERACTIVE.to_string(),
+            forward_all_notifications: false,
+            mirror_desktop_updates: true,
+            config_json: "{}".to_string(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        bad_project_err.contains("Default project 'nonexistent-project' was not found"),
+        "unexpected error: {}",
+        bad_project_err
+    );
+
+    let bad_agent_err = update_connector(
+        &db,
+        &created_by_name.id,
+        UpdateMessagingConnectorInput {
+            default_agent_connection_id: Some(Some("nonexistent-agent".to_string())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        bad_agent_err.contains("Default agent connection 'nonexistent-agent' was not found"),
+        "unexpected error: {}",
+        bad_agent_err
+    );
+}

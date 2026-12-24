@@ -304,6 +304,9 @@ describe("ConnectorsSettingsPanel", () => {
         expect.objectContaining({
           platform: "telegram",
           name: "Work Bot",
+          tokenSecretId: "sec-new",
+          defaultProjectId: null,
+          defaultAgentConnectionId: null,
           permissionPolicy: "safe",
           mirrorDesktopUpdates: true,
           forwardAllNotifications: false,
@@ -453,6 +456,98 @@ describe("ConnectorsSettingsPanel", () => {
         "conn-1",
         expect.objectContaining({
           configJson: expect.stringContaining('"claude-opus-4-1"'),
+        }),
+      );
+    });
+  });
+
+  it("sends null for all optional FK fields when creating a connector with blank optional fields", async () => {
+    apiMocks.listMessagingConnectors.mockResolvedValueOnce([]);
+    apiMocks.listConnectorStatuses.mockResolvedValueOnce([]);
+    render(<ConnectorsSettingsPanel />);
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /add your first connector/i,
+      }),
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "Add connector" });
+    fireEvent.change(within(dialog).getByLabelText("Connector Name"), {
+      target: { value: "Minimal Bot" },
+    });
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Save Connector" }),
+    );
+
+    await waitFor(() => {
+      expect(apiMocks.upsertSecret).not.toHaveBeenCalled();
+      expect(apiMocks.createMessagingConnector).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platform: "telegram",
+          name: "Minimal Bot",
+          tokenSecretId: null,
+          defaultProjectId: null,
+          defaultAgentConnectionId: null,
+        }),
+      );
+    });
+  });
+
+  it("sends null when clearing optional fields on edit and resolves existing secret ID case-insensitively", async () => {
+    apiMocks.listSecrets.mockResolvedValue([
+      {
+        id: "sec-tg",
+        name: "Telegram-Bot-Token",
+        description: "Telegram bot token",
+        used_by: [],
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    apiMocks.listMessagingConnectors.mockResolvedValue([
+      {
+        ...SAMPLE_CONNECTOR,
+        tokenSecretId: "{{secret:telegram-bot-token}}",
+      },
+    ]);
+
+    render(<ConnectorsSettingsPanel />);
+    await screen.findByText("Personal Telegram");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit Personal Telegram" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Edit connector" });
+
+    // Clear Default Project -> None (standalone)
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Default project" }),
+    );
+    fireEvent.click(
+      screen.getByRole("option", { name: /None \(standalone\)/i }),
+    );
+
+    // Clear Default Agent -> System default agent
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Default agent" }),
+    );
+    fireEvent.click(
+      screen.getByRole("option", { name: /System default agent/i }),
+    );
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /save changes/i }),
+    );
+
+    await waitFor(() => {
+      expect(apiMocks.updateMessagingConnector).toHaveBeenCalledWith(
+        "conn-1",
+        expect.objectContaining({
+          tokenSecretId: "sec-tg",
+          defaultProjectId: null,
+          defaultAgentConnectionId: null,
         }),
       );
     });

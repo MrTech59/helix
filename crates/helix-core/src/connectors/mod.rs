@@ -481,6 +481,81 @@ pub async fn get_connector(db: &Db, id: &str) -> Result<MessagingConnectorRecord
         .ok_or_else(|| format!("Messaging connector '{}' not found", id))
 }
 
+fn unwrap_secret_ref(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix("{{secret:")
+        .and_then(|s| s.strip_suffix("}}"))
+    {
+        inner.trim()
+    } else {
+        trimmed
+    }
+}
+
+async fn resolve_token_secret_id(db: &Db, opt: Option<String>) -> Result<Option<String>, String> {
+    let Some(raw) = normalize_optional_str(opt) else {
+        return Ok(None);
+    };
+    let lookup = unwrap_secret_ref(&raw);
+    if lookup.is_empty() {
+        return Ok(None);
+    }
+
+    let found: Option<String> = query_scalar(
+        "SELECT id FROM secrets WHERE id = ? OR name = ? COLLATE NOCASE LIMIT 1",
+    )
+    .bind(lookup)
+    .bind(lookup)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    match found {
+        Some(id) => Ok(Some(id)),
+        None => Err(format!("Bot token secret '{}' was not found", lookup)),
+    }
+}
+
+async fn validate_default_project_id(
+    db: &Db,
+    opt: Option<String>,
+) -> Result<Option<String>, String> {
+    let Some(id) = normalize_optional_str(opt) else {
+        return Ok(None);
+    };
+    let found: Option<String> = query_scalar("SELECT id FROM projects WHERE id = ? LIMIT 1")
+        .bind(&id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    match found {
+        Some(found_id) => Ok(Some(found_id)),
+        None => Err(format!("Default project '{}' was not found", id)),
+    }
+}
+
+async fn validate_default_agent_connection_id(
+    db: &Db,
+    opt: Option<String>,
+) -> Result<Option<String>, String> {
+    let Some(id) = normalize_optional_str(opt) else {
+        return Ok(None);
+    };
+    let found: Option<String> =
+        query_scalar("SELECT id FROM agent_connections WHERE id = ? LIMIT 1")
+            .bind(&id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?;
+
+    match found {
+        Some(found_id) => Ok(Some(found_id)),
+        None => Err(format!("Default agent connection '{}' was not found", id)),
+    }
+}
+
 pub async fn create_connector(
     db: &Db,
     input: CreateMessagingConnectorInput,
@@ -492,6 +567,10 @@ pub async fn create_connector(
     }
     let permission_policy = normalize_permission_policy(&input.permission_policy)?;
     let config_json = validate_json_object_str(&input.config_json)?;
+    let token_secret_id = resolve_token_secret_id(db, input.token_secret_id).await?;
+    let default_project_id = validate_default_project_id(db, input.default_project_id).await?;
+    let default_agent_connection_id =
+        validate_default_agent_connection_id(db, input.default_agent_connection_id).await?;
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
 
@@ -507,9 +586,9 @@ pub async fn create_connector(
     .bind(&platform)
     .bind(&name)
     .bind(input.enabled)
-    .bind(normalize_optional_str(input.token_secret_id))
-    .bind(normalize_optional_str(input.default_project_id))
-    .bind(normalize_optional_str(input.default_agent_connection_id))
+    .bind(&token_secret_id)
+    .bind(&default_project_id)
+    .bind(&default_agent_connection_id)
     .bind(&permission_policy)
     .bind(input.forward_all_notifications)
     .bind(input.mirror_desktop_updates)
@@ -542,15 +621,15 @@ pub async fn update_connector(
     };
     let enabled = input.enabled.unwrap_or(existing.enabled);
     let token_secret_id = match input.token_secret_id {
-        Some(opt) => normalize_optional_str(opt),
+        Some(opt) => resolve_token_secret_id(db, opt).await?,
         None => existing.token_secret_id,
     };
     let default_project_id = match input.default_project_id {
-        Some(opt) => normalize_optional_str(opt),
+        Some(opt) => validate_default_project_id(db, opt).await?,
         None => existing.default_project_id,
     };
     let default_agent_connection_id = match input.default_agent_connection_id {
-        Some(opt) => normalize_optional_str(opt),
+        Some(opt) => validate_default_agent_connection_id(db, opt).await?,
         None => existing.default_agent_connection_id,
     };
     let permission_policy = match input.permission_policy {

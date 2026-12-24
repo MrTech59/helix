@@ -539,8 +539,9 @@ export default function ConnectorsSettingsPanel() {
     if (!tokenSecretId) return "";
     const parsed = extractSecretRef(tokenSecretId);
     if (parsed) return tokenSecretId;
+    const lower = tokenSecretId.toLowerCase();
     const match = secrets.find(
-      (s) => s.id === tokenSecretId || s.name === tokenSecretId,
+      (s) => s.id === tokenSecretId || s.name.toLowerCase() === lower,
     );
     return `{{secret:${match ? match.name : tokenSecretId}}}`;
   };
@@ -638,19 +639,45 @@ export default function ConnectorsSettingsPanel() {
     setIsSavingForm(true);
     try {
       let resolvedTokenSecretId: string | null = null;
-      let effectiveTokenRef = formTokenRef;
+      const effectiveTokenRef = formTokenRef;
 
       if (!extractSecretRef(effectiveTokenRef) && formPendingToken.trim()) {
-        await upsertSecret(suggestedTokenSecretName, formPendingToken.trim());
-        effectiveTokenRef = `{{secret:${suggestedTokenSecretName}}}`;
+        const savedSecret = await upsertSecret(
+          suggestedTokenSecretName,
+          formPendingToken.trim(),
+        );
+        resolvedTokenSecretId = savedSecret.id;
         await refreshSecrets();
+      } else {
+        const parsedRef = extractSecretRef(effectiveTokenRef);
+        if (parsedRef) {
+          const refKey = parsedRef.secretName.trim();
+          if (refKey) {
+            const refLower = refKey.toLowerCase();
+            let matched = secrets.find(
+              (s) => s.id === refKey || s.name.toLowerCase() === refLower,
+            );
+            if (!matched) {
+              try {
+                const latestSecrets = await listSecrets();
+                if (Array.isArray(latestSecrets)) {
+                  setSecrets(latestSecrets);
+                  matched = latestSecrets.find(
+                    (s) =>
+                      s.id === refKey || s.name.toLowerCase() === refLower,
+                  );
+                }
+              } catch {
+                // Fall back to refKey; backend also resolves secret names
+              }
+            }
+            resolvedTokenSecretId = matched ? matched.id : refKey;
+          }
+        }
       }
 
-      const parsedRef = extractSecretRef(effectiveTokenRef);
-      if (parsedRef) {
-        const matched = secrets.find((s) => s.name === parsedRef.secretName);
-        resolvedTokenSecretId = matched ? matched.id : parsedRef.secretName;
-      }
+      const normalizedDefaultProjectId = formDefaultProjectId.trim() || null;
+      const normalizedDefaultAgentId = formDefaultAgentId.trim() || null;
 
       const configJson = withConnectorConfig(
         editingConnector?.configJson ?? "{}",
@@ -663,8 +690,8 @@ export default function ConnectorsSettingsPanel() {
           name: trimmedName,
           enabled: formEnabled,
           tokenSecretId: resolvedTokenSecretId,
-          defaultProjectId: formDefaultProjectId || null,
-          defaultAgentConnectionId: formDefaultAgentId || null,
+          defaultProjectId: normalizedDefaultProjectId,
+          defaultAgentConnectionId: normalizedDefaultAgentId,
           permissionPolicy: formPermissionPolicy,
           mirrorDesktopUpdates: formMirrorDesktop,
           forwardAllNotifications: formForwardAll,
@@ -676,8 +703,8 @@ export default function ConnectorsSettingsPanel() {
           name: trimmedName,
           enabled: formEnabled,
           tokenSecretId: resolvedTokenSecretId,
-          defaultProjectId: formDefaultProjectId || null,
-          defaultAgentConnectionId: formDefaultAgentId || null,
+          defaultProjectId: normalizedDefaultProjectId,
+          defaultAgentConnectionId: normalizedDefaultAgentId,
           permissionPolicy: formPermissionPolicy,
           mirrorDesktopUpdates: formMirrorDesktop,
           forwardAllNotifications: formForwardAll,
