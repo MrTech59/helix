@@ -119,12 +119,15 @@ import TeamworkDagGraph, {
   computeDagStages,
 } from "./teamwork/TeamworkDagGraph";
 import TeamworkDrawer from "./teamwork/TeamworkDrawer";
+import { buildTimelineMessagesWithTeamworkPrompt } from "./teamwork/TeamworkGoalPrompt";
 import TeamworkMissionCard, {
   computeTeamworkCardInsertIndex,
 } from "./teamwork/TeamworkMissionCard";
+import TeamworkRunDurationBadge from "./teamwork/TeamworkRunDurationBadge";
 import TeamworkSetupPanel, {
   getRoleVisualMeta,
 } from "./teamwork/TeamworkSetupPanel";
+import { formatWorktreeMergeError } from "./teamwork/useWorktreeMergeState";
 import AgentConnectionPanel from "./AgentConnectionPanel";
 import UnifiedModelPicker from "./UnifiedModelPicker";
 import BrowserPanel, {
@@ -229,6 +232,11 @@ import {
   type SidePanelTabId,
 } from "../utils/sessionSidePanelState";
 import {
+  getSessionTeamworkCanvasTab,
+  setSessionTeamworkCanvasTab,
+  type TeamworkCanvasTab,
+} from "../utils/sessionTeamworkViewState";
+import {
   computeMessageDurationMs,
   formatElapsedDuration,
   formatResponseDuration,
@@ -269,9 +277,13 @@ import {
   enqueuePendingMessage,
   getPendingQueueState,
   removePendingMessage,
+  replacePendingQueueState,
   setPendingPriorityMessage,
   setPendingQueuePaused,
   usePendingMessages,
+  type PendingMessageInput,
+  type PendingMessagesUpdatedEvent,
+  type PendingQueueState,
 } from "../utils/pendingMessages";
 import { appendConsoleEntry } from "../utils/consoleEntries";
 import { extractDroppedFiles, hasDraggedFiles } from "../utils/fileDrop";
@@ -348,11 +360,15 @@ import {
   createTeamPreset,
   deleteTeamPreset,
   deleteTeamworkTask,
+  enqueuePendingMessage as apiEnqueuePendingMessage,
   forkSession,
   generateSessionHandoffSummary,
+  getPendingMessages,
   getProject,
   getPullRequestCheckFeedback,
   getPullRequestReviewThreads,
+  getSession,
+  getSessionGitBranch,
   getSessionGitDiff,
   getSessionLiveState,
   getSessionStats,
@@ -377,12 +393,15 @@ import {
   probeWorkerAgentConfigOptions,
   probeWorkerNode,
   refineTeamworkPlan,
+  removePendingMessage as apiRemovePendingMessage,
   respondPermission,
   resumeTeamworkRun,
   retainMemory,
   retryTeamworkTask,
+  sendPendingMessageNow as apiSendPendingMessageNow,
   sendPrompt,
   sessionSupportsImages,
+  setPendingQueuePaused as apiSetPendingQueuePaused,
   setSessionConfigOption,
   skipTeamworkTask,
   switchSessionContext,
@@ -395,6 +414,16 @@ import {
   updateTeamworkTask,
   upsertTeamworkTask,
 } from "../api";
+
+function isPendingQueueStateResponse(
+  value: unknown,
+): value is PendingQueueState {
+  return (
+    Boolean(value) &&
+    typeof value === "object" &&
+    Array.isArray((value as PendingQueueState).items)
+  );
+}
 
 function parseMcpIdList(raw?: string | null): string[] | null {
   if (raw === undefined || raw === null) return null;
@@ -507,6 +536,7 @@ interface SessionViewProps {
   onOpenSettingsTab?: (tab: "macros" | "skills") => void;
   onOpenSession?: (sessionId: string) => void;
   onOpenPullRequest?: (link: import("../types").SessionSourceControlLink) => void;
+  onOpenIssue?: (link: import("../types").SessionSourceControlLink) => void;
   onTeamworkStarted?: () => void;
   onDraftActivity?: () => void;
   onRegisterControlHandle?: (
@@ -791,6 +821,7 @@ export default function SessionView({
   onOpenSettingsTab,
   onOpenSession,
   onOpenPullRequest,
+  onOpenIssue,
   onTeamworkStarted,
   onDraftActivity,
   onRegisterControlHandle,
@@ -905,6 +936,105 @@ export default function SessionView({
     () => {},
   );
   const [teamworkRunsLoaded, setTeamworkRunsLoaded] = useState(false);
+  const [parentTeamworkContext, setParentTeamworkContext] = useState<{
+    parentSessionId: string;
+    parentSessionTitle: string | null;
+    run: TeamworkRun | null;
+    task: TeamworkTask | null;
+    loaded: boolean;
+  } | null>(null);
+
+  const cachedParentSessionTitle = session.parent_session_id
+    ? (resumableSessions.find((s) => s.id === session.parent_session_id)?.title ??
+      null)
+    : null;
+
+  useEffect(() => {
+    const parentId = session.parent_session_id ?? null;
+    if (!parentId) {
+      setParentTeamworkContext(null);
+      return;
+    }
+
+    let active = true;
+    setParentTeamworkContext((prev) =>
+      prev && prev.parentSessionId === parentId
+        ? {
+            ...prev,
+            parentSessionTitle:
+              prev.parentSessionTitle ?? cachedParentSessionTitle,
+          }
+        : {
+            parentSessionId: parentId,
+            parentSessionTitle: cachedParentSessionTitle,
+            run: null,
+            task: null,
+            loaded: false,
+          },
+    );
+
+    const parentSessionPromise =
+      cachedParentSessionTitle || typeof getSession !== "function"
+        ? Promise.resolve<Session | null>(null)
+        : Promise.resolve(getSession(parentId)).catch(() => null);
+
+    const parentRunsPromise =
+      typeof listTeamworkRunsForSession === "function"
+        ? Promise.resolve(listTeamworkRunsForSession(parentId)).catch(
+            () => [] as TeamworkRun[],
+          )
+        : Promise.resolve([] as TeamworkRun[]);
+
+    void Promise.all([parentSessionPromise, parentRunsPromise])
+      .then(async ([parentSess, runs]) => {
+        if (!active) return;
+        const resolvedTitle =
+          parentSess?.title ?? cachedParentSessionTitle ?? null;
+        let matchedRun: TeamworkRun | null = null;
+        let matchedTask: TeamworkTask | null = null;
+
+        if (Array.isArray(runs) && runs.length > 0) {
+          matchedRun = runs[0];
+          if (typeof getTeamworkRunSnapshot === "function") {
+            for (const run of runs.slice(0, 3)) {
+              try {
+                const snap = await getTeamworkRunSnapshot(run.id);
+                if (!active) return;
+                const foundTask = snap?.tasks?.find(
+                  (t) => t.worker_session_id === session.id,
+                );
+                if (foundTask) {
+                  matchedRun = snap.run ?? run;
+                  matchedTask = foundTask;
+                  break;
+                }
+              } catch {
+                // ignore snapshot lookup errors for individual runs
+              }
+            }
+          }
+        }
+
+        if (!active) return;
+        setParentTeamworkContext({
+          parentSessionId: parentId,
+          parentSessionTitle: resolvedTitle,
+          run: matchedRun,
+          task: matchedTask,
+          loaded: true,
+        });
+      })
+      .catch(() => {
+        if (!active) return;
+        setParentTeamworkContext((prev) =>
+          prev ? { ...prev, loaded: true } : null,
+        );
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [session.id, session.parent_session_id, cachedParentSessionTitle]);
   const [elapsedMs, setElapsedMs] = useState(0);
   const turnStartedAtRef = useRef<number | null>(null);
   const [responseDurations, setResponseDurations] = useState<
@@ -940,6 +1070,11 @@ export default function SessionView({
     seenToolIds: new Set(),
   });
   const isLocalSendInFlightRef = useRef(false);
+  const [isLocalSendInFlight, setIsLocalSendInFlight] = useState(false);
+  const [liveStateHydratedSessionId, setLiveStateHydratedSessionId] = useState<
+    string | null
+  >(null);
+  const backendPendingQueueActiveRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [showAgents, setShowAgents] = useState(false);
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
@@ -994,6 +1129,60 @@ export default function SessionView({
   const [switchingProject, setSwitchingProject] = useState(false);
   const [switchingBranch, setSwitchingBranch] = useState(false);
   const [branchSwitchError, setBranchSwitchError] = useState<string | null>(null);
+  const [liveGitBranch, setLiveGitBranch] = useState<string | null>(
+    () => session.worktree_branch ?? null,
+  );
+  const [liveGitBranchLoadedForSessionId, setLiveGitBranchLoadedForSessionId] =
+    useState<string | null>(null);
+  const gitBranchFetchSeqRef = useRef(0);
+
+  const refreshSessionGitBranch = useCallback(
+    async (targetSessionId: string = session.id): Promise<string | null> => {
+      if (typeof getSessionGitBranch !== "function") {
+        return null;
+      }
+      const seq = ++gitBranchFetchSeqRef.current;
+      try {
+        const branch = await getSessionGitBranch(targetSessionId);
+        if (
+          !mountedRef.current ||
+          seq !== gitBranchFetchSeqRef.current ||
+          sessionIdRef.current !== targetSessionId
+        ) {
+          return null;
+        }
+        const normalized =
+          typeof branch === "string" && branch.trim().length > 0
+            ? branch.trim()
+            : null;
+        setLiveGitBranch(normalized);
+        setLiveGitBranchLoadedForSessionId(targetSessionId);
+        return normalized;
+      } catch {
+        return null;
+      }
+    },
+    [session.id],
+  );
+  const refreshSessionGitBranchRef = useRef(refreshSessionGitBranch);
+  refreshSessionGitBranchRef.current = refreshSessionGitBranch;
+
+  useEffect(() => {
+    setLiveGitBranch(session.worktree_branch ?? null);
+    setLiveGitBranchLoadedForSessionId(null);
+    void refreshSessionGitBranch(session.id);
+    return () => {
+      gitBranchFetchSeqRef.current += 1;
+    };
+  }, [
+    session.id,
+    session.project_id,
+    session.worktree_path,
+    session.worktree_branch,
+    session.worker_node_id,
+    session.remote_working_dir,
+    refreshSessionGitBranch,
+  ]);
   const [configOptions, setConfigOptions] = useState<SessionConfigOption[]>([]);
   const [supportsImages, setSupportsImages] = useState(true);
   const [isConnectingAgent, setIsConnectingAgent] = useState(false);
@@ -1159,6 +1348,7 @@ export default function SessionView({
         const res = event.payload;
         if (!res?.checkpoint || res.checkpoint.sessionId !== session.id) return;
         void refreshWorktreeState();
+        void refreshSessionGitBranchRef.current(session.id);
       },
     );
     cpRestoredPromise?.then((fn) => {
@@ -1425,9 +1615,14 @@ export default function SessionView({
   const [focusedTeamworkRoleIdx, setFocusedTeamworkRoleIdx] = useState<
     number | null
   >(null);
-  const [teamworkCanvasTab, setTeamworkCanvasTab] = useState<"chat" | "dag">(
-    "chat",
+  const teamworkCanvasTabSessionIdRef = useRef(session.id);
+  const [teamworkCanvasTab, setTeamworkCanvasTab] = useState<TeamworkCanvasTab>(
+    () => getSessionTeamworkCanvasTab(session.id) ?? "chat",
   );
+  useEffect(() => {
+    if (teamworkCanvasTabSessionIdRef.current !== session.id) return;
+    setSessionTeamworkCanvasTab(session.id, teamworkCanvasTab);
+  }, [session.id, teamworkCanvasTab]);
   const isCenteredEmptyChat =
     messages.length === 0 &&
     !isLoading &&
@@ -1443,6 +1638,65 @@ export default function SessionView({
   const [selectedWorkerTaskId, setSelectedWorkerTaskId] = useState<
     string | null
   >(null);
+  const [mergingTaskIds, setMergingTaskIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const mergingTaskIdsRef = useRef<Set<string>>(new Set());
+  const [mergeErrorsByTaskId, setMergeErrorsByTaskId] = useState<
+    Record<string, string>
+  >({});
+
+  useEffect(() => {
+    mergingTaskIdsRef.current.clear();
+    setMergingTaskIds(new Set());
+    setMergeErrorsByTaskId({});
+  }, [activeTeamworkRun?.id]);
+
+  const handleMergeWorktree = useCallback(
+    async (taskId: string) => {
+      if (mergingTaskIdsRef.current.has(taskId)) return;
+      mergingTaskIdsRef.current.add(taskId);
+      setMergingTaskIds(new Set(mergingTaskIdsRef.current));
+      setMergeErrorsByTaskId((prev) => {
+        if (!(taskId in prev)) return prev;
+        const next = { ...prev };
+        delete next[taskId];
+        return next;
+      });
+      try {
+        const updated = await mergeTeamworkTaskWorktree(taskId);
+        if (updated) {
+          setTeamworkTasks((prev) =>
+            prev.map((t) => (t.id === updated.id ? updated : t)),
+          );
+        }
+        const runId = updated?.run_id ?? activeTeamworkRun?.id;
+        if (runId) {
+          try {
+            const snap = await getTeamworkRunSnapshot?.(runId);
+            if (snap) {
+              setActiveTeamworkRun(snap.run);
+              setTeamworkTasks(snap.tasks);
+              setTeamworkNotes(snap.notes);
+              setTeamworkStats(snap.stats ?? null);
+              setTeamworkArtifacts(snap.artifacts ?? []);
+            }
+          } catch {
+            // ignore transient snapshot refresh errors after successful merge
+          }
+        }
+        void refreshSessionGitBranchRef.current(sessionIdRef.current);
+      } catch (e) {
+        const message = formatWorktreeMergeError(e);
+        setMergeErrorsByTaskId((prev) => ({ ...prev, [taskId]: message }));
+        setError(message);
+      } finally {
+        mergingTaskIdsRef.current.delete(taskId);
+        setMergingTaskIds(new Set(mergingTaskIdsRef.current));
+      }
+    },
+    [activeTeamworkRun?.id],
+  );
 
   const handleResumeTeamworkRun = useCallback(async (runId: string) => {
     try {
@@ -2035,8 +2289,11 @@ export default function SessionView({
     setPerfContext(`chat:${session.id} (${session.title})`);
     let active = true;
     let liveStatsUpdated = false;
+    backendPendingQueueActiveRef.current = false;
+    setLiveStateHydratedSessionId(null);
     setInputState(getSessionDraft(session.id));
     setAttachmentsState(getSessionDraftAttachments(session.id));
+    setError(null);
     setDiffComments([]);
     setResponseDurations({});
     setPlanEntries([]);
@@ -2069,7 +2326,9 @@ export default function SessionView({
         setAcpLogs(liveState.acpLogs);
       }
       if (liveState?.isRunning) {
+        isLoadingRef.current = true;
         setIsLoading(true);
+        setError(null);
         setStreamingThought(liveState.streamingThought ?? "");
         const hydratedTools = liveState.toolCalls ?? [];
         setToolCalls(hydratedTools);
@@ -2124,6 +2383,7 @@ export default function SessionView({
           setPendingPermissions([]);
         }
         if (!isLocalSendInFlightRef.current) {
+          isLoadingRef.current = false;
           setIsLoading(false);
           setStreamingThought("");
           setLiveActivityPhase("working");
@@ -2135,9 +2395,23 @@ export default function SessionView({
       }
     };
 
+    const hydratePendingMessages = async () => {
+      try {
+        const pendingState = await getPendingMessages?.(session.id);
+        if (!active) return;
+        if (isPendingQueueStateResponse(pendingState)) {
+          backendPendingQueueActiveRef.current = true;
+          replacePendingQueueState(session.id, pendingState);
+        }
+      } catch {
+        // Keep local fallback queue when backend RPC is unavailable
+      }
+    };
+
     const syncSessionState = async () => {
       try {
         await loadMessages();
+        await hydratePendingMessages();
         const runs = await listTeamworkRunsForSession?.(session.id);
         if (active && Array.isArray(runs) && runs.length > 0) {
           const latest = runs[0];
@@ -2158,24 +2432,34 @@ export default function SessionView({
         }
         const live = await getSessionLiveState?.(session.id);
         applyHydratedLiveState(live);
+        if (active) {
+          setLiveStateHydratedSessionId(session.id);
+        }
       } catch {
         // ignore transient sync failures
       }
     };
 
-    void loadMessages()
-      .then(() => getSessionLiveState?.(session.id))
-      .then((live) => {
-        if (
-          live?.isRunning ||
-          (live?.pendingPermissions?.length ?? 0) > 0 ||
-          (live?.consoleEntries?.length ?? 0) > 0 ||
-          (live?.acpLogs?.length ?? 0) > 0
-        ) {
-          applyHydratedLiveState(live);
-        }
-      })
-      .catch(() => {});
+    void Promise.all([
+      loadMessages()
+        .then(() => getSessionLiveState?.(session.id))
+        .then((live) => {
+          if (
+            live?.isRunning ||
+            (live?.pendingPermissions?.length ?? 0) > 0 ||
+            (live?.consoleEntries?.length ?? 0) > 0 ||
+            (live?.acpLogs?.length ?? 0) > 0
+          ) {
+            applyHydratedLiveState(live);
+          }
+        })
+        .catch(() => {}),
+      hydratePendingMessages(),
+    ]).finally(() => {
+      if (active) {
+        setLiveStateHydratedSessionId(session.id);
+      }
+    });
     loadAgents();
     setSessionStats(createEmptySessionStats());
     getSessionStats(session.id)
@@ -2234,11 +2518,13 @@ export default function SessionView({
     let unlistenNativeAgentOpen: UnlistenFn | undefined;
     let unlistenConnected: UnlistenFn | undefined;
     let unlistenReconnect: UnlistenFn | undefined;
+    let unlistenPendingMessages: UnlistenFn | undefined;
 
     const syncRemoteTurnStart = () => {
       if (isLoadingRef.current || isLocalSendInFlightRef.current) return;
       isLoadingRef.current = true;
       setIsLoading(true);
+      setError(null);
       void listMessagesForSession(session.id)
         .then((data) => {
           if (!active) return;
@@ -2458,6 +2744,7 @@ export default function SessionView({
         setError(event.payload.message ?? "Agent error");
         isLoadingRef.current = false;
         setIsLoading(false);
+        void refreshSessionGitBranchRef.current(session.id);
         if (!isLocalSendInFlightRef.current) {
           void loadMessages();
           setToolCalls([]);
@@ -2466,15 +2753,17 @@ export default function SessionView({
           setPlanEntries([]);
           setStreamingThought("");
           setLiveActivityPhase("working");
-          const q = getPendingQueueState(session.id);
-          if (q.priorityId) {
-            queueMicrotask(() => {
-              if (active && sessionIdRef.current === session.id) {
-                drainPendingRef.current({ allowAutoDrain: false });
-              }
-            });
-          } else if (q.items.length > 0) {
-            setPendingQueuePaused(session.id, true);
+          if (!backendPendingQueueActiveRef.current) {
+            const q = getPendingQueueState(session.id);
+            if (q.priorityId) {
+              queueMicrotask(() => {
+                if (active && sessionIdRef.current === session.id) {
+                  drainPendingRef.current({ allowAutoDrain: false });
+                }
+              });
+            } else if (q.items.length > 0) {
+              setPendingQueuePaused(session.id, true);
+            }
           }
         }
       } else if (event.payload.type === "stop" || event.payload.type === "done") {
@@ -2538,6 +2827,7 @@ export default function SessionView({
         }
         isLoadingRef.current = false;
         setIsLoading(false);
+        void refreshSessionGitBranchRef.current(session.id);
         if (!isLocalSendInFlightRef.current) {
           setToolCalls([]);
           setLiveSubagents([]);
@@ -2546,7 +2836,11 @@ export default function SessionView({
           setStreamingThought("");
           setLiveActivityPhase("working");
           void loadMessages().finally(() => {
-            if (active && sessionIdRef.current === session.id) {
+            if (
+              active &&
+              sessionIdRef.current === session.id &&
+              !backendPendingQueueActiveRef.current
+            ) {
               drainPendingRef.current({ allowAutoDrain: true });
             }
           });
@@ -2557,6 +2851,32 @@ export default function SessionView({
         fn();
       } else {
         unlistenPrompt = fn;
+      }
+    });
+
+    listen<PendingMessagesUpdatedEvent>("pending-messages-updated", (event) => {
+      const payload = event.payload;
+      if (!payload || payload.sessionId !== session.id) return;
+      backendPendingQueueActiveRef.current = true;
+      replacePendingQueueState(session.id, {
+        items: payload.items,
+        paused: payload.paused,
+        priorityId: payload.priorityId,
+      });
+      if (payload.dispatched) {
+        setError(null);
+        setPendingCancelError(null);
+        if (sendNowWatchdogRef.current) {
+          clearTimeout(sendNowWatchdogRef.current);
+          sendNowWatchdogRef.current = null;
+        }
+        void loadMessages();
+      }
+    }).then((fn) => {
+      if (!active) {
+        fn();
+      } else {
+        unlistenPendingMessages = fn;
       }
     });
 
@@ -2721,7 +3041,18 @@ export default function SessionView({
 
     listen<TeamworkRun>("teamwork:run_updated", (event) => {
       const run = event.payload;
-      if (!run || run.session_id !== session.id) return;
+      if (!run) return;
+      if (
+        session.parent_session_id &&
+        run.session_id === session.parent_session_id
+      ) {
+        setParentTeamworkContext((prev) =>
+          prev && prev.parentSessionId === run.session_id
+            ? { ...prev, run }
+            : prev,
+        );
+      }
+      if (run.session_id !== session.id) return;
       setActiveTeamworkRun(run);
       if (
         run.status === "synthesizing" ||
@@ -2751,6 +3082,11 @@ export default function SessionView({
     listen<TeamworkTask>("teamwork:task_updated", (event) => {
       const task = event.payload;
       if (!task) return;
+      if (task.worker_session_id === session.id) {
+        setParentTeamworkContext((prev) =>
+          prev ? { ...prev, task } : prev,
+        );
+      }
       setTeamworkTasks((prev) => {
         const idx = prev.findIndex((t) => t.id === task.id);
         if (idx >= 0) {
@@ -2805,6 +3141,7 @@ export default function SessionView({
       if (unlistenNativeAgentOpen) unlistenNativeAgentOpen();
       if (unlistenConnected) unlistenConnected();
       if (unlistenReconnect) unlistenReconnect();
+      if (unlistenPendingMessages) unlistenPendingMessages();
       if (unlistenTeamworkRun) unlistenTeamworkRun();
       if (unlistenTeamworkTask) unlistenTeamworkTask();
       if (unlistenTeamworkNote) unlistenTeamworkNote();
@@ -3050,6 +3387,7 @@ export default function SessionView({
     if (typeof getSessionGitDiff !== "function") return;
     let cancelled = false;
     setIsRefreshingDiff(true);
+    void refreshSessionGitBranchRef.current(session.id);
     Promise.resolve(getSessionGitDiff(session.id))
       .then((next) => {
         if (!cancelled && Array.isArray(next)) {
@@ -3373,6 +3711,7 @@ export default function SessionView({
       setProjectGitBranches(updatedBranches);
       hasManualWorktreeChoiceRef.current = true;
       setPendingWorktree(false);
+      void refreshSessionGitBranch(session.id);
     } catch (e) {
       setBranchSwitchError(String(e));
     } finally {
@@ -3488,6 +3827,8 @@ export default function SessionView({
     | string
     | {
         text: string;
+        persistedUserContent?: string | null;
+        promptText?: string | null;
         attachments: PromptAttachment[];
         quotedSnippets: string[];
         browserComments: BrowserElementComment[];
@@ -3937,6 +4278,60 @@ export default function SessionView({
       }
     }
 
+    const quoteBlock = pendingQuotes.map((q) => `> ${q}`).join("\n\n");
+    const combinedText = quoteBlock
+      ? text
+        ? `${quoteBlock}\n\n${text}`
+        : quoteBlock
+      : text;
+
+    const browserCommentsForAgent = formatBrowserCommentsForAgent(
+      pendingBrowserComments,
+    );
+    const diffCommentsForAgent = formatDiffCommentsForAgent(pendingDiffComments);
+    const commentsForAgent = [browserCommentsForAgent, diffCommentsForAgent]
+      .filter(Boolean)
+      .join("\n\n");
+    let promptTextForAgent =
+      fromQueue &&
+      typeof payloadOverride?.promptText === "string" &&
+      payloadOverride.promptText.length > 0
+        ? payloadOverride.promptText
+        : commentsForAgent
+          ? combinedText
+            ? `${commentsForAgent}\n\n${combinedText}`
+            : commentsForAgent
+          : combinedText;
+
+    const displayCombinedText = quoteBlock
+      ? displayTextAfterMacros
+        ? `${quoteBlock}\n\n${displayTextAfterMacros}`
+        : quoteBlock
+      : displayTextAfterMacros;
+
+    const displayText =
+      displayCombinedText ||
+      pendingAttachments
+        .map((a) =>
+          isImageAttachment(a)
+            ? `[Image: ${a.name ?? a.mimeType}]`
+            : `[File: ${a.name ?? a.mimeType}]`,
+        )
+        .join(" ");
+
+    const persistedUserContent =
+      fromQueue &&
+      typeof payloadOverride?.persistedUserContent === "string" &&
+      payloadOverride.persistedUserContent.length > 0
+        ? payloadOverride.persistedUserContent
+        : encodeBrowserCommentsForMessage(
+            pendingBrowserComments,
+            encodeDiffCommentsForMessage(
+              pendingDiffComments,
+              encodeChatBadgesForMessage(sentChatBadges, displayText),
+            ),
+          );
+
     const isTeamworkPlanningOrSynthesizing = Boolean(
       activeTeamworkRun &&
         (activeTeamworkRun.status === "planning" ||
@@ -3948,13 +4343,16 @@ export default function SessionView({
       !fromQueue &&
       !isTeamworkPlanningOrSynthesizing
     ) {
-      enqueuePendingMessage(session.id, {
+      const queueSessionId = session.id;
+      const queueInput: PendingMessageInput = {
         text,
+        persistedUserContent,
+        promptText: promptTextForAgent,
         attachments: pendingAttachments,
         quotedSnippets: pendingQuotes,
         browserComments: pendingBrowserComments,
         diffComments: pendingDiffComments,
-      });
+      };
       if (!usingOverride) {
         setInput("");
         setAttachments([]);
@@ -3969,10 +4367,24 @@ export default function SessionView({
         setMentionDismissed(false);
       }
       setError(null);
+      try {
+        const nextState = await apiEnqueuePendingMessage?.(
+          queueSessionId,
+          queueInput,
+        );
+        if (isPendingQueueStateResponse(nextState)) {
+          backendPendingQueueActiveRef.current = true;
+          replacePendingQueueState(queueSessionId, nextState);
+          return;
+        }
+      } catch {
+        // Fall back to local store when backend RPC is unavailable
+      }
+      enqueuePendingMessage(queueSessionId, queueInput);
       return;
     }
 
-    if (!fromQueue) {
+    if (!fromQueue && !backendPendingQueueActiveRef.current) {
       setPendingQueuePaused(session.id, false);
     }
 
@@ -4065,6 +4477,7 @@ export default function SessionView({
       setShowTeamworkSetup(false);
       setTeamworkDrawerTab("board");
       setShowTeamworkDrawer(true);
+      void loadMessages();
       scrollToBottomInstant();
     };
 
@@ -4088,25 +4501,6 @@ export default function SessionView({
       return;
     }
 
-    const quoteBlock = pendingQuotes.map((q) => `> ${q}`).join("\n\n");
-    const combinedText = quoteBlock
-      ? text
-        ? `${quoteBlock}\n\n${text}`
-        : quoteBlock
-      : text;
-
-    const browserCommentsForAgent = formatBrowserCommentsForAgent(
-      pendingBrowserComments,
-    );
-    const diffCommentsForAgent = formatDiffCommentsForAgent(pendingDiffComments);
-    const commentsForAgent = [browserCommentsForAgent, diffCommentsForAgent]
-      .filter(Boolean)
-      .join("\n\n");
-    let promptTextForAgent = commentsForAgent
-      ? combinedText
-        ? `${commentsForAgent}\n\n${combinedText}`
-        : commentsForAgent
-      : combinedText;
     const browseMatch = text.match(/^\/(helix:browse|browse)(?:\s+(.+))?$/i);
     if (browseMatch) {
       const cmdName = browseMatch[1].toLowerCase();
@@ -4143,22 +4537,6 @@ export default function SessionView({
       promptTextForAgent = `Context from the parent conversation "${pendingParentContext.title}" (read-only background for this side question):\n\n${pendingParentContext.context}\n\nSide question:\n${promptTextForAgent}`;
       setPendingParentContext(null);
     }
-
-    const displayCombinedText = quoteBlock
-      ? displayTextAfterMacros
-        ? `${quoteBlock}\n\n${displayTextAfterMacros}`
-        : quoteBlock
-      : displayTextAfterMacros;
-
-    const displayText =
-      displayCombinedText ||
-      pendingAttachments
-        .map((a) =>
-          isImageAttachment(a)
-            ? `[Image: ${a.name ?? a.mimeType}]`
-            : `[File: ${a.name ?? a.mimeType}]`,
-        )
-        .join(" ");
 
     if (
       activeTeamworkRun &&
@@ -4198,16 +4576,9 @@ export default function SessionView({
       return;
     }
 
-    const persistedUserContent = encodeBrowserCommentsForMessage(
-      pendingBrowserComments,
-      encodeDiffCommentsForMessage(
-        pendingDiffComments,
-        encodeChatBadgesForMessage(sentChatBadges, displayText),
-      ),
-    );
-
     const turnSessionId = session.id;
     isLocalSendInFlightRef.current = true;
+    setIsLocalSendInFlight(true);
     let startedPromptTurn = false;
     let keepLoadingAfterDrop = false;
     let turnErrored = false;
@@ -4237,6 +4608,7 @@ export default function SessionView({
         const wtSession = await createSessionWorktree(turnSessionId);
         onSessionUpdated?.(wtSession);
         setPendingWorktree(false);
+        void refreshSessionGitBranch(wtSession.id);
       }
       if (pendingAttachments.length > 0) {
         await createMessage(
@@ -4369,23 +4741,27 @@ export default function SessionView({
       }
     } finally {
       isLocalSendInFlightRef.current = false;
+      setIsLocalSendInFlight(false);
       if (startedPromptTurn && !keepLoadingAfterDrop) {
         isLoadingRef.current = false;
         setIsLoading(false);
         setPendingPermissions([]);
-        if (turnErrored) {
-          const q = getPendingQueueState(turnSessionId);
-          if (!q.priorityId && q.items.length > 0) {
-            setPendingQueuePaused(turnSessionId, true);
-          }
-        }
-        if (mountedRef.current && sessionIdRef.current === turnSessionId) {
-          const allowAutoDrain = !turnErrored;
-          queueMicrotask(() => {
-            if (mountedRef.current && sessionIdRef.current === turnSessionId) {
-              drainPendingRef.current({ allowAutoDrain });
+        void refreshSessionGitBranch(turnSessionId);
+        if (!backendPendingQueueActiveRef.current) {
+          if (turnErrored) {
+            const q = getPendingQueueState(turnSessionId);
+            if (!q.priorityId && q.items.length > 0) {
+              setPendingQueuePaused(turnSessionId, true);
             }
-          });
+          }
+          if (mountedRef.current && sessionIdRef.current === turnSessionId) {
+            const allowAutoDrain = !turnErrored;
+            queueMicrotask(() => {
+              if (mountedRef.current && sessionIdRef.current === turnSessionId) {
+                drainPendingRef.current({ allowAutoDrain });
+              }
+            });
+          }
         }
       }
     }
@@ -4393,11 +4769,15 @@ export default function SessionView({
 
   drainPendingRef.current = ({ allowAutoDrain }) => {
     if (!mountedRef.current) return;
+    if (backendPendingQueueActiveRef.current) return;
     if (isLoadingRef.current || isLocalSendInFlightRef.current) return;
+    if (isConnectingAgent) return;
     const next = dequeueNextPendingMessage(session.id, { allowAutoDrain });
     if (!next) return;
     void send({
       text: next.text,
+      persistedUserContent: next.persistedUserContent ?? undefined,
+      promptText: next.promptText ?? undefined,
       attachments: next.attachments,
       quotedSnippets: next.quotedSnippets,
       browserComments: next.browserComments,
@@ -4406,14 +4786,85 @@ export default function SessionView({
     });
   };
 
-  const handleRemovePending = (id: string) => {
-    removePendingMessage(session.id, id);
+  useEffect(() => {
+    if (backendPendingQueueActiveRef.current) return;
+    if (liveStateHydratedSessionId !== session.id) return;
+    if (isLoading || isLocalSendInFlight || isConnectingAgent) return;
+    if (pendingCancelError) return;
+    if (pendingQueue.items.length === 0) return;
+    if (pendingQueue.paused && !pendingQueue.priorityId) return;
+
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      if (!mountedRef.current || sessionIdRef.current !== session.id) return;
+      if (backendPendingQueueActiveRef.current) return;
+      drainPendingRef.current({ allowAutoDrain: !pendingQueue.paused });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    session.id,
+    liveStateHydratedSessionId,
+    isLoading,
+    isLocalSendInFlight,
+    isConnectingAgent,
+    pendingCancelError,
+    pendingQueue.items.length,
+    pendingQueue.paused,
+    pendingQueue.priorityId,
+  ]);
+
+  const handleRemovePending = async (id: string) => {
+    const removeSessionId = session.id;
+    try {
+      const nextState = await apiRemovePendingMessage?.(removeSessionId, id);
+      if (isPendingQueueStateResponse(nextState)) {
+        backendPendingQueueActiveRef.current = true;
+        replacePendingQueueState(removeSessionId, nextState);
+        return;
+      }
+    } catch {
+      if (backendPendingQueueActiveRef.current) {
+        return;
+      }
+    }
+    removePendingMessage(removeSessionId, id);
   };
 
   const handleSendNow = async (id: string) => {
     if (isConnectingAgent) return;
     const sendNowSessionId = session.id;
+    setError(null);
     setPendingCancelError(null);
+    try {
+      const nextState = await apiSendPendingMessageNow?.(sendNowSessionId, id);
+      if (isPendingQueueStateResponse(nextState)) {
+        backendPendingQueueActiveRef.current = true;
+        replacePendingQueueState(sendNowSessionId, nextState);
+        return;
+      }
+    } catch (e) {
+      if (backendPendingQueueActiveRef.current) {
+        const errMsg = e instanceof Error ? e.message : String(e);
+        setPendingCancelError(errMsg);
+        setError(errMsg);
+        try {
+          const refreshed = await getPendingMessages?.(sendNowSessionId);
+          if (
+            mountedRef.current &&
+            sessionIdRef.current === sendNowSessionId &&
+            isPendingQueueStateResponse(refreshed)
+          ) {
+            replacePendingQueueState(sendNowSessionId, refreshed);
+          }
+        } catch {
+          setPendingPriorityMessage(sendNowSessionId, null);
+        }
+        return;
+      }
+    }
     const currentlyBusy =
       isLoadingRef.current || isLocalSendInFlightRef.current;
     if (!currentlyBusy) {
@@ -4421,6 +4872,8 @@ export default function SessionView({
       if (next) {
         void send({
           text: next.text,
+          persistedUserContent: next.persistedUserContent ?? undefined,
+          promptText: next.promptText ?? undefined,
           attachments: next.attachments,
           quotedSnippets: next.quotedSnippets,
           browserComments: next.browserComments,
@@ -4528,12 +4981,26 @@ export default function SessionView({
 
   const handleStop = async () => {
     const stopSessionId = session.id;
-    setPendingQueuePaused(stopSessionId, true);
-    setPendingPriorityMessage(stopSessionId, null);
     setPendingCancelError(null);
     if (sendNowWatchdogRef.current) {
       clearTimeout(sendNowWatchdogRef.current);
       sendNowWatchdogRef.current = null;
+    }
+    if (backendPendingQueueActiveRef.current) {
+      try {
+        const pausedState = await apiSetPendingQueuePaused?.(
+          stopSessionId,
+          true,
+        );
+        if (isPendingQueueStateResponse(pausedState)) {
+          replacePendingQueueState(stopSessionId, pausedState);
+        }
+      } catch {
+        // cancelPrompt below will also pause the backend queue
+      }
+    } else {
+      setPendingQueuePaused(stopSessionId, true);
+      setPendingPriorityMessage(stopSessionId, null);
     }
     try {
       await cancelPrompt(stopSessionId);
@@ -5697,6 +6164,10 @@ export default function SessionView({
       setSidePanelTab(savedSidePanel?.sidePanelTab ?? "launcher");
       sidePanelSessionIdRef.current = session.id;
     }
+    if (teamworkCanvasTabSessionIdRef.current !== session.id) {
+      setTeamworkCanvasTab(getSessionTeamworkCanvasTab(session.id) ?? "chat");
+      teamworkCanvasTabSessionIdRef.current = session.id;
+    }
   }, [session.id]);
 
   useEffect(() => {
@@ -6197,23 +6668,47 @@ export default function SessionView({
                   updated.remote_agent_connection_id ?? "",
                 );
                 await loadMessages();
+                void refreshSessionGitBranch(updated.id);
               }}
               compact={compact || isNarrowPane}
               openRequestToken={workerPillOpenToken}
             />
           )}
-          {session.worktree_branch && (
-            <span
-              title={`Worktree: ${session.worktree_path ?? session.worktree_branch}`}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 text-[11px] font-mono max-w-[96px] sm:max-w-[140px] truncate"
-            >
-              <GitBranch className="h-3 w-3 shrink-0" />
-              <span className="truncate">{session.worktree_branch}</span>
-            </span>
-          )}
+          {(() => {
+            const isWorktreeSession = Boolean(
+              session.worktree_path || session.worktree_branch,
+            );
+            const displayedGitBranch =
+              liveGitBranchLoadedForSessionId === session.id
+                ? liveGitBranch
+                : (session.worktree_branch ?? null);
+            if (!displayedGitBranch) return null;
+            const tooltip = isWorktreeSession
+              ? session.worktree_path
+                ? `Worktree: ${session.worktree_path} (${displayedGitBranch})`
+                : `Worktree: ${displayedGitBranch}`
+              : `Branch: ${displayedGitBranch}`;
+            return (
+              <span
+                data-testid="session-git-branch-badge"
+                data-branch-kind={isWorktreeSession ? "worktree" : "repo"}
+                title={tooltip}
+                className={cn(
+                  "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-mono max-w-[96px] sm:max-w-[140px] truncate",
+                  isWorktreeSession
+                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
+                    : "border-border bg-muted/50 text-muted-foreground",
+                )}
+              >
+                <GitBranch className="h-3 w-3 shrink-0" />
+                <span className="truncate">{displayedGitBranch}</span>
+              </span>
+            );
+          })()}
           <SessionSourceControlChips
             sessionId={session.id}
             onOpenPullRequest={onOpenPullRequest}
+            onOpenIssue={onOpenIssue}
             onFixFailingChecks={
               session.project_id
                 ? (prNum) => {
@@ -6284,6 +6779,7 @@ export default function SessionView({
                             session.id,
                           );
                           onSessionUpdated?.(updated);
+                          void refreshSessionGitBranch(updated.id);
                         } catch (err) {
                           setError(String(err));
                         } finally {
@@ -6418,6 +6914,7 @@ export default function SessionView({
                     try {
                       const updated = await createSessionWorktree(session.id);
                       onSessionUpdated?.(updated);
+                      void refreshSessionGitBranch(updated.id);
                     } catch (err) {
                       setError(String(err));
                     } finally {
@@ -6649,8 +7146,84 @@ export default function SessionView({
               onDismiss={() => setWorktreeSetupDismissed(true)}
             />
           )}
+          {session.parent_session_id && (
+            <div
+              data-testid="teamwork-child-session-banner"
+              role="region"
+              aria-label="Teamwork subtask context"
+              className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-violet-500/25 bg-violet-500/8 text-xs"
+            >
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-violet-500/15 text-violet-400 font-semibold text-[11px] shrink-0">
+                  <Users className="h-3 w-3 shrink-0" />
+                  <span>
+                    {parentTeamworkContext?.task ||
+                    parentTeamworkContext?.run ||
+                    !parentTeamworkContext?.loaded ||
+                    /^\[T\d+\]|teamwork/i.test(session.title)
+                      ? "Teamwork Subtask"
+                      : "Child Session"}
+                  </span>
+                </span>
+                {parentTeamworkContext?.task?.task_key && (
+                  <span
+                    data-testid="teamwork-child-task-key"
+                    className="px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-400 font-mono text-[10px] font-semibold shrink-0"
+                  >
+                    {parentTeamworkContext.task.task_key}
+                  </span>
+                )}
+                {parentTeamworkContext?.task?.assigned_role && (
+                  <span className="px-1.5 py-0.5 rounded bg-muted/80 text-muted-foreground text-[10px] font-medium shrink-0">
+                    {parentTeamworkContext.task.assigned_role.replace(/_/g, " ")}
+                  </span>
+                )}
+                <nav
+                  aria-label="Teamwork session breadcrumb"
+                  className="inline-flex items-center gap-1 min-w-0 text-muted-foreground"
+                >
+                  {onOpenSession ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenSession(session.parent_session_id!)}
+                      className="truncate max-w-[200px] sm:max-w-[260px] text-foreground/90 hover:text-violet-400 hover:underline font-medium transition-colors cursor-pointer"
+                      title={
+                        parentTeamworkContext?.parentSessionTitle ??
+                        "Parent Teamwork Session"
+                      }
+                    >
+                      {parentTeamworkContext?.parentSessionTitle ??
+                        "Parent Teamwork Session"}
+                    </button>
+                  ) : (
+                    <span className="truncate max-w-[200px] sm:max-w-[260px] text-foreground/90 font-medium">
+                      {parentTeamworkContext?.parentSessionTitle ??
+                        "Parent Teamwork Session"}
+                    </span>
+                  )}
+                  <ChevronRight className="h-3 w-3 shrink-0 opacity-60" />
+                  <span className="truncate max-w-[220px] sm:max-w-[320px] text-foreground">
+                    {parentTeamworkContext?.task?.title ?? session.title}
+                  </span>
+                </nav>
+              </div>
+              {onOpenSession && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  data-testid="teamwork-back-to-parent-btn"
+                  onClick={() => onOpenSession(session.parent_session_id!)}
+                  className="shrink-0 border-violet-500/35 bg-violet-500/10 hover:bg-violet-500/20 text-violet-400 hover:text-violet-300"
+                >
+                  <ArrowLeft className="h-3 w-3 mr-1" />
+                  Back to Parent Teamwork
+                </Button>
+              )}
+            </div>
+          )}
           {(teamworkEnabled || activeTeamworkRun) && (
-            <div className="shrink-0 h-10 flex items-center justify-between px-3.5 border-b border-border bg-card/30">
+            <div className="shrink-0 h-10 flex items-center justify-between gap-2 px-3.5 border-b border-border bg-card/30">
               <div
                 role="tablist"
                 aria-label="Session views"
@@ -6698,6 +7271,12 @@ export default function SessionView({
                   )}
                 </button>
               </div>
+              {activeTeamworkRun && (
+                <TeamworkRunDurationBadge
+                  run={activeTeamworkRun}
+                  compact={compact || isNarrowPane}
+                />
+              )}
             </div>
           )}
 
@@ -6747,17 +7326,9 @@ export default function SessionView({
                     setError(String(e)),
                   );
                 }}
-                onMergeWorktree={(taskId) => {
-                  void mergeTeamworkTaskWorktree(taskId)
-                    .then((updated) => {
-                      if (updated) {
-                        setTeamworkTasks((prev) =>
-                          prev.map((t) => (t.id === updated.id ? updated : t)),
-                        );
-                      }
-                    })
-                    .catch((e) => setError(String(e)));
-                }}
+                mergingTaskIds={mergingTaskIds}
+                mergeErrorsByTaskId={mergeErrorsByTaskId}
+                onMergeWorktree={handleMergeWorktree}
               />
             ) : (
               <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3 text-muted-foreground">
@@ -6988,8 +7559,12 @@ export default function SessionView({
           )
         )}
         {(() => {
-          const teamworkCardInsertIndex = computeTeamworkCardInsertIndex(
+          const timelineMessages = buildTimelineMessagesWithTeamworkPrompt(
             messages,
+            activeTeamworkRun,
+          );
+          const teamworkCardInsertIndex = computeTeamworkCardInsertIndex(
+            timelineMessages,
             activeTeamworkRun,
           );
           const teamworkMissionCardNode = activeTeamworkRun ? (
@@ -7043,28 +7618,20 @@ export default function SessionView({
               onCancel={(runId) => {
                 void cancelTeamworkRun(runId).catch((e) => setError(String(e)));
               }}
-              onMergeWorktree={(taskId) => {
-                void mergeTeamworkTaskWorktree(taskId)
-                  .then((updated) => {
-                    if (updated) {
-                      setTeamworkTasks((prev) =>
-                        prev.map((t) => (t.id === updated.id ? updated : t)),
-                      );
-                    }
-                  })
-                  .catch((e) => setError(String(e)));
-              }}
+              mergingTaskIds={mergingTaskIds}
+              mergeErrorsByTaskId={mergeErrorsByTaskId}
+              onMergeWorktree={handleMergeWorktree}
             />
           ) : null;
           const hiddenMessageCount = Math.max(
             0,
-            messages.length - visibleMessageCount,
+            timelineMessages.length - visibleMessageCount,
           );
           const visibleStartIdx = hiddenMessageCount;
           const visibleMessages =
             hiddenMessageCount > 0
-              ? messages.slice(visibleStartIdx)
-              : messages;
+              ? timelineMessages.slice(visibleStartIdx)
+              : timelineMessages;
           const handleLoadEarlierMessages = () => {
             const el = messagesContainerRef.current;
             const prevScrollHeight = el?.scrollHeight ?? 0;
@@ -7210,6 +7777,21 @@ export default function SessionView({
             const parsedHandoff = parsePersistedHandoff(msg.content);
             if (!parsedHandoff) return null;
             return <HandoffDivider key={msg.id} item={parsedHandoff} />;
+          }
+          if (msg.role === "context_reset") {
+            return (
+              <div
+                key={msg.id}
+                className="my-4 flex items-center gap-3 text-xs text-muted-foreground select-none"
+                data-testid="context-reset-divider"
+              >
+                <div className="h-px flex-1 bg-border/70" />
+                <span className="px-2.5 py-0.5 rounded-full border border-border/60 bg-muted/40">
+                  {msg.content || "Context cleared — fresh AI session"}
+                </span>
+                <div className="h-px flex-1 bg-border/70" />
+              </div>
+            );
           }
           if (msg.role === "tool") {
             return null;
@@ -7992,7 +8574,7 @@ export default function SessionView({
                   isLive={isLoading}
                 />
               )}
-              {teamworkCardInsertIndex === messages.length &&
+              {teamworkCardInsertIndex === timelineMessages.length &&
                 teamworkMissionCardNode}
             </>
           );
@@ -8141,8 +8723,19 @@ export default function SessionView({
           />
         )}
         {error && (
-          <div className="p-3 rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-100">
-            {error}
+          <div
+            role="alert"
+            className="p-3 rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-100 flex items-start justify-between gap-2"
+          >
+            <span className="min-w-0 break-words">{error}</span>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="text-red-700/80 hover:text-red-900 dark:text-red-100/80 dark:hover:text-red-50 shrink-0 mt-0.5"
+              aria-label="Dismiss error"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
         )}
         {composerNotice && (
@@ -10553,6 +11146,7 @@ export default function SessionView({
                   onRefresh={async () => {
                     if (!getSessionGitDiff) return;
                     setIsRefreshingDiff(true);
+                    void refreshSessionGitBranch(session.id);
                     try {
                       const next = await getSessionGitDiff(session.id);
                       if (Array.isArray(next)) {
@@ -10790,11 +11384,9 @@ export default function SessionView({
             onSkipTask={(taskId) => {
               void skipTeamworkTask(taskId).catch((e) => setError(String(e)));
             }}
-            onMergeWorktree={(taskId) => {
-              void mergeTeamworkTaskWorktree(taskId).catch((e) =>
-                setError(String(e)),
-              );
-            }}
+            mergingTaskIds={mergingTaskIds}
+            mergeErrorsByTaskId={mergeErrorsByTaskId}
+            onMergeWorktree={handleMergeWorktree}
             onAddNote={(runId, content) => {
               void addTeamworkNote(runId, "handoff", content).catch((e) =>
                 setError(String(e)),
@@ -11309,6 +11901,7 @@ export default function SessionView({
                     setShowTeamworkSetup(false);
                     setTeamworkDrawerTab("board");
                     setShowTeamworkDrawer(true);
+                    void loadMessages();
                     scrollToBottomInstant();
                   } catch (e) {
                     setError(String(e));

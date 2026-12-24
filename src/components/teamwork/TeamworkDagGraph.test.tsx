@@ -1,5 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import TeamworkDagGraph, { computeDagStages } from "./TeamworkDagGraph";
 import type {
   TeamworkRun,
@@ -50,6 +57,10 @@ const makeTask = (
 });
 
 describe("TeamworkDagGraph", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("groups parallel tasks into topological stages and allows inspecting workers", () => {
     const tasks = [
       makeTask("1", "T1", "implementer", []),
@@ -600,7 +611,7 @@ describe("TeamworkDagGraph", () => {
       />,
     );
 
-    const svg = container.querySelector('svg[aria-hidden="true"]');
+    const svg = container.querySelector('svg[data-testid="dag-edges-svg"][aria-hidden="true"]');
     expect(svg).not.toBeNull();
 
     const completedEdge = svg!.querySelector(
@@ -983,5 +994,445 @@ describe("TeamworkDagGraph", () => {
       maxParallelWorkers: 3,
       autoMergeWorktrees: false,
     });
+  });
+
+  it("displays live-ticking wall-clock durations for active run, parallel stage, and running task while freezing completed ones", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-24T00:02:00Z"));
+
+    const timedRun: TeamworkRun = {
+      ...run,
+      status: "running",
+      started_at: "2026-12-24T00:00:00Z",
+      completed_at: null,
+      created_at: "2026-12-24T00:00:00Z",
+      updated_at: "2026-12-24T00:01:30Z",
+    };
+
+    const t1: TeamworkTask = {
+      ...makeTask("1", "T1", "planner", [], "completed"),
+      started_at: "2026-12-24T00:00:05Z",
+      completed_at: "2026-12-24T00:00:35Z",
+    };
+    const t2: TeamworkTask = {
+      ...makeTask("2", "T2", "implementer", ["T1"], "completed"),
+      started_at: "2026-12-24T00:00:40Z",
+      completed_at: "2026-12-24T00:01:25Z",
+    };
+    const t3: TeamworkTask = {
+      ...makeTask("3", "T3", "implementer", ["T1"], "in_progress"),
+      started_at: "2026-12-24T00:01:00Z",
+      completed_at: null,
+    };
+    const t4: TeamworkTask = {
+      ...makeTask("4", "T4", "tester", ["T2", "T3"], "pending"),
+      started_at: null,
+      completed_at: null,
+    };
+
+    const { container } = render(
+      <TeamworkDagGraph
+        run={timedRun}
+        tasks={[t1, t2, t3, t4]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    // Overall run: 2m 00s live
+    expect(screen.getByTestId("dag-run-duration")).toHaveTextContent("2m 00s");
+    // Stage 1: T1 completed 30s (frozen)
+    expect(screen.getByTestId("stage-duration-1")).toHaveTextContent("30s");
+    // Stage 2: earliest start 00:00:40 -> now 00:02:00 = 1m 20s (live)
+    expect(screen.getByTestId("stage-duration-2")).toHaveTextContent("1m 20s");
+    // Stage 3: unstarted pending task -> omitted
+    expect(screen.queryByTestId("stage-duration-3")).toBeNull();
+
+    const cardFor = (key: string) =>
+      container.querySelector(`[data-task-key="${key}"]`) as HTMLElement;
+
+    expect(
+      within(cardFor("T1")).getByTestId("task-wall-duration"),
+    ).toHaveTextContent("30s");
+    expect(
+      within(cardFor("T2")).getByTestId("task-wall-duration"),
+    ).toHaveTextContent("45s");
+    expect(
+      within(cardFor("T3")).getByTestId("task-wall-duration"),
+    ).toHaveTextContent("1m 00s");
+    expect(
+      within(cardFor("T4")).queryByTestId("task-wall-duration"),
+    ).toBeNull();
+
+    // Advance 5 seconds: live timers advance, completed timers stay frozen
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+
+    expect(screen.getByTestId("dag-run-duration")).toHaveTextContent("2m 05s");
+    expect(screen.getByTestId("stage-duration-1")).toHaveTextContent("30s");
+    expect(screen.getByTestId("stage-duration-2")).toHaveTextContent("1m 25s");
+    expect(
+      within(cardFor("T1")).getByTestId("task-wall-duration"),
+    ).toHaveTextContent("30s");
+    expect(
+      within(cardFor("T2")).getByTestId("task-wall-duration"),
+    ).toHaveTextContent("45s");
+    expect(
+      within(cardFor("T3")).getByTestId("task-wall-duration"),
+    ).toHaveTextContent("1m 05s");
+  });
+
+  it("displays frozen wall-clock durations alongside compute stats for completed runs and handles legacy rows gracefully", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-24T01:00:00Z"));
+
+    const completedRun: TeamworkRun = {
+      ...run,
+      status: "completed",
+      started_at: "2026-12-24T00:00:00Z",
+      completed_at: "2026-12-24T00:02:15Z",
+      created_at: "2026-12-24T00:00:00Z",
+      updated_at: "2026-12-24T00:02:15Z",
+    };
+
+    const t1: TeamworkTask = {
+      ...makeTask("1", "T1", "implementer", [], "completed"),
+      started_at: "2026-12-24T00:00:10Z",
+      completed_at: "2026-12-24T00:01:10Z",
+    };
+    const t2: TeamworkTask = {
+      ...makeTask("2", "T2", "implementer", [], "completed"),
+      started_at: "2026-12-24T00:00:20Z",
+      completed_at: "2026-12-24T00:02:00Z",
+    };
+    // Legacy task without started_at
+    const t3: TeamworkTask = {
+      ...makeTask("3", "T3", "tester", ["T1", "T2"], "completed"),
+      started_at: null,
+      completed_at: null,
+    };
+
+    const stats: TeamworkRunStats = {
+      runId: "run-1",
+      totalTurns: 2,
+      totalSteps: 2,
+      inputTokens: 5000,
+      outputTokens: 1000,
+      cachedReadTokens: 0,
+      totalTokens: 6000,
+      totalLlmMs: 12000,
+      totalToolMs: 3000,
+      plannerTokens: 1000,
+      byTask: {
+        "1": {
+          taskId: "1",
+          turns: 1,
+          steps: 1,
+          inputTokens: 2000,
+          outputTokens: 500,
+          cachedReadTokens: 0,
+          totalTokens: 2500,
+          llmMs: 6000,
+          toolMs: 1500,
+        },
+      },
+    };
+
+    const { container } = render(
+      <TeamworkDagGraph
+        run={completedRun}
+        tasks={[t1, t2, t3]}
+        stats={stats}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("dag-run-duration")).toHaveTextContent("2m 15s");
+    expect(screen.getByTestId("dag-run-compute-duration")).toHaveTextContent(
+      "15.0s compute",
+    );
+    // Parallel stage 1: earliest 00:00:10 -> latest 00:02:00 = 1m 50s
+    expect(screen.getByTestId("stage-duration-1")).toHaveTextContent("1m 50s");
+    // Stage 2 has only legacy task without started_at -> omitted
+    expect(screen.queryByTestId("stage-duration-2")).toBeNull();
+
+    const t1Card = container.querySelector('[data-task-key="T1"]') as HTMLElement;
+    expect(within(t1Card).getByTestId("task-wall-duration")).toHaveTextContent(
+      "1m 00s",
+    );
+    expect(
+      within(t1Card).getByTestId("task-compute-duration"),
+    ).toHaveTextContent("(7.5s compute)");
+
+    const t3Card = container.querySelector('[data-task-key="T3"]') as HTMLElement;
+    expect(within(t3Card).queryByTestId("task-wall-duration")).toBeNull();
+
+    // Advancing time does not mutate terminal durations
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(screen.getByTestId("dag-run-duration")).toHaveTextContent("2m 15s");
+    expect(screen.getByTestId("stage-duration-1")).toHaveTextContent("1m 50s");
+  });
+
+  it("freezes run, stage, and rework task timers while paused and resumes live ticking on resume", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-24T00:05:00Z"));
+
+    const pausedRun: TeamworkRun = {
+      ...run,
+      status: "paused",
+      started_at: "2026-12-24T00:00:00Z",
+      completed_at: null,
+      created_at: "2026-12-24T00:00:00Z",
+      updated_at: "2026-12-24T00:02:00Z",
+    };
+
+    const reworkTask: TeamworkTask = {
+      ...makeTask("1", "T1", "implementer", [], "rework"),
+      started_at: "2026-12-24T00:00:30Z",
+      completed_at: null,
+      updated_at: "2026-12-24T00:01:30Z",
+    };
+
+    const { container, rerender } = render(
+      <TeamworkDagGraph
+        run={pausedRun}
+        tasks={[reworkTask]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    const cardFor = (key: string) =>
+      container.querySelector(`[data-task-key="${key}"]`) as HTMLElement;
+
+    expect(screen.getByTestId("dag-run-duration")).toHaveTextContent("2m 00s");
+    expect(screen.getByTestId("stage-duration-1")).toHaveTextContent("1m 00s");
+    expect(
+      within(cardFor("T1")).getByTestId("task-wall-duration"),
+    ).toHaveTextContent("1m 00s");
+
+    // While paused, advancing time must not tick run, stage, or rework task durations
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(screen.getByTestId("dag-run-duration")).toHaveTextContent("2m 00s");
+    expect(screen.getByTestId("stage-duration-1")).toHaveTextContent("1m 00s");
+    expect(
+      within(cardFor("T1")).getByTestId("task-wall-duration"),
+    ).toHaveTextContent("1m 00s");
+
+    // Resume run -> timers tick live from original started_at (now = 00:05:10)
+    rerender(
+      <TeamworkDagGraph
+        run={{
+          ...pausedRun,
+          status: "running",
+          updated_at: "2026-12-24T00:05:10Z",
+        }}
+        tasks={[
+          {
+            ...reworkTask,
+            status: "in_progress",
+            updated_at: "2026-12-24T00:05:10Z",
+          },
+        ]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("dag-run-duration")).toHaveTextContent("5m 10s");
+    expect(screen.getByTestId("stage-duration-1")).toHaveTextContent("4m 40s");
+    expect(
+      within(cardFor("T1")).getByTestId("task-wall-duration"),
+    ).toHaveTextContent("4m 40s");
+
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(screen.getByTestId("dag-run-duration")).toHaveTextContent("5m 15s");
+    expect(screen.getByTestId("stage-duration-1")).toHaveTextContent("4m 45s");
+    expect(
+      within(cardFor("T1")).getByTestId("task-wall-duration"),
+    ).toHaveTextContent("4m 45s");
+  });
+
+  it("renders the collapsible initial prompt below the Execution Graph summary bar", () => {
+    render(
+      <TeamworkDagGraph
+        run={{
+          ...run,
+          goal_prompt: "Build mdnotes\nwith live preview",
+        }}
+        tasks={[makeTask("1", "T1", "implementer", [])]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("teamwork-goal-prompt-preview")).toHaveTextContent(
+      "Build mdnotes with live preview",
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /expand initial prompt/i }),
+    );
+    expect(screen.getByTestId("teamwork-goal-prompt-body").textContent).toBe(
+      "Build mdnotes\nwith live preview",
+    );
+  });
+
+  it("shows loading state, prevents duplicate merges, displays inline errors, and updates to Merged on success", async () => {
+    let rejectFirst!: (err: Error) => void;
+    let resolveSecond!: () => void;
+    const onMerge = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    const conflictedTask: TeamworkTask = {
+      ...makeTask("t-conflict", "T1", "implementer", [], "completed"),
+      title: "Conflicted branch task",
+      use_worktree: true,
+      worktree_branch: "helix-tw-run1-t1",
+      worktree_merged: false,
+      worktree_merge_error: "Conflict in src/app.ts",
+    };
+    const cleanTask: TeamworkTask = {
+      ...makeTask("t-clean", "T2", "implementer", [], "completed"),
+      title: "Clean unmerged task",
+      use_worktree: true,
+      worktree_branch: "helix-tw-run1-t2",
+      worktree_merged: false,
+      worktree_merge_error: null,
+    };
+
+    const { rerender } = render(
+      <TeamworkDagGraph
+        run={run}
+        tasks={[conflictedTask, cleanTask]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={onMerge}
+      />,
+    );
+
+    const conflictCard = screen
+      .getByText("Conflicted branch task")
+      .closest("[data-task-key]") as HTMLElement;
+    const resolveBtn = within(conflictCard).getByRole("button", {
+      name: /resolve \/ merge/i,
+    });
+
+    fireEvent.click(resolveBtn);
+    const resolvingBtn = within(conflictCard).getByRole("button", {
+      name: /resolving\.\.\./i,
+    });
+    expect(resolvingBtn).toBeDisabled();
+    expect(resolvingBtn.querySelector(".animate-spin")).toBeTruthy();
+
+    // Duplicate click while in flight is ignored
+    fireEvent.click(resolvingBtn);
+    expect(onMerge).toHaveBeenCalledTimes(1);
+
+    // Reject first attempt -> inline error shown and button re-enabled
+    await act(async () => {
+      rejectFirst(new Error("Auto-resolve failed: dirty working tree"));
+    });
+    await waitFor(() => {
+      expect(
+        within(conflictCard).getByTestId("worktree-merge-error"),
+      ).toHaveTextContent("Auto-resolve failed: dirty working tree");
+    });
+    const retryResolveBtn = within(conflictCard).getByRole("button", {
+      name: /resolve \/ merge/i,
+    });
+    expect(retryResolveBtn).not.toBeDisabled();
+
+    // Clean task loading state ("Merging...")
+    const cleanCard = screen
+      .getByText("Clean unmerged task")
+      .closest("[data-task-key]") as HTMLElement;
+    fireEvent.click(within(cleanCard).getByRole("button", { name: /^merge$/i }));
+    const mergingBtn = within(cleanCard).getByRole("button", {
+      name: /merging\.\.\./i,
+    });
+    expect(mergingBtn).toBeDisabled();
+    expect(mergingBtn.querySelector(".animate-spin")).toBeTruthy();
+
+    await act(async () => {
+      resolveSecond();
+    });
+
+    // Simulate parent updating task state to merged on success
+    rerender(
+      <TeamworkDagGraph
+        run={run}
+        tasks={[
+          {
+            ...conflictedTask,
+            worktree_merged: true,
+            worktree_merge_error: null,
+          },
+          {
+            ...cleanTask,
+            worktree_merged: true,
+            worktree_merge_error: null,
+          },
+        ]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={onMerge}
+      />,
+    );
+
+    expect(
+      within(conflictCard).getByTestId("worktree-merged-badge"),
+    ).toHaveTextContent("Merged");
+    expect(
+      within(conflictCard).queryByTestId("worktree-merge-error"),
+    ).toBeNull();
+    expect(
+      within(cleanCard).getByTestId("worktree-merged-badge"),
+    ).toHaveTextContent("Merged");
   });
 });

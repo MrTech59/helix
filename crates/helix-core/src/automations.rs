@@ -10,18 +10,33 @@ use serde_json::json;
 use sqlx::{query, query_as};
 use uuid::Uuid;
 
+use crate::activity;
 use crate::db::Db;
 use crate::events::EventSink;
 use crate::models::Project;
+use crate::notifications::{
+    self, CreateNotificationInput, NOTIFICATION_KIND_ERROR, NOTIFICATION_KIND_WEBHOOK_FAILURE,
+    NOTIFICATION_URGENCY_INFO,
+};
+use crate::secrets::SecretStore;
 use crate::service::{self, AcpSessionManager, HeadlessPermissionPolicy};
+use crate::task_queue::{self, CreateQueuedTaskInput};
 use crate::teamwork::{self, StartTeamworkRunInput};
+use crate::webhooks::{self, WebhookEventContext};
 use crate::worker::delegate::{delegate_remote_task, DelegateRemoteTaskInput};
 
 pub const EXECUTION_MODE_PROMPT: &str = "prompt";
 pub const EXECUTION_MODE_TEAMWORK: &str = "teamwork";
+pub const EXECUTION_MODE_ENQUEUE_TASK: &str = "enqueue_task";
+
+pub const TRIGGER_TYPE_SCHEDULE: &str = "schedule";
+pub const TRIGGER_TYPE_WEBHOOK: &str = "webhook";
+pub const TRIGGER_TYPE_SOURCE_CONTROL_EVENT: &str = "source_control_event";
 
 pub const RUN_TRIGGER_SCHEDULE: &str = "schedule";
 pub const RUN_TRIGGER_MANUAL: &str = "manual";
+pub const RUN_TRIGGER_WEBHOOK: &str = "webhook";
+pub const RUN_TRIGGER_SOURCE_CONTROL_EVENT: &str = "source_control_event";
 
 pub const RUN_STATUS_RUNNING: &str = "running";
 pub const RUN_STATUS_COMPLETED: &str = "completed";
@@ -544,6 +559,17 @@ pub fn render_prompt_template(
 // Models & Inputs
 // ---------------------------------------------------------------------------
 
+const AUTOMATION_SELECT_COLS: &str = "a.id, a.name, a.description, a.project_id, a.working_dir, a.execution_mode,
+    a.agent_connection_id, a.config_options_json, a.team_preset_id,
+    a.prompt_template, a.cron_expression, a.timezone, a.enabled,
+    a.target_node_id, a.use_worktree, a.permission_policy,
+    a.notify_on_completion, a.notify_on_failure,
+    a.last_run_at, a.next_run_at, a.last_status,
+    a.trigger_type, a.webhook_trigger_id, a.webhook_provider,
+    (a.webhook_secret_ciphertext IS NOT NULL AND a.webhook_secret_nonce IS NOT NULL) AS has_webhook_secret,
+    a.webhook_secret_preview, a.event_filter_json, a.rate_limit_per_minute,
+    a.created_at, a.updated_at";
+
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct Automation {
@@ -568,6 +594,13 @@ pub struct Automation {
     pub last_run_at: Option<DateTime<Utc>>,
     pub next_run_at: Option<DateTime<Utc>>,
     pub last_status: Option<String>,
+    pub trigger_type: String,
+    pub webhook_trigger_id: Option<String>,
+    pub webhook_provider: String,
+    pub has_webhook_secret: bool,
+    pub webhook_secret_preview: Option<String>,
+    pub event_filter_json: String,
+    pub rate_limit_per_minute: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -582,6 +615,8 @@ pub struct AutomationRun {
     pub session_id: Option<String>,
     pub teamwork_run_id: Option<String>,
     pub remote_task_id: Option<String>,
+    pub queued_task_id: Option<String>,
+    pub webhook_delivery_id: Option<String>,
     pub resolved_prompt: String,
     pub output_summary: Option<String>,
     pub error: Option<String>,
@@ -619,7 +654,15 @@ fn default_empty_json() -> String {
     "{}".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+fn default_trigger_type() -> String {
+    TRIGGER_TYPE_SCHEDULE.to_string()
+}
+
+fn default_webhook_provider() -> String {
+    webhooks::WEBHOOK_PROVIDER_GENERIC.to_string()
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateAutomationInput {
     pub name: String,
@@ -629,7 +672,7 @@ pub struct CreateAutomationInput {
     pub project_id: Option<String>,
     #[serde(default)]
     pub working_dir: Option<String>,
-    #[serde(default = "default_execution_mode")]
+    #[serde(default = "default_execution_mode", alias = "targetAction")]
     pub execution_mode: String,
     #[serde(default)]
     pub agent_connection_id: Option<String>,
@@ -638,6 +681,7 @@ pub struct CreateAutomationInput {
     #[serde(default)]
     pub team_preset_id: Option<String>,
     pub prompt_template: String,
+    #[serde(default)]
     pub cron_expression: String,
     #[serde(default = "default_timezone")]
     pub timezone: String,
@@ -653,6 +697,16 @@ pub struct CreateAutomationInput {
     pub notify_on_completion: bool,
     #[serde(default = "default_true")]
     pub notify_on_failure: bool,
+    #[serde(default = "default_trigger_type")]
+    pub trigger_type: String,
+    #[serde(default = "default_webhook_provider")]
+    pub webhook_provider: String,
+    #[serde(default)]
+    pub webhook_secret: Option<String>,
+    #[serde(default = "default_empty_json")]
+    pub event_filter_json: String,
+    #[serde(default)]
+    pub rate_limit_per_minute: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -662,6 +716,7 @@ pub struct UpdateAutomationInput {
     pub description: Option<String>,
     pub project_id: Option<Option<String>>,
     pub working_dir: Option<Option<String>>,
+    #[serde(alias = "targetAction")]
     pub execution_mode: Option<String>,
     pub agent_connection_id: Option<Option<String>>,
     pub config_options_json: Option<String>,
@@ -675,17 +730,39 @@ pub struct UpdateAutomationInput {
     pub permission_policy: Option<String>,
     pub notify_on_completion: Option<bool>,
     pub notify_on_failure: Option<bool>,
+    pub trigger_type: Option<String>,
+    pub webhook_provider: Option<String>,
+    pub webhook_secret: Option<String>,
+    pub event_filter_json: Option<String>,
+    pub rate_limit_per_minute: Option<i64>,
 }
 
 fn normalize_execution_mode(mode: &str) -> Result<String, String> {
     match mode.trim() {
         "" | EXECUTION_MODE_PROMPT => Ok(EXECUTION_MODE_PROMPT.to_string()),
         EXECUTION_MODE_TEAMWORK => Ok(EXECUTION_MODE_TEAMWORK.to_string()),
+        EXECUTION_MODE_ENQUEUE_TASK => Ok(EXECUTION_MODE_ENQUEUE_TASK.to_string()),
         other => Err(format!(
-            "Invalid executionMode '{}'. Expected 'prompt' or 'teamwork'.",
+            "Invalid executionMode '{}'. Expected 'prompt', 'teamwork', or 'enqueue_task'.",
             other
         )),
     }
+}
+
+pub fn normalize_trigger_type(trigger_type: &str) -> Result<String, String> {
+    match trigger_type.trim().to_ascii_lowercase().as_str() {
+        "" | TRIGGER_TYPE_SCHEDULE => Ok(TRIGGER_TYPE_SCHEDULE.to_string()),
+        TRIGGER_TYPE_WEBHOOK => Ok(TRIGGER_TYPE_WEBHOOK.to_string()),
+        TRIGGER_TYPE_SOURCE_CONTROL_EVENT => Ok(TRIGGER_TYPE_SOURCE_CONTROL_EVENT.to_string()),
+        other => Err(format!(
+            "Invalid triggerType '{}'. Expected 'schedule', 'webhook', or 'source_control_event'.",
+            other
+        )),
+    }
+}
+
+fn is_webhook_trigger_type(trigger_type: &str) -> bool {
+    trigger_type == TRIGGER_TYPE_WEBHOOK || trigger_type == TRIGGER_TYPE_SOURCE_CONTROL_EVENT
 }
 
 fn normalize_optional_str(opt: Option<String>) -> Option<String> {
@@ -701,15 +778,21 @@ pub async fn list_automations(
     project_id: Option<String>,
 ) -> Result<Vec<Automation>, String> {
     if let Some(pid) = normalize_optional_str(project_id) {
-        query_as::<_, Automation>(
-            "SELECT * FROM automations WHERE project_id = ? ORDER BY created_at DESC",
-        )
-        .bind(pid)
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())
+        let sql = format!(
+            "SELECT {} FROM automations a WHERE a.project_id = ? ORDER BY a.created_at DESC",
+            AUTOMATION_SELECT_COLS
+        );
+        query_as::<_, Automation>(&sql)
+            .bind(pid)
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())
     } else {
-        query_as::<_, Automation>("SELECT * FROM automations ORDER BY created_at DESC")
+        let sql = format!(
+            "SELECT {} FROM automations a ORDER BY a.created_at DESC",
+            AUTOMATION_SELECT_COLS
+        );
+        query_as::<_, Automation>(&sql)
             .fetch_all(db)
             .await
             .map_err(|e| e.to_string())
@@ -717,7 +800,11 @@ pub async fn list_automations(
 }
 
 pub async fn get_automation(db: &Db, id: &str) -> Result<Automation, String> {
-    query_as::<_, Automation>("SELECT * FROM automations WHERE id = ?")
+    let sql = format!(
+        "SELECT {} FROM automations a WHERE a.id = ?",
+        AUTOMATION_SELECT_COLS
+    );
+    query_as::<_, Automation>(&sql)
         .bind(id)
         .fetch_optional(db)
         .await
@@ -725,8 +812,35 @@ pub async fn get_automation(db: &Db, id: &str) -> Result<Automation, String> {
         .ok_or_else(|| format!("Automation '{}' not found", id))
 }
 
+pub async fn get_automation_by_webhook_trigger_id(
+    db: &Db,
+    trigger_id: &str,
+) -> Result<Option<Automation>, String> {
+    let trimmed = trigger_id.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let sql = format!(
+        "SELECT {} FROM automations a WHERE a.webhook_trigger_id = ?",
+        AUTOMATION_SELECT_COLS
+    );
+    query_as::<_, Automation>(&sql)
+        .bind(trimmed)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 pub async fn create_automation(
     db: &Db,
+    input: CreateAutomationInput,
+) -> Result<Automation, String> {
+    create_automation_with_secrets(db, None, input).await
+}
+
+pub async fn create_automation_with_secrets(
+    db: &Db,
+    secret_store: Option<&SecretStore>,
     input: CreateAutomationInput,
 ) -> Result<Automation, String> {
     let name = input.name.trim().to_string();
@@ -738,19 +852,62 @@ pub async fn create_automation(
         return Err("Prompt template cannot be empty".to_string());
     }
     let execution_mode = normalize_execution_mode(&input.execution_mode)?;
+    let trigger_type = normalize_trigger_type(&input.trigger_type)?;
+    let webhook_provider = webhooks::normalize_webhook_provider(&input.webhook_provider)?;
+    let event_filter_json = webhooks::validate_event_filter_json(&input.event_filter_json)?;
+    let rate_limit_per_minute = webhooks::normalize_rate_limit(input.rate_limit_per_minute);
     let timezone = normalize_timezone(&input.timezone)?;
-    let schedule = CronSchedule::parse(&input.cron_expression)?;
-    let _ = HeadlessPermissionPolicy::parse(&input.permission_policy)?;
+    let permission_policy = if input.permission_policy.trim().is_empty() {
+        default_permission_policy()
+    } else {
+        input.permission_policy.trim().to_string()
+    };
+    let _ = HeadlessPermissionPolicy::parse(&permission_policy)?;
 
     let now = Utc::now();
-    let next_run_at = if input.enabled {
-        Some(schedule.next_after(now, &timezone)?)
+    let (cron_expression, next_run_at) = if is_webhook_trigger_type(&trigger_type) {
+        (input.cron_expression.trim().to_string(), None)
+    } else {
+        let schedule = CronSchedule::parse(&input.cron_expression)?;
+        let next = if input.enabled {
+            Some(schedule.next_after(now, &timezone)?)
+        } else {
+            None
+        };
+        (input.cron_expression.trim().to_string(), next)
+    };
+
+    let webhook_trigger_id = if is_webhook_trigger_type(&trigger_type) {
+        Some(webhooks::generate_webhook_trigger_id())
     } else {
         None
     };
 
+    let (secret_ciphertext, secret_nonce, secret_preview) = if is_webhook_trigger_type(&trigger_type)
+    {
+        if let Some(store) = secret_store {
+            let raw_secret = input
+                .webhook_secret
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(webhooks::generate_webhook_secret);
+            let (ct, nonce) = store.encrypt(&raw_secret)?;
+            let preview = webhooks::format_secret_preview(&raw_secret);
+            (Some(ct), Some(nonce), Some(preview))
+        } else {
+            (None, None, None)
+        }
+    } else {
+        (None, None, None)
+    };
+
     let id = Uuid::new_v4().to_string();
     let project_id = normalize_optional_str(input.project_id);
+    if execution_mode == EXECUTION_MODE_ENQUEUE_TASK && project_id.is_none() {
+        return Err("Automation with executionMode 'enqueue_task' requires a projectId".to_string());
+    }
     let working_dir = normalize_optional_str(input.working_dir);
     let agent_connection_id = normalize_optional_str(input.agent_connection_id);
     let team_preset_id = normalize_optional_str(input.team_preset_id);
@@ -763,8 +920,12 @@ pub async fn create_automation(
             prompt_template, cron_expression, timezone, enabled,
             target_node_id, use_worktree, permission_policy,
             notify_on_completion, notify_on_failure,
-            last_run_at, next_run_at, last_status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)",
+            last_run_at, next_run_at, last_status,
+            trigger_type, webhook_trigger_id, webhook_provider,
+            webhook_secret_ciphertext, webhook_secret_nonce, webhook_secret_preview,
+            event_filter_json, rate_limit_per_minute,
+            created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&name)
@@ -780,15 +941,23 @@ pub async fn create_automation(
     })
     .bind(&team_preset_id)
     .bind(&prompt_template)
-    .bind(input.cron_expression.trim())
+    .bind(&cron_expression)
     .bind(&timezone)
     .bind(input.enabled)
     .bind(&target_node_id)
     .bind(input.use_worktree)
-    .bind(input.permission_policy.trim())
+    .bind(&permission_policy)
     .bind(input.notify_on_completion)
     .bind(input.notify_on_failure)
     .bind(&next_run_at)
+    .bind(&trigger_type)
+    .bind(&webhook_trigger_id)
+    .bind(&webhook_provider)
+    .bind(&secret_ciphertext)
+    .bind(&secret_nonce)
+    .bind(&secret_preview)
+    .bind(&event_filter_json)
+    .bind(rate_limit_per_minute)
     .bind(&now)
     .bind(&now)
     .execute(db)
@@ -800,6 +969,15 @@ pub async fn create_automation(
 
 pub async fn update_automation(
     db: &Db,
+    id: &str,
+    input: UpdateAutomationInput,
+) -> Result<Automation, String> {
+    update_automation_with_secrets(db, None, id, input).await
+}
+
+pub async fn update_automation_with_secrets(
+    db: &Db,
+    secret_store: Option<&SecretStore>,
     id: &str,
     input: UpdateAutomationInput,
 ) -> Result<Automation, String> {
@@ -831,6 +1009,25 @@ pub async fn update_automation(
         Some(m) => normalize_execution_mode(&m)?,
         None => existing.execution_mode,
     };
+    if execution_mode == EXECUTION_MODE_ENQUEUE_TASK && project_id.is_none() {
+        return Err("Automation with executionMode 'enqueue_task' requires a projectId".to_string());
+    }
+    let trigger_type = match input.trigger_type {
+        Some(t) => normalize_trigger_type(&t)?,
+        None => existing.trigger_type,
+    };
+    let webhook_provider = match input.webhook_provider {
+        Some(p) => webhooks::normalize_webhook_provider(&p)?,
+        None => existing.webhook_provider,
+    };
+    let event_filter_json = match input.event_filter_json {
+        Some(f) => webhooks::validate_event_filter_json(&f)?,
+        None => existing.event_filter_json,
+    };
+    let rate_limit_per_minute = input
+        .rate_limit_per_minute
+        .map(|v| webhooks::normalize_rate_limit(Some(v)))
+        .unwrap_or(existing.rate_limit_per_minute);
     let agent_connection_id = match input.agent_connection_id {
         Some(opt) => normalize_optional_str(opt),
         None => existing.agent_connection_id,
@@ -869,7 +1066,6 @@ pub async fn update_automation(
             .as_deref()
             .unwrap_or(&existing.timezone),
     )?;
-    let schedule = CronSchedule::parse(&cron_expression)?;
     let enabled = input.enabled.unwrap_or(existing.enabled);
     let target_node_id = match input.target_node_id {
         Some(opt) => normalize_optional_str(opt),
@@ -889,10 +1085,25 @@ pub async fn update_automation(
         .unwrap_or(existing.notify_on_failure);
 
     let now = Utc::now();
-    let next_run_at = if enabled {
-        Some(schedule.next_after(now, &timezone)?)
-    } else {
+    let next_run_at = if is_webhook_trigger_type(&trigger_type) {
         None
+    } else {
+        let schedule = CronSchedule::parse(&cron_expression)?;
+        if enabled {
+            Some(schedule.next_after(now, &timezone)?)
+        } else {
+            None
+        }
+    };
+
+    let webhook_trigger_id = if is_webhook_trigger_type(&trigger_type) {
+        Some(
+            existing
+                .webhook_trigger_id
+                .unwrap_or_else(webhooks::generate_webhook_trigger_id),
+        )
+    } else {
+        existing.webhook_trigger_id
     };
 
     query(
@@ -902,7 +1113,10 @@ pub async fn update_automation(
             prompt_template = ?, cron_expression = ?, timezone = ?, enabled = ?,
             target_node_id = ?, use_worktree = ?, permission_policy = ?,
             notify_on_completion = ?, notify_on_failure = ?,
-            next_run_at = ?, updated_at = ?
+            next_run_at = ?,
+            trigger_type = ?, webhook_trigger_id = ?, webhook_provider = ?,
+            event_filter_json = ?, rate_limit_per_minute = ?,
+            updated_at = ?
          WHERE id = ?",
     )
     .bind(&name)
@@ -923,11 +1137,59 @@ pub async fn update_automation(
     .bind(notify_on_completion)
     .bind(notify_on_failure)
     .bind(&next_run_at)
+    .bind(&trigger_type)
+    .bind(&webhook_trigger_id)
+    .bind(&webhook_provider)
+    .bind(&event_filter_json)
+    .bind(rate_limit_per_minute)
     .bind(&now)
     .bind(id)
     .execute(db)
     .await
     .map_err(|e| e.to_string())?;
+
+    if let Some(store) = secret_store {
+        let explicit_secret = input
+            .webhook_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(raw_secret) = explicit_secret {
+            let (ct, nonce) = store.encrypt(&raw_secret)?;
+            let preview = webhooks::format_secret_preview(&raw_secret);
+            query(
+                "UPDATE automations
+                 SET webhook_secret_ciphertext = ?, webhook_secret_nonce = ?, webhook_secret_preview = ?, updated_at = ?
+                 WHERE id = ?",
+            )
+            .bind(&ct)
+            .bind(&nonce)
+            .bind(&preview)
+            .bind(&now)
+            .bind(id)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+        } else if is_webhook_trigger_type(&trigger_type) && !existing.has_webhook_secret {
+            let raw_secret = webhooks::generate_webhook_secret();
+            let (ct, nonce) = store.encrypt(&raw_secret)?;
+            let preview = webhooks::format_secret_preview(&raw_secret);
+            query(
+                "UPDATE automations
+                 SET webhook_secret_ciphertext = ?, webhook_secret_nonce = ?, webhook_secret_preview = ?, updated_at = ?
+                 WHERE id = ?",
+            )
+            .bind(&ct)
+            .bind(&nonce)
+            .bind(&preview)
+            .bind(&now)
+            .bind(id)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+    }
 
     get_automation(db, id).await
 }
@@ -998,19 +1260,28 @@ pub async fn reconcile_interrupted_automation_runs(db: &Db) -> Result<u64, Strin
 
 /// Atomically claim all enabled automations whose `next_run_at <= now_utc`
 /// by advancing their `next_run_at` to the next scheduled tick.
+/// Automations attached to a project whose `lifecycle_status != 'active'`
+/// (`paused` or `archived`) are non-destructively skipped without modifying their config.
 pub async fn claim_due_automations(
     db: &Db,
     now_utc: DateTime<Utc>,
 ) -> Result<Vec<Automation>, String> {
-    let candidates = query_as::<_, Automation>(
-        "SELECT * FROM automations
-         WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?
-         ORDER BY next_run_at ASC",
-    )
-    .bind(&now_utc)
-    .fetch_all(db)
-    .await
-    .map_err(|e| e.to_string())?;
+    let sql = format!(
+        "SELECT {} FROM automations a
+         LEFT JOIN projects p ON p.id = a.project_id
+         WHERE a.enabled = 1
+           AND COALESCE(a.trigger_type, 'schedule') = 'schedule'
+           AND a.next_run_at IS NOT NULL
+           AND a.next_run_at <= ?
+           AND (a.project_id IS NULL OR COALESCE(p.lifecycle_status, 'active') = 'active')
+         ORDER BY a.next_run_at ASC",
+        AUTOMATION_SELECT_COLS
+    );
+    let candidates = query_as::<_, Automation>(&sql)
+        .bind(&now_utc)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
 
     let mut claimed = Vec::new();
     for auto in candidates {
@@ -1051,18 +1322,20 @@ async fn create_automation_run_record(
     automation: &Automation,
     trigger: &str,
     resolved_prompt: &str,
+    webhook_delivery_id: Option<&str>,
 ) -> Result<AutomationRun, String> {
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
     query(
         "INSERT INTO automation_runs (
-            id, automation_id, trigger, status, resolved_prompt, started_at, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            id, automation_id, trigger, status, webhook_delivery_id, resolved_prompt, started_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&automation.id)
     .bind(trigger)
     .bind(RUN_STATUS_RUNNING)
+    .bind(webhook_delivery_id)
     .bind(resolved_prompt)
     .bind(&now)
     .bind(&now)
@@ -1077,15 +1350,19 @@ async fn create_automation_run_record(
         .map_err(|e| e.to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn finish_automation_run(
     db: &Db,
     sink: Option<&Arc<dyn EventSink>>,
     automation: &Automation,
     run_id: &str,
+    trigger: &str,
+    webhook_delivery_id: Option<&str>,
     status: &str,
     session_id: Option<&str>,
     teamwork_run_id: Option<&str>,
     remote_task_id: Option<&str>,
+    queued_task_id: Option<&str>,
     output_summary: Option<String>,
     error: Option<String>,
 ) {
@@ -1095,6 +1372,7 @@ async fn finish_automation_run(
          SET status = ?, session_id = COALESCE(?, session_id),
              teamwork_run_id = COALESCE(?, teamwork_run_id),
              remote_task_id = COALESCE(?, remote_task_id),
+             queued_task_id = COALESCE(?, queued_task_id),
              output_summary = ?, error = ?, finished_at = ?
          WHERE id = ?",
     )
@@ -1102,12 +1380,31 @@ async fn finish_automation_run(
     .bind(session_id)
     .bind(teamwork_run_id)
     .bind(remote_task_id)
+    .bind(queued_task_id)
     .bind(&output_summary)
     .bind(&error)
     .bind(&now)
     .bind(run_id)
     .execute(db)
     .await;
+
+    if let Some(delivery_id) = webhook_delivery_id {
+        let _ = query(
+            "UPDATE webhook_deliveries
+             SET session_id = COALESCE(?, session_id),
+                 teamwork_run_id = COALESCE(?, teamwork_run_id),
+                 queued_task_id = COALESCE(?, queued_task_id),
+                 processed_at = ?
+             WHERE id = ?",
+        )
+        .bind(session_id)
+        .bind(teamwork_run_id)
+        .bind(queued_task_id)
+        .bind(&now)
+        .bind(delivery_id)
+        .execute(db)
+        .await;
+    }
 
     let _ = query(
         "UPDATE automations SET last_run_at = ?, last_status = ?, updated_at = ? WHERE id = ?",
@@ -1119,6 +1416,41 @@ async fn finish_automation_run(
     .execute(db)
     .await;
 
+    if status == RUN_STATUS_FAILED && automation.notify_on_failure {
+        let notif_kind = if trigger == RUN_TRIGGER_WEBHOOK
+            || trigger == RUN_TRIGGER_SOURCE_CONTROL_EVENT
+        {
+            NOTIFICATION_KIND_WEBHOOK_FAILURE
+        } else {
+            NOTIFICATION_KIND_ERROR
+        };
+        let body = error
+            .clone()
+            .unwrap_or_else(|| "Automation run failed.".to_string());
+        let _ = notifications::create_notification(
+            db,
+            sink,
+            CreateNotificationInput {
+                project_id: automation.project_id.clone(),
+                session_id: session_id.map(str::to_string),
+                kind: Some(notif_kind.to_string()),
+                urgency: Some(NOTIFICATION_URGENCY_INFO.to_string()),
+                title: format!("Automation failed: {}", automation.name),
+                body: Some(truncate_summary(&body, 300)),
+                action_payload_json: Some(
+                    json!({
+                        "automationId": automation.id,
+                        "runId": run_id,
+                        "trigger": trigger,
+                        "webhookDeliveryId": webhook_delivery_id,
+                    })
+                    .to_string(),
+                ),
+            },
+        )
+        .await;
+    }
+
     if let Some(sink) = sink {
         sink.emit(
             "automation-run-updated",
@@ -1129,6 +1461,8 @@ async fn finish_automation_run(
                 "sessionId": session_id,
                 "teamworkRunId": teamwork_run_id,
                 "remoteTaskId": remote_task_id,
+                "queuedTaskId": queued_task_id,
+                "webhookDeliveryId": webhook_delivery_id,
                 "outputSummary": output_summary,
                 "error": error,
             }),
@@ -1159,6 +1493,7 @@ async fn finish_automation_run(
                     "runId": run_id,
                     "status": status,
                     "sessionId": session_id,
+                    "queuedTaskId": queued_task_id,
                     "title": title,
                     "body": truncate_summary(&body, 220),
                 }),
@@ -1241,16 +1576,38 @@ pub async fn spawn_automation_execution(
     automation: Automation,
     trigger: &str,
 ) -> Result<AutomationRun, String> {
+    spawn_automation_execution_with_context(db, acp_manager, sink, automation, trigger, None, None)
+        .await
+}
+
+pub async fn spawn_automation_execution_with_context(
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    sink: Option<Arc<dyn EventSink>>,
+    automation: Automation,
+    trigger: &str,
+    event_ctx: Option<WebhookEventContext>,
+    webhook_delivery_id: Option<String>,
+) -> Result<AutomationRun, String> {
     let (project, base_dir) = resolve_automation_project_and_dir(&db, &automation).await;
-    let resolved_prompt = render_prompt_template(
+    let (resolved_prompt, _) = webhooks::render_automation_prompt_with_event(
         &automation.prompt_template,
         &automation.name,
         project.as_ref().map(|p| p.name.as_str()),
         Utc::now(),
         &automation.timezone,
+        event_ctx.as_ref(),
     );
 
-    let run = create_automation_run_record(&db, &automation, trigger, &resolved_prompt).await?;
+    let run = create_automation_run_record(
+        &db,
+        &automation,
+        trigger,
+        &resolved_prompt,
+        webhook_delivery_id.as_deref(),
+    )
+    .await?;
+
     if let Some(ref s) = sink {
         s.emit(
             "automation-run-updated",
@@ -1259,28 +1616,201 @@ pub async fn spawn_automation_execution(
                 "runId": run.id,
                 "status": RUN_STATUS_RUNNING,
                 "trigger": trigger,
+                "webhookDeliveryId": webhook_delivery_id,
             }),
         );
     }
 
+    // Target action: enqueue_task — feeds Mission Control's Task Queue directly
+    if automation.execution_mode == EXECUTION_MODE_ENQUEUE_TASK {
+        let Some(project_id) = automation.project_id.clone() else {
+            let err = "Cannot enqueue task: automation has no target projectId".to_string();
+            finish_automation_run(
+                &db,
+                sink.as_ref(),
+                &automation,
+                &run.id,
+                trigger,
+                webhook_delivery_id.as_deref(),
+                RUN_STATUS_FAILED,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(err.clone()),
+            )
+            .await;
+            return Err(err);
+        };
+
+        let event_title = event_ctx
+            .as_ref()
+            .and_then(|c| c.resolve_path("title"))
+            .filter(|s| !s.trim().is_empty());
+        let task_title = match event_title {
+            Some(et) => truncate_summary(&format!("[{}] {}", automation.name, et), 140),
+            None => truncate_summary(&format!("[Automation] {}", automation.name), 140),
+        };
+        let mut parsed_cfg_map = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(
+            &automation.config_options_json,
+        )
+        .unwrap_or_default();
+        let queued_mode_override = parsed_cfg_map
+            .remove("queuedTaskExecutionMode")
+            .and_then(|v| v.as_str().map(String::from));
+        let task_exec_mode = if queued_mode_override.as_deref() == Some(EXECUTION_MODE_TEAMWORK)
+            || automation.team_preset_id.is_some()
+        {
+            EXECUTION_MODE_TEAMWORK.to_string()
+        } else {
+            EXECUTION_MODE_PROMPT.to_string()
+        };
+        let sanitized_task_config_json = serde_json::to_string(&parsed_cfg_map)
+            .unwrap_or_else(|_| "{}".to_string());
+        let source_provider = event_ctx
+            .as_ref()
+            .map(|c| c.provider.clone())
+            .filter(|p| p != webhooks::WEBHOOK_PROVIDER_GENERIC);
+        let source_issue_key = event_ctx
+            .as_ref()
+            .and_then(|c| c.resolve_path("number"))
+            .filter(|s| !s.trim().is_empty());
+        let source_issue_url = event_ctx
+            .as_ref()
+            .and_then(|c| c.resolve_path("url"))
+            .filter(|s| !s.trim().is_empty());
+        let source_issue_title = event_ctx
+            .as_ref()
+            .and_then(|c| c.resolve_path("title"))
+            .filter(|s| !s.trim().is_empty());
+
+        let create_input = CreateQueuedTaskInput {
+            project_id: project_id.clone(),
+            title: task_title,
+            description: format!("Triggered by automation '{}' ({})", automation.name, trigger),
+            prompt: resolved_prompt.clone(),
+            priority: 0,
+            execution_mode: task_exec_mode,
+            agent_connection_id: automation.agent_connection_id.clone(),
+            config_options_json: sanitized_task_config_json,
+            team_preset_id: automation.team_preset_id.clone(),
+            target_node_id: automation.target_node_id.clone(),
+            use_worktree: Some(automation.use_worktree),
+            max_retries: 1,
+            source_provider,
+            source_issue_key,
+            source_issue_url,
+            source_issue_title,
+            origin_connector_id: None,
+            origin_platform: None,
+        };
+
+        match task_queue::create_queued_task(&db, sink.as_ref(), create_input).await {
+            Ok(task) => {
+                if let Some(ref s) = sink {
+                    s.emit(
+                        "task-queue-updated",
+                        json!({
+                            "projectId": project_id,
+                            "taskId": task.id,
+                            "status": task.status,
+                        }),
+                    );
+                }
+                activity::emit_project_activity_updated(
+                    &db,
+                    &acp_manager,
+                    sink.as_ref(),
+                    &project_id,
+                )
+                .await;
+
+                finish_automation_run(
+                    &db,
+                    sink.as_ref(),
+                    &automation,
+                    &run.id,
+                    trigger,
+                    webhook_delivery_id.as_deref(),
+                    RUN_STATUS_COMPLETED,
+                    None,
+                    None,
+                    None,
+                    Some(&task.id),
+                    Some(format!("Enqueued task '{}' ({})", task.title, task.id)),
+                    None,
+                )
+                .await;
+
+                let updated_run =
+                    query_as::<_, AutomationRun>("SELECT * FROM automation_runs WHERE id = ?")
+                        .bind(&run.id)
+                        .fetch_one(&db)
+                        .await
+                        .unwrap_or(run);
+                return Ok(updated_run);
+            }
+            Err(err) => {
+                finish_automation_run(
+                    &db,
+                    sink.as_ref(),
+                    &automation,
+                    &run.id,
+                    trigger,
+                    webhook_delivery_id.as_deref(),
+                    RUN_STATUS_FAILED,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(format!("Failed to enqueue task: {}", err)),
+                )
+                .await;
+                return Err(err);
+            }
+        }
+    }
+
     let run_clone = run.clone();
+    let trigger_owned = trigger.to_string();
     tokio::spawn(async move {
-        execute_automation_run(db, acp_manager, sink, automation, run_clone, base_dir).await;
+        execute_automation_run(
+            db,
+            acp_manager,
+            sink,
+            automation,
+            run_clone,
+            trigger_owned,
+            webhook_delivery_id,
+            base_dir,
+        )
+        .await;
     });
 
     Ok(run)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_automation_run(
     db: Db,
     acp_manager: Arc<AcpSessionManager>,
     sink: Option<Arc<dyn EventSink>>,
     automation: Automation,
     run: AutomationRun,
+    trigger: String,
+    webhook_delivery_id: Option<String>,
     base_dir: String,
 ) {
+    let prefix = if trigger == RUN_TRIGGER_WEBHOOK || trigger == RUN_TRIGGER_SOURCE_CONTROL_EVENT {
+        "Webhook"
+    } else {
+        "Cron"
+    };
     let session_title = format!(
-        "[Cron] {} ({})",
+        "[{}] {} ({})",
+        prefix,
         automation.name,
         Utc::now().format("%Y-%m-%d %H:%M")
     );
@@ -1299,7 +1829,10 @@ async fn execute_automation_run(
                 sink.as_ref(),
                 &automation,
                 &run.id,
+                &trigger,
+                webhook_delivery_id.as_deref(),
                 RUN_STATUS_FAILED,
+                None,
                 None,
                 None,
                 None,
@@ -1316,11 +1849,18 @@ async fn execute_automation_run(
         .bind(&run.id)
         .execute(&db)
         .await;
+    if let Some(ref did) = webhook_delivery_id {
+        let _ = query("UPDATE webhook_deliveries SET session_id = ? WHERE id = ?")
+            .bind(&session.id)
+            .bind(did)
+            .execute(&db)
+            .await;
+    }
 
     let mut effective_dir = base_dir.clone();
     if automation.use_worktree && automation.target_node_id.is_none() {
         let short_id: String = run.id.chars().take(8).collect();
-        let branch = format!("helix/cron-{}", short_id);
+        let branch = format!("helix/{}-{}", prefix.to_ascii_lowercase(), short_id);
         match service::create_git_worktree(&base_dir, &branch) {
             Ok((wt_path, wt_branch)) => {
                 effective_dir = wt_path.clone();
@@ -1339,8 +1879,11 @@ async fn execute_automation_run(
                     sink.as_ref(),
                     &automation,
                     &run.id,
+                    &trigger,
+                    webhook_delivery_id.as_deref(),
                     RUN_STATUS_FAILED,
                     Some(&session.id),
+                    None,
                     None,
                     None,
                     None,
@@ -1363,7 +1906,7 @@ async fn execute_automation_run(
             parent_session_id: session.id.clone(),
             target_node_id: node_id.clone(),
             prompt: run.resolved_prompt.clone(),
-            title: Some(format!("[Cron] {}", automation.name)),
+            title: Some(format!("[{}] {}", prefix, automation.name)),
             agent_connection_id: automation.agent_connection_id.clone(),
             use_worktree: automation.use_worktree,
             keep_alive: false,
@@ -1383,6 +1926,8 @@ async fn execute_automation_run(
                     sink.as_ref(),
                     &automation,
                     &run.id,
+                    &trigger,
+                    webhook_delivery_id.as_deref(),
                     if ok {
                         RUN_STATUS_COMPLETED
                     } else {
@@ -1391,6 +1936,7 @@ async fn execute_automation_run(
                     Some(&session.id),
                     None,
                     Some(&res.remote_task_id),
+                    None,
                     if ok {
                         Some(truncate_summary(&res.output, 500))
                     } else {
@@ -1411,8 +1957,11 @@ async fn execute_automation_run(
                     sink.as_ref(),
                     &automation,
                     &run.id,
+                    &trigger,
+                    webhook_delivery_id.as_deref(),
                     RUN_STATUS_FAILED,
                     Some(&session.id),
+                    None,
                     None,
                     None,
                     None,
@@ -1434,7 +1983,7 @@ async fn execute_automation_run(
             max_parallel_workers: None,
             max_retries: None,
             auto_run_plan: Some(true),
-            auto_approve_workers: Some(true),
+            auto_approve_workers: Some(automation.permission_policy == "allow-all"),
             auto_merge_worktrees: None,
             auto_roles: automation.team_preset_id.is_none(),
             inherited_config_options: if config_overrides.is_empty() {
@@ -1457,9 +2006,12 @@ async fn execute_automation_run(
                     sink.as_ref(),
                     &automation,
                     &run.id,
+                    &trigger,
+                    webhook_delivery_id.as_deref(),
                     RUN_STATUS_COMPLETED,
                     Some(&session.id),
                     Some(&tw_run.id),
+                    None,
                     None,
                     Some(format!("Started Teamwork run {}", tw_run.id)),
                     None,
@@ -1472,8 +2024,11 @@ async fn execute_automation_run(
                     sink.as_ref(),
                     &automation,
                     &run.id,
+                    &trigger,
+                    webhook_delivery_id.as_deref(),
                     RUN_STATUS_FAILED,
                     Some(&session.id),
+                    None,
                     None,
                     None,
                     None,
@@ -1485,7 +2040,7 @@ async fn execute_automation_run(
         return;
     }
 
-    // 3. Direct headless ACP prompt execution
+    // 3. Direct headless ACP prompt execution (enforcing HeadlessPermissionPolicy)
     let agent = match service::resolve_agent_by_id_or_name(
         &db,
         automation
@@ -1502,8 +2057,11 @@ async fn execute_automation_run(
                 sink.as_ref(),
                 &automation,
                 &run.id,
+                &trigger,
+                webhook_delivery_id.as_deref(),
                 RUN_STATUS_FAILED,
                 Some(&session.id),
+                None,
                 None,
                 None,
                 None,
@@ -1539,8 +2097,11 @@ async fn execute_automation_run(
                 sink.as_ref(),
                 &automation,
                 &run.id,
+                &trigger,
+                webhook_delivery_id.as_deref(),
                 RUN_STATUS_COMPLETED,
                 Some(&session.id),
+                None,
                 None,
                 None,
                 Some(truncate_summary(&res.output_text, 500)),
@@ -1554,8 +2115,11 @@ async fn execute_automation_run(
                 sink.as_ref(),
                 &automation,
                 &run.id,
+                &trigger,
+                webhook_delivery_id.as_deref(),
                 RUN_STATUS_FAILED,
                 Some(&session.id),
+                None,
                 None,
                 None,
                 None,

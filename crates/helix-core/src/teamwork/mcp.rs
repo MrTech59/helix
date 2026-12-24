@@ -12,9 +12,9 @@ use crate::internal_mcp_http::{BoxedMcpFuture, InternalMcpHttpServer};
 use crate::service::AcpSessionManager;
 
 use super::{
-    add_teamwork_note, apply_auto_generated_roles, get_teamwork_run, get_teamwork_task,
-    list_teamwork_notes, list_teamwork_tasks, upsert_teamwork_tasks, TeamworkTask,
-    UpsertTeamworkTaskInput,
+    add_teamwork_note, apply_auto_generated_roles, dependency_would_cycle, get_teamwork_run,
+    get_teamwork_task, list_teamwork_notes, list_teamwork_tasks, upsert_teamwork_tasks,
+    TeamworkTask, UpsertTeamworkTaskInput,
 };
 
 #[derive(Debug, Clone)]
@@ -327,7 +327,7 @@ async fn handle_jsonrpc(
                         "properties": {
                             "outcome": { "type": "string", "enum": ["completed", "needs_rework", "failed"] },
                             "summary": { "type": "string" },
-                            "targetTaskKey": { "type": "string", "description": "Upstream task key (e.g. T1) to send back for rework when outcome is needs_rework" },
+                            "targetTaskKey": { "type": "string", "description": "Upstream task key (e.g. T1) or this task's own key to send back for rework when outcome is needs_rework; must not be a downstream dependent" },
                             "feedback": { "type": "string", "description": "Actionable rework instructions or failure reason" }
                         },
                         "required": ["outcome", "summary"]
@@ -819,6 +819,27 @@ async fn handle_tool_call(
                 }
             };
 
+            if status == "needs_rework" {
+                if let Some(target) = &target_key {
+                    let task = get_teamwork_task(db, task_id).await?;
+                    if target != &task.task_key {
+                        let tasks = list_teamwork_tasks(db, run_id).await?;
+                        if !tasks.iter().any(|t| t.task_key == *target) {
+                            return Err(format!(
+                                "targetTaskKey '{}' does not match any task in this run",
+                                target
+                            ));
+                        }
+                        if dependency_would_cycle(&task.task_key, target, &tasks) {
+                            return Err(format!(
+                                "targetTaskKey '{}' is downstream of '{}' and would create a dependency cycle; report needs_rework targeting '{}' itself or an upstream task",
+                                target, task.task_key, task.task_key
+                            ));
+                        }
+                    }
+                }
+            }
+
             let encoded_feedback = if status == "needs_rework" {
                 Some(
                     json!({
@@ -832,17 +853,33 @@ async fn handle_tool_call(
             };
 
             let now = Utc::now();
-            query(
-                "UPDATE teamwork_tasks SET status = ?, result_summary = ?, rework_feedback = ?, updated_at = ? WHERE id = ?",
-            )
-            .bind(status)
-            .bind(&summary)
-            .bind(&encoded_feedback)
-            .bind(&now)
-            .bind(task_id)
-            .execute(db)
-            .await
-            .map_err(|e| e.to_string())?;
+            if matches!(status, "completed" | "failed") {
+                query(
+                    "UPDATE teamwork_tasks SET status = ?, result_summary = ?, rework_feedback = ?, started_at = COALESCE(started_at, ?), completed_at = ?, updated_at = ? WHERE id = ?",
+                )
+                .bind(status)
+                .bind(&summary)
+                .bind(&encoded_feedback)
+                .bind(&now)
+                .bind(&now)
+                .bind(&now)
+                .bind(task_id)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+            } else {
+                query(
+                    "UPDATE teamwork_tasks SET status = ?, result_summary = ?, rework_feedback = ?, completed_at = NULL, updated_at = ? WHERE id = ?",
+                )
+                .bind(status)
+                .bind(&summary)
+                .bind(&encoded_feedback)
+                .bind(&now)
+                .bind(task_id)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+            }
 
             Ok(json!({ "ok": true, "status": status }).to_string())
         }

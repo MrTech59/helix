@@ -1,6 +1,7 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import {
   backendInvoke as invoke,
+  backendListen,
   getActiveRemoteBackend,
   getDeviceId,
   isLocalBackend,
@@ -11,6 +12,7 @@ import type {
   AcpListedSession,
   AcpProviderUpdateCheck,
   AcpProviderUpdateResult,
+  ActionNeededItem,
   ActiveSessionsSummary,
   AgentAuthMethodInfo,
   AgentAuthStateEvent,
@@ -18,6 +20,7 @@ import type {
   AgentMemoryStatus,
   AgentSkill,
   AgentTestResult,
+  AnswerSessionQuestionResult,
   AppControlConfig,
   AuthProbeResult,
   AutoRetentionConfig,
@@ -31,13 +34,17 @@ import type {
   ContextTransferMode,
   CreateAutomationInput,
   CreateIssueInput,
+  CreateNotificationInput,
   CreatePullRequestInput,
   CreateQueuedTaskFromIssueInput,
   CreateQueuedTaskInput,
   CreateSessionWorkerOptions,
   CronPreviewResult,
+  CrossProjectIssueFilter,
+  CrossProjectIssuePage,
   CrossProjectPullRequestFilter,
   CrossProjectPullRequestPage,
+  CrossProjectQueuedTask,
   DetectedAcpAgent,
   DetectedRepository,
   DetectedShell,
@@ -61,16 +68,23 @@ import type {
   GeneratedPrDraft,
   GenerateTeamPresetInput,
   GeneratedTeamPreset,
+  GlobalTaskQueueState,
   HandoffSessionWorkerInput,
   HindsightBank,
   ImportExternalSessionItem,
   ImportExternalSessionsResult,
   ImportSource,
+  InboxSummary,
+  InboxUpdatedEvent,
   IssueComment,
   IssueDetail,
+  IssueFilterPreset,
+  IssueFilterState,
   IssueListFilter,
   IssuePage,
   IssueSummary,
+  IssueViewState,
+  ListNotificationsFilter,
   LocalOAuthLoopbackResult,
   McpOAuthStartResult,
   McpOAuthStatus,
@@ -82,6 +96,8 @@ import type {
   MemoryReflectResult,
   MemoryScope,
   Message,
+  Notification,
+  PermissionDecision,
   PermissionPolicy,
   ForkSessionResult,
   PtyScrollback,
@@ -95,16 +111,22 @@ import type {
   PrFilterState,
   PrViewState,
   Project,
+  ProjectActivitySummary,
   ProjectDevinConfig,
   ProjectGitBranches,
+  ProjectLifecycleStatus,
   ProjectNodeMapping,
   ProjectSourceControl,
   ProjectTaskQueueConfig,
   QueuedTask,
   TaskDiffDetail,
+  TestWebhookInput,
+  TestWebhookResult,
   UpdateAutomationInput,
+  UpdateProjectMetadataInput,
   UpdateProjectTaskQueueConfigInput,
   UpdateQueuedTaskInput,
+  WebhookDelivery,
   AttachmentCleanupStats,
   AttachmentDataResponse,
   AttachmentStorageStats,
@@ -119,7 +141,9 @@ import type {
   PullRequestReviewThreadsResponse,
   PullRequestSummary,
   RateLimitBudgetSnapshot,
+  ReplyToNotificationResult,
   RevertDiffResult,
+  RotateWebhookSecretResult,
   SaveAgentSkillInput,
   SecretMetadata,
   SecretStoreInfo,
@@ -129,6 +153,7 @@ import type {
   Session,
   SessionConfigOption,
   SessionLiveState,
+  SessionSnoozeUpdatedEvent,
   SessionSourceControlLink,
   Skill,
   SkillScope,
@@ -176,8 +201,21 @@ import type {
   WorktreeRepoTrustRecord,
   CheckpointRestorePreview,
   CheckpointRestoreResult,
+  AddConnectorAllowedSenderInput,
+  ConnectorAllowedSender,
+  ConnectorEvent,
+  ConnectorPairingCode,
+  ConnectorStatus,
+  ConnectorTestResult,
+  CreateMessagingConnectorInput,
+  MessagingConnectorRecord,
+  UpdateMessagingConnectorInput,
 } from "./types";
 import type { SessionStats } from "./utils/sessionStats";
+import type {
+  PendingMessageInput,
+  PendingQueueState,
+} from "./utils/pendingMessages";
 import type { AppearanceSettings, CustomTheme } from "./themes";
 import type { AppSettings } from "./settings";
 
@@ -215,6 +253,7 @@ export const updateProject = (
   defaultAgentConnectionId: string | null = null,
   defaultConfigOptions?: string,
   permissionPolicy?: PermissionPolicy,
+  metadata?: UpdateProjectMetadataInput,
 ): Promise<Project> =>
   invoke("update_project", {
     id,
@@ -225,7 +264,45 @@ export const updateProject = (
     defaultAgentConnectionId,
     defaultConfigOptions: defaultConfigOptions ?? null,
     permissionPolicy: permissionPolicy ?? null,
+    ...(metadata?.lifecycleStatus !== undefined
+      ? { lifecycleStatus: metadata.lifecycleStatus }
+      : {}),
+    ...(metadata?.pinned !== undefined ? { pinned: metadata.pinned } : {}),
+    ...(metadata?.groupName !== undefined
+      ? { groupName: metadata.groupName }
+      : {}),
+    ...(metadata?.sortOrder !== undefined
+      ? { sortOrder: metadata.sortOrder }
+      : {}),
+    ...(metadata?.accentColor !== undefined
+      ? { accentColor: metadata.accentColor }
+      : {}),
   });
+
+export const updateProjectMetadata = (
+  id: string,
+  input: UpdateProjectMetadataInput,
+): Promise<Project> => invoke("update_project_metadata", { id, input });
+
+export const setProjectLifecycleStatus = (
+  id: string,
+  lifecycleStatus: ProjectLifecycleStatus,
+): Promise<Project> =>
+  invoke("set_project_lifecycle_status", { id, lifecycleStatus });
+
+export const setProjectPinned = (
+  id: string,
+  pinned: boolean,
+): Promise<Project> => invoke("set_project_pinned", { id, pinned });
+
+export const setProjectGroup = (
+  id: string,
+  groupName?: string | null,
+): Promise<Project> =>
+  invoke("set_project_group", { id, groupName: groupName ?? null });
+
+export const reorderProjects = (projectIds: string[]): Promise<Project[]> =>
+  invoke("reorder_projects", { projectIds });
 
 export const deleteProject = (id: string): Promise<void> =>
   invoke("delete_project", { id });
@@ -609,6 +686,35 @@ export const getSessionLiveState = (
 ): Promise<SessionLiveState | null> =>
   invoke("get_session_live_state", { sessionId });
 
+export const getPendingMessages = (
+  sessionId: string,
+): Promise<PendingQueueState> =>
+  invoke("get_pending_messages", { sessionId });
+
+export const enqueuePendingMessage = (
+  sessionId: string,
+  input: PendingMessageInput,
+): Promise<PendingQueueState> =>
+  invoke("enqueue_pending_message", { sessionId, input });
+
+export const removePendingMessage = (
+  sessionId: string,
+  messageId: string,
+): Promise<PendingQueueState> =>
+  invoke("remove_pending_message", { sessionId, messageId });
+
+export const sendPendingMessageNow = (
+  sessionId: string,
+  messageId: string,
+): Promise<PendingQueueState> =>
+  invoke("send_pending_message_now", { sessionId, messageId });
+
+export const setPendingQueuePaused = (
+  sessionId: string,
+  paused: boolean,
+): Promise<PendingQueueState> =>
+  invoke("set_pending_queue_paused", { sessionId, paused });
+
 export const listActiveSessions = (): Promise<ActiveSessionsSummary> =>
   invoke("list_active_sessions");
 
@@ -619,6 +725,15 @@ export const listSessionWorkspaceFiles = (
   invoke("list_session_workspace_files", {
     sessionId,
     query: query ?? null,
+  });
+
+export const listSessionWorkspaceDirectory = (
+  sessionId: string,
+  path?: string | null,
+): Promise<import("./types").WorkspaceDirectoryEntry[]> =>
+  invoke("list_session_workspace_directory", {
+    sessionId,
+    path: path ?? null,
   });
 
 export const listSessionRemoteDirectory = (
@@ -1923,6 +2038,51 @@ export const listIssues = (
     forceRefresh: forceRefresh ?? null,
   });
 
+export const listAllIssues = (
+  filter?: CrossProjectIssueFilter,
+  forceRefresh?: boolean,
+): Promise<CrossProjectIssuePage> =>
+  invoke("list_all_issues", {
+    filter: filter ?? null,
+    forceRefresh: forceRefresh ?? null,
+  });
+
+export const listSessionsForIssue = (
+  projectId: string,
+  issueKey: string,
+): Promise<Session[]> =>
+  invoke("list_sessions_for_issue", { projectId, issueKey });
+
+export const getIssueViewState = (
+  scopeKey: string,
+): Promise<IssueViewState | null> => invoke("get_issue_view_state", { scopeKey });
+
+export const saveIssueViewState = (
+  scopeKey: string,
+  filters: IssueFilterState,
+  activePresetId: string | null = null,
+): Promise<IssueViewState> =>
+  invoke("save_issue_view_state", { scopeKey, filters, activePresetId });
+
+export const listIssueFilterPresets = (): Promise<IssueFilterPreset[]> =>
+  invoke("list_issue_filter_presets");
+
+export const createIssueFilterPreset = (
+  name: string,
+  filters: IssueFilterState,
+): Promise<IssueFilterPreset> =>
+  invoke("create_issue_filter_preset", { name, filters });
+
+export const updateIssueFilterPreset = (
+  id: string,
+  name: string,
+  filters: IssueFilterState,
+): Promise<IssueFilterPreset> =>
+  invoke("update_issue_filter_preset", { id, name, filters });
+
+export const deleteIssueFilterPreset = (id: string): Promise<void> =>
+  invoke("delete_issue_filter_preset", { id });
+
 export const getIssue = (
   projectId: string,
   key: string,
@@ -2460,6 +2620,39 @@ export const previewCronSchedule = (
 ): Promise<CronPreviewResult> =>
   invoke("preview_cron_schedule", { cronExpression, timezone, count });
 
+export const rotateAutomationWebhookSecret = (
+  id: string,
+  customSecret?: string | null,
+): Promise<RotateWebhookSecretResult> =>
+  invoke("rotate_automation_webhook_secret", {
+    id,
+    customSecret: customSecret ?? null,
+  });
+
+export const testAutomationWebhook = (
+  input: TestWebhookInput,
+): Promise<TestWebhookResult> => invoke("test_automation_webhook", { input });
+
+export const listWebhookDeliveries = (
+  automationId: string,
+  limit = 50,
+): Promise<WebhookDelivery[]> =>
+  invoke("list_webhook_deliveries", { automationId, limit });
+
+export const getWebhookDelivery = (id: string): Promise<WebhookDelivery> =>
+  invoke("get_webhook_delivery", { id });
+
+export const WEBHOOK_DELIVERY_RECEIVED_EVENT = "webhook:delivery_received";
+
+export const onWebhookDeliveryReceived = (
+  handler: (delivery: WebhookDelivery) => void,
+): Promise<() => void> =>
+  backendListen<WebhookDelivery>(WEBHOOK_DELIVERY_RECEIVED_EVENT, (event) => {
+    if (event.payload) {
+      handler(event.payload);
+    }
+  });
+
 // Project-Level Unattended Task Queue
 export const getProjectTaskQueueConfig = (
   projectId: string,
@@ -2517,3 +2710,259 @@ export const processTaskQueueNow = (
   projectId?: string | null,
 ): Promise<QueuedTask[]> =>
   invoke("process_task_queue_now", { projectId: projectId ?? null });
+
+// Mission Control: Project Activity Rollup & Cross-Project Task Queue (#37)
+export const PROJECT_ACTIVITY_UPDATED_EVENT = "project:activity_updated";
+export const TASK_QUEUE_GLOBAL_STATE_UPDATED_EVENT =
+  "task-queue-global-state-updated";
+
+export const getProjectActivityRollup = (): Promise<ProjectActivitySummary[]> =>
+  invoke("get_project_activity_rollup");
+
+export const getProjectActivitySummary = (
+  projectId: string,
+): Promise<ProjectActivitySummary> =>
+  invoke("get_project_activity_summary", { projectId });
+
+export const listAllQueuedTasks = (params?: {
+  statuses?: string[] | null;
+  projectId?: string | null;
+}): Promise<CrossProjectQueuedTask[]> =>
+  invoke("list_all_queued_tasks", {
+    ...(params?.statuses !== undefined ? { statuses: params.statuses } : {}),
+    ...(params?.projectId !== undefined ? { projectId: params.projectId } : {}),
+  });
+
+export const getGlobalTaskQueueState = (): Promise<GlobalTaskQueueState> =>
+  invoke("get_global_task_queue_state");
+
+export const pauseAllTaskQueues = (): Promise<GlobalTaskQueueState> =>
+  invoke("pause_all_task_queues");
+
+export const resumeAllTaskQueues = (): Promise<GlobalTaskQueueState> =>
+  invoke("resume_all_task_queues");
+
+export const setGlobalTaskQueuePaused = (
+  paused: boolean,
+): Promise<GlobalTaskQueueState> =>
+  invoke("set_global_task_queue_paused", { paused });
+
+export const onProjectActivityUpdated = (
+  handler: (summary: ProjectActivitySummary) => void,
+): Promise<() => void> =>
+  backendListen<ProjectActivitySummary>(
+    PROJECT_ACTIVITY_UPDATED_EVENT,
+    (event) => {
+      if (event.payload) {
+        handler(event.payload);
+      }
+    },
+  );
+
+export const onGlobalTaskQueueStateUpdated = (
+  handler: (state: GlobalTaskQueueState) => void,
+): Promise<() => void> =>
+  backendListen<GlobalTaskQueueState>(
+    TASK_QUEUE_GLOBAL_STATE_UPDATED_EVENT,
+    (event) => {
+      if (event.payload) {
+        handler(event.payload);
+      }
+    },
+  );
+
+// Unified Inbox, Persistent Notifications & Session Snooze (#24 + #15)
+export const NOTIFICATION_CREATED_EVENT = "notification:created";
+export const NOTIFICATION_UPDATED_EVENT = "notification:updated";
+export const INBOX_UPDATED_EVENT = "inbox:updated";
+export const SESSION_SNOOZE_UPDATED_EVENT = "session:snooze_updated";
+
+export const getInboxSummary = (): Promise<InboxSummary> =>
+  invoke("get_inbox_summary");
+
+export const listActionNeededItems = (
+  projectId?: string | null,
+): Promise<ActionNeededItem[]> =>
+  invoke(
+    "list_action_needed_items",
+    projectId ? { projectId } : {},
+  );
+
+export const resolvePermissionAction = (
+  requestId: string,
+  decision: PermissionDecision,
+): Promise<void> =>
+  invoke("resolve_permission_action", { requestId, decision });
+
+export const answerSessionQuestion = (
+  sessionId: string,
+  answer: string,
+): Promise<AnswerSessionQuestionResult> =>
+  invoke("answer_session_question", { sessionId, answer });
+
+export const replyToNotification = (
+  notificationId: string,
+  message: string,
+): Promise<ReplyToNotificationResult> =>
+  invoke("reply_to_notification", { notificationId, message });
+
+export const listNotifications = (
+  filter?: ListNotificationsFilter,
+): Promise<Notification[]> =>
+  invoke("list_notifications", filter ? { filter } : {});
+
+export const createNotification = (
+  input: CreateNotificationInput,
+): Promise<Notification> => invoke("create_notification", { input });
+
+export const markNotificationRead = (id: string): Promise<Notification> =>
+  invoke("mark_notification_read", { id });
+
+export const markAllNotificationsRead = (
+  projectId?: string | null,
+): Promise<number> =>
+  invoke(
+    "mark_all_notifications_read",
+    projectId ? { projectId } : {},
+  );
+
+export const dismissNotification = (id: string): Promise<Notification> =>
+  invoke("dismiss_notification", { id });
+
+export const dismissAllNotifications = (
+  projectId?: string | null,
+): Promise<number> =>
+  invoke(
+    "dismiss_all_notifications",
+    projectId ? { projectId } : {},
+  );
+
+export const snoozeSession = (
+  sessionId: string,
+  snoozedUntil: string,
+): Promise<Session> =>
+  invoke("snooze_session", { sessionId, snoozedUntil });
+
+export const unsnoozeSession = (sessionId: string): Promise<Session> =>
+  invoke("unsnooze_session", { sessionId });
+
+export const onNotificationCreated = (
+  handler: (notification: Notification) => void,
+): Promise<() => void> =>
+  backendListen<Notification>(NOTIFICATION_CREATED_EVENT, (event) => {
+    if (event.payload) {
+      handler(event.payload);
+    }
+  });
+
+export const onNotificationUpdated = (
+  handler: (notification: Notification) => void,
+): Promise<() => void> =>
+  backendListen<Notification>(NOTIFICATION_UPDATED_EVENT, (event) => {
+    if (event.payload) {
+      handler(event.payload);
+    }
+  });
+
+export const onInboxUpdated = (
+  handler: (event: InboxUpdatedEvent) => void,
+): Promise<() => void> =>
+  backendListen<InboxUpdatedEvent>(INBOX_UPDATED_EVENT, (event) => {
+    if (event.payload) {
+      handler(event.payload);
+    }
+  });
+
+export const onSessionSnoozeUpdated = (
+  handler: (event: SessionSnoozeUpdatedEvent) => void,
+): Promise<() => void> =>
+  backendListen<SessionSnoozeUpdatedEvent>(
+    SESSION_SNOOZE_UPDATED_EVENT,
+    (event) => {
+      if (event.payload) {
+        handler(event.payload);
+      }
+    },
+  );
+
+// Messaging Connectors Framework & Telegram Bot (#40)
+export const CONNECTOR_STATUS_CHANGED_EVENT = "connector-status-changed";
+export const CONNECTOR_EVENT_LOGGED_EVENT = "connector-event-logged";
+
+export const listMessagingConnectors = (): Promise<MessagingConnectorRecord[]> =>
+  invoke("list_messaging_connectors");
+
+export const createMessagingConnector = (
+  input: CreateMessagingConnectorInput,
+): Promise<MessagingConnectorRecord> =>
+  invoke("create_messaging_connector", { input });
+
+export const updateMessagingConnector = (
+  id: string,
+  input: UpdateMessagingConnectorInput,
+): Promise<MessagingConnectorRecord> =>
+  invoke("update_messaging_connector", { id, input });
+
+export const deleteMessagingConnector = (id: string): Promise<void> =>
+  invoke("delete_messaging_connector", { id });
+
+export const testMessagingConnector = (
+  id: string,
+): Promise<ConnectorTestResult> =>
+  invoke("test_messaging_connector", { id });
+
+export const startConnectorPairing = (
+  connectorId: string,
+  ttlSeconds?: number,
+): Promise<ConnectorPairingCode> =>
+  invoke(
+    "start_connector_pairing",
+    ttlSeconds !== undefined ? { connectorId, ttlSeconds } : { connectorId },
+  );
+
+export const listConnectorAllowedSenders = (
+  connectorId: string,
+): Promise<ConnectorAllowedSender[]> =>
+  invoke("list_connector_allowed_senders", { connectorId });
+
+export const addConnectorAllowedSender = (
+  connectorId: string,
+  input: AddConnectorAllowedSenderInput,
+): Promise<ConnectorAllowedSender> =>
+  invoke("add_connector_allowed_sender", { connectorId, input });
+
+export const removeConnectorAllowedSender = (
+  connectorId: string,
+  senderId: string,
+): Promise<void> =>
+  invoke("remove_connector_allowed_sender", { connectorId, senderId });
+
+export const listConnectorEvents = (
+  connectorId: string,
+  limit?: number,
+): Promise<ConnectorEvent[]> =>
+  invoke(
+    "list_connector_events",
+    limit !== undefined ? { connectorId, limit } : { connectorId },
+  );
+
+export const listConnectorStatuses = (): Promise<ConnectorStatus[]> =>
+  invoke("list_connector_statuses");
+
+export const onConnectorStatusChanged = (
+  handler: (status: ConnectorStatus) => void,
+): Promise<() => void> =>
+  backendListen<ConnectorStatus>(CONNECTOR_STATUS_CHANGED_EVENT, (event) => {
+    if (event.payload) {
+      handler(event.payload);
+    }
+  });
+
+export const onConnectorEventLogged = (
+  handler: (event: ConnectorEvent) => void,
+): Promise<() => void> =>
+  backendListen<ConnectorEvent>(CONNECTOR_EVENT_LOGGED_EVENT, (event) => {
+    if (event.payload) {
+      handler(event.payload);
+    }
+  });

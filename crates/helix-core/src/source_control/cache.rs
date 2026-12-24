@@ -7,9 +7,9 @@ use crate::service::FileChangeEntry;
 
 use super::remote::normalize_host;
 use super::{
-    CrossProjectPullRequestFilter, CrossProjectPullRequestPage, IssueDetail, IssueListFilter,
-    IssuePage, PullRequestDetail, PullRequestListFilter, PullRequestPage,
-    SourceControlProviderKind,
+    CrossProjectIssueFilter, CrossProjectIssuePage, CrossProjectPullRequestFilter,
+    CrossProjectPullRequestPage, IssueDetail, IssueListFilter, IssuePage, PullRequestDetail,
+    PullRequestListFilter, PullRequestPage, SourceControlProviderKind,
 };
 
 const DEFAULT_MAX_CACHE_ENTRIES: usize = 512;
@@ -27,6 +27,8 @@ pub struct CacheTtlConfig {
     pub pr_diff_stale: Duration,
     pub issue_list_fresh: Duration,
     pub issue_list_stale: Duration,
+    pub cross_project_issue_list_fresh: Duration,
+    pub cross_project_issue_list_stale: Duration,
     pub issue_detail_fresh: Duration,
     pub issue_detail_stale: Duration,
 }
@@ -44,6 +46,8 @@ impl Default for CacheTtlConfig {
             pr_diff_stale: Duration::from_secs(300),
             issue_list_fresh: Duration::from_secs(30),
             issue_list_stale: Duration::from_secs(120),
+            cross_project_issue_list_fresh: Duration::from_secs(30),
+            cross_project_issue_list_stale: Duration::from_secs(120),
             issue_detail_fresh: Duration::from_secs(20),
             issue_detail_stale: Duration::from_secs(120),
         }
@@ -70,6 +74,9 @@ pub enum CacheKey {
     },
     IssueList {
         project_id: String,
+        filter_key: String,
+    },
+    CrossProjectIssueList {
         filter_key: String,
     },
     IssueDetail {
@@ -111,6 +118,7 @@ pub enum CachedPayload {
     PrDetail(PullRequestDetail),
     PrDiff(Vec<FileChangeEntry>),
     IssuePage(IssuePage),
+    CrossProjectIssuePage(CrossProjectIssuePage),
     IssueDetail(IssueDetail),
 }
 
@@ -204,6 +212,10 @@ impl SourceControlCache {
             CacheKey::IssueList { .. } => {
                 (self.config.issue_list_fresh, self.config.issue_list_stale)
             }
+            CacheKey::CrossProjectIssueList { .. } => (
+                self.config.cross_project_issue_list_fresh,
+                self.config.cross_project_issue_list_stale,
+            ),
             CacheKey::IssueDetail { .. } => (
                 self.config.issue_detail_fresh,
                 self.config.issue_detail_stale,
@@ -325,7 +337,7 @@ impl SourceControlCache {
         });
     }
 
-    /// Invalidate cached entries for a specific issue (detail and project issue lists).
+    /// Invalidate cached entries for a specific issue (detail, project issue lists, and cross-project issue lists).
     pub fn invalidate_issue(&self, project_id: &str, issue_key: &str) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         let Ok(mut guard) = self.entries.lock() else {
@@ -339,11 +351,12 @@ impl SourceControlCache {
             CacheKey::IssueList {
                 project_id: pid, ..
             } => pid != project_id,
+            CacheKey::CrossProjectIssueList { .. } => false,
             _ => true,
         });
     }
 
-    /// Invalidate all issue list caches for a project, e.g., after creating an issue.
+    /// Invalidate all issue list caches for a project (plus cross-project issue lists), e.g., after creating an issue.
     pub fn invalidate_project_issue_lists(&self, project_id: &str) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         let Ok(mut guard) = self.entries.lock() else {
@@ -353,25 +366,29 @@ impl SourceControlCache {
             CacheKey::IssueList {
                 project_id: pid, ..
             } => pid != project_id,
+            CacheKey::CrossProjectIssueList { .. } => false,
             _ => true,
         });
     }
 
-    /// Invalidate all cached entries associated with a project (and cross-project PR lists).
+    /// Invalidate all cached entries associated with a project (and cross-project PR/issue lists).
     pub fn invalidate_project(&self, project_id: &str) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         let Ok(mut guard) = self.entries.lock() else {
             return;
         };
         guard.retain(|k, v| {
-            if matches!(k, CacheKey::CrossProjectPrList { .. }) {
+            if matches!(
+                k,
+                CacheKey::CrossProjectPrList { .. } | CacheKey::CrossProjectIssueList { .. }
+            ) {
                 return false;
             }
             v.meta.project_id.as_deref() != Some(project_id)
         });
     }
 
-    /// Invalidate all cached entries associated with a provider + host (and cross-project PR lists).
+    /// Invalidate all cached entries associated with a provider + host (and cross-project PR/issue lists).
     pub fn invalidate_host(&self, provider: SourceControlProviderKind, host: &str) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         let norm_host = normalize_host(host);
@@ -379,7 +396,10 @@ impl SourceControlCache {
             return;
         };
         guard.retain(|k, v| {
-            if matches!(k, CacheKey::CrossProjectPrList { .. }) {
+            if matches!(
+                k,
+                CacheKey::CrossProjectPrList { .. } | CacheKey::CrossProjectIssueList { .. }
+            ) {
                 return false;
             }
             !(v.meta.provider == Some(provider)
@@ -438,6 +458,29 @@ pub fn issue_list_filter_key(filter: &IssueListFilter) -> String {
         filter.search.as_deref().unwrap_or("").trim(),
         labels.join(","),
         filter.limit.map(|v| v.to_string()).unwrap_or_default(),
+        filter.page.map(|v| v.to_string()).unwrap_or_default(),
+    )
+}
+
+pub fn cross_project_issue_filter_key(filter: &CrossProjectIssueFilter) -> String {
+    let mut pids = filter.project_ids.clone().unwrap_or_default();
+    pids.sort();
+    pids.dedup();
+    let mut labels = filter.labels.clone().unwrap_or_default();
+    labels.sort();
+    labels.dedup();
+    format!(
+        "s={}|i={}|q={}|lbl={}|prov={}|pids={}|lpp={}|p={}",
+        filter.state.as_deref().unwrap_or("").trim(),
+        filter.involvement.as_deref().unwrap_or("").trim(),
+        filter.search.as_deref().unwrap_or("").trim(),
+        labels.join(","),
+        filter.provider.as_deref().unwrap_or("").trim(),
+        pids.join(","),
+        filter
+            .limit_per_project
+            .map(|v| v.to_string())
+            .unwrap_or_default(),
         filter.page.map(|v| v.to_string()).unwrap_or_default(),
     )
 }

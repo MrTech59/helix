@@ -1,15 +1,21 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_SETTINGS,
+  DEFAULT_WORKSPACE_SHORTCUTS,
   PINNED_SESSIONS_STORAGE_KEY,
   SETTINGS_STORAGE_KEY,
   SOUND_ALERT_PRESETS,
+  formatKeyboardEventAsShortcut,
   hasStoredPinnedSessions,
   hasStoredSettings,
   loadPinnedSessions,
+  loadPersistedWorkspace,
   loadSettings,
+  matchesShortcut,
+  normalizeShortcut,
   sanitizePinnedSessionIds,
   sanitizeSettings,
+  savePersistedWorkspace,
   savePinnedSessionsToStorage,
   saveSettings,
 } from "./settings";
@@ -179,5 +185,132 @@ describe("settings persistence", () => {
     expect(window.localStorage.getItem(PINNED_SESSIONS_STORAGE_KEY)).toBe(
       JSON.stringify(["s2", "s1"]),
     );
+  });
+});
+
+describe("sidebar navigation visibility & workspace shortcuts", () => {
+  it("defaults all 4 sidebar workspace nav items to visible with default shortcuts", () => {
+    expect(DEFAULT_SETTINGS.showSidebarMissionControl).toBe(true);
+    expect(DEFAULT_SETTINGS.showSidebarInbox).toBe(true);
+    expect(DEFAULT_SETTINGS.showSidebarPullRequests).toBe(true);
+    expect(DEFAULT_SETTINGS.showSidebarIssues).toBe(true);
+    expect(DEFAULT_SETTINGS.workspaceShortcuts).toEqual(
+      DEFAULT_WORKSPACE_SHORTCUTS,
+    );
+  });
+
+  it("normalizes, formats, and matches keyboard shortcuts cleanly", () => {
+    expect(normalizeShortcut("ctrl+shift+m")).toBe("Ctrl+Shift+M");
+    expect(normalizeShortcut("meta+alt+1")).toBe("Ctrl+Alt+1");
+    expect(normalizeShortcut("x")).toBe("");
+    expect(normalizeShortcut("F5")).toBe("F5");
+
+    expect(
+      formatKeyboardEventAsShortcut({
+        key: "i",
+        code: "KeyI",
+        ctrlKey: true,
+        metaKey: false,
+        altKey: true,
+        shiftKey: false,
+      }),
+    ).toBe("Ctrl+Alt+I");
+
+    expect(
+      formatKeyboardEventAsShortcut({
+        key: "!",
+        code: "Digit1",
+        ctrlKey: true,
+        metaKey: false,
+        altKey: false,
+        shiftKey: true,
+      }),
+    ).toBe("Ctrl+Shift+1");
+
+    expect(
+      matchesShortcut(
+        {
+          key: "M",
+          code: "KeyM",
+          ctrlKey: true,
+          metaKey: false,
+          altKey: false,
+          shiftKey: true,
+        },
+        "Ctrl+Shift+M",
+      ),
+    ).toBe(true);
+
+    expect(
+      matchesShortcut(
+        {
+          key: "m",
+          code: "KeyM",
+          ctrlKey: true,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+        },
+        "Ctrl+Shift+M",
+      ),
+    ).toBe(false);
+  });
+
+  it("sanitizes custom and cleared workspace shortcuts while preserving defaults for invalid input", () => {
+    const sanitized = sanitizeSettings({
+      showSidebarMissionControl: false,
+      showSidebarIssues: false,
+      workspaceShortcuts: {
+        missionControl: "alt+m",
+        inbox: "",
+        pullRequests: "invalid_plain_key",
+        issues: "ctrl+shift+9",
+      },
+    });
+    expect(sanitized.showSidebarMissionControl).toBe(false);
+    expect(sanitized.showSidebarInbox).toBe(true);
+    expect(sanitized.showSidebarPullRequests).toBe(true);
+    expect(sanitized.showSidebarIssues).toBe(false);
+    expect(sanitized.workspaceShortcuts).toEqual({
+      missionControl: "Alt+M",
+      inbox: "",
+      pullRequests: DEFAULT_WORKSPACE_SHORTCUTS.pullRequests,
+      issues: "Ctrl+Shift+9",
+    });
+  });
+
+  it("persists and restores open Mission Control and Inbox workspace tab state", () => {
+    savePersistedWorkspace("local", {
+      openSessionIds: ["s-1"],
+      focusedSessionId: "s-1",
+      layoutMode: "single",
+      openMissionControlTab: true,
+      openInboxTab: true,
+      focusedWorkspaceTab: "inbox",
+    });
+
+    expect(loadPersistedWorkspace("local")).toEqual({
+      openSessionIds: ["s-1"],
+      focusedSessionId: "s-1",
+      layoutMode: "single",
+      openMissionControlTab: true,
+      openInboxTab: true,
+      focusedWorkspaceTab: "inbox",
+    });
+
+    // Legacy payloads without workspace tab flags remain backwards compatible
+    window.localStorage.setItem(
+      "helix_open_workspace_legacy",
+      JSON.stringify({
+        openSessionIds: ["s-legacy"],
+        focusedSessionId: "s-legacy",
+        layoutMode: "split",
+      }),
+    );
+    expect(loadPersistedWorkspace("legacy")).toEqual({
+      openSessionIds: ["s-legacy"],
+      focusedSessionId: "s-legacy",
+      layoutMode: "split",
+    });
   });
 });

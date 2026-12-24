@@ -1,47 +1,71 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  Activity,
   AlertTriangle,
   Bot,
   CalendarClock,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
+  Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
+  Filter,
+  FlaskConical,
+  GitBranch,
   History,
+  KeyRound,
+  ListTodo,
   Loader2,
   Pencil,
   Play,
   Plus,
   RefreshCw,
+  RotateCw,
   Server,
   Trash2,
   Users,
+  Webhook,
   X,
   XCircle,
 } from "lucide-react";
 import {
   createAutomation,
   deleteAutomation,
+  getEmbeddedServerStatus,
   listAgentConnections,
   listAutomationRuns,
   listAutomations,
   listProjects,
   listTeamPresets,
+  listWebhookDeliveries,
   listWorkerNodes,
+  onWebhookDeliveryReceived,
   previewCronSchedule,
+  rotateAutomationWebhookSecret,
+  testAutomationWebhook,
   toggleAutomationEnabled,
   triggerAutomationNow,
   updateAutomation,
 } from "../api";
-import { backendListen } from "../backend";
+import { backendListen, getActiveRemoteBackend } from "../backend";
 import type {
   AgentConnection,
   Automation,
   AutomationExecutionMode,
   AutomationRun,
+  AutomationTriggerType,
   CronPreviewResult,
   Project,
   TeamPreset,
+  TestWebhookResult,
+  WebhookDelivery,
+  WebhookFieldRule,
+  WebhookProvider,
   WorkerNode,
 } from "../types";
 import SearchableConfigSelect from "./SearchableConfigSelect";
@@ -50,8 +74,30 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
 import { cn } from "../lib/utils";
+import {
+  buildWebhookEndpointUrl,
+  deliveryStatusBadgeClass,
+  EVENT_TEMPLATE_VARIABLES,
+  formatCsvList,
+  formatDeliveryStatusLabel,
+  formatProviderLabel,
+  formatTriggerLabel,
+  isWebhookTrigger,
+  normalizeTriggerType,
+  normalizeWebhookProvider,
+  parseWebhookEventFilter,
+  RULE_OPERATOR_OPTIONS,
+  SCHEDULE_TEMPLATE_VARIABLES,
+  serializeWebhookEventFilter,
+  signatureHeaderHint,
+  WEBHOOK_FILTER_PRESETS,
+  WEBHOOK_PROVIDER_OPTIONS,
+  WEBHOOK_SAMPLE_PAYLOADS,
+} from "./webhookAutomationPresets";
 
 type CronBuilderMode = "interval" | "hourly" | "daily" | "weekly" | "monthly" | "custom";
+type HistoryModalTab = "runs" | "deliveries";
+type TriggerFilterTab = "all" | "schedule" | "webhook";
 
 const COMMON_TIMEZONES = [
   "UTC",
@@ -79,13 +125,6 @@ const WEEKDAYS = [
   { value: 4, label: "Thu" },
   { value: 5, label: "Fri" },
   { value: 6, label: "Sat" },
-];
-
-const TEMPLATE_VARIABLES = [
-  { token: "{{date}}", label: "Date (YYYY-MM-DD)" },
-  { token: "{{time}}", label: "Time (HH:MM)" },
-  { token: "{{project}}", label: "Project Name" },
-  { token: "{{automation}}", label: "Automation Name" },
 ];
 
 function buildCronFromVisual(
@@ -127,7 +166,7 @@ function detectBuilderState(expr: string): {
   weekdays: number[];
   dayOfMonth: number;
 } {
-  const parts = expr.trim().split(/\s+/);
+  const parts = (expr || "").trim().split(/\s+/);
   if (parts.length !== 5) {
     return {
       mode: "custom",
@@ -245,6 +284,24 @@ function statusBadgeClass(status?: string | null): string {
   }
 }
 
+function normalizeExecutionMode(raw?: string | null): AutomationExecutionMode {
+  if (raw === "teamwork" || raw === "enqueue_task") return raw;
+  return "prompt";
+}
+
+function parseQueuedTaskMode(auto: Automation): "prompt" | "teamwork" {
+  if (auto.teamPresetId) return "teamwork";
+  try {
+    const parsed = JSON.parse(auto.configOptionsJson || "{}");
+    if (parsed && parsed.queuedTaskExecutionMode === "teamwork") {
+      return "teamwork";
+    }
+  } catch {
+    // ignore invalid json
+  }
+  return "prompt";
+}
+
 interface AutomationsPanelProps {
   projectId?: string | null;
   onOpenSession?: (sessionId: string) => void;
@@ -259,19 +316,25 @@ export default function AutomationsPanel({
   const [agents, setAgents] = useState<AgentConnection[]>([]);
   const [presets, setPresets] = useState<TeamPreset[]>([]);
   const [workerNodes, setWorkerNodes] = useState<WorkerNode[]>([]);
+  const [webhookBaseUrl, setWebhookBaseUrl] = useState<string | null>(null);
+  const [triggerFilter, setTriggerFilter] = useState<TriggerFilterTab>("all");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [runningIds, setRunningIds] = useState<Record<string, boolean>>({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Create / Edit modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingAutomation, setEditingAutomation] = useState<Automation | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [triggerType, setTriggerType] = useState<AutomationTriggerType>("schedule");
   const [selectedProjectId, setSelectedProjectId] = useState<string>(projectId ?? "");
   const [workingDir, setWorkingDir] = useState("");
   const [executionMode, setExecutionMode] = useState<AutomationExecutionMode>("prompt");
+  const [queuedTaskMode, setQueuedTaskMode] = useState<"prompt" | "teamwork">("prompt");
   const [agentConnectionId, setAgentConnectionId] = useState("");
   const [teamPresetId, setTeamPresetId] = useState("");
   const [targetNodeId, setTargetNodeId] = useState("");
@@ -292,13 +355,41 @@ export default function AutomationsPanel({
   const [cronDom, setCronDom] = useState(1);
   const [customCron, setCustomCron] = useState("0 9 * * *");
   const [cronPreview, setCronPreview] = useState<CronPreviewResult | null>(null);
+
+  // Webhook trigger configuration state
+  const [webhookProvider, setWebhookProvider] = useState<WebhookProvider>("generic");
+  const [webhookSecretInput, setWebhookSecretInput] = useState("");
+  const [showWebhookSecretInput, setShowWebhookSecretInput] = useState(false);
+  const [rotatedSecretOnce, setRotatedSecretOnce] = useState<string | null>(null);
+  const [rotatingSecret, setRotatingSecret] = useState(false);
+  const [rateLimitPerMinute, setRateLimitPerMinute] = useState(30);
+  const [filterEventTypesCsv, setFilterEventTypesCsv] = useState("");
+  const [filterActionsCsv, setFilterActionsCsv] = useState("");
+  const [filterBranchesCsv, setFilterBranchesCsv] = useState("");
+  const [filterLabelsCsv, setFilterLabelsCsv] = useState("");
+  const [filterRules, setFilterRules] = useState<WebhookFieldRule[]>([]);
+
+  // Test Webhook dry-run preview state
+  const [showTestWebhook, setShowTestWebhook] = useState(false);
+  const [testEventType, setTestEventType] = useState("");
+  const [testPayloadJson, setTestPayloadJson] = useState(
+    WEBHOOK_SAMPLE_PAYLOADS.generic.payload,
+  );
+  const [testingWebhook, setTestingWebhook] = useState(false);
+  const [testResult, setTestResult] = useState<TestWebhookResult | null>(null);
+  const [testError, setTestError] = useState<string | null>(null);
+
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
 
-  // Run History modal state
+  // Run History & Delivery Logs modal state
   const [historyAutomation, setHistoryAutomation] = useState<Automation | null>(null);
+  const [historyTab, setHistoryTab] = useState<HistoryModalTab>("runs");
   const [runs, setRuns] = useState<AutomationRun[]>([]);
   const [loadingRuns, setLoadingRuns] = useState(false);
+  const [deliveries, setDeliveries] = useState<WebhookDelivery[]>([]);
+  const [loadingDeliveries, setLoadingDeliveries] = useState(false);
+  const [expandedDeliveryId, setExpandedDeliveryId] = useState<string | null>(null);
 
   const effectiveCron = useMemo(
     () =>
@@ -313,6 +404,36 @@ export default function AutomationsPanel({
       ),
     [builderMode, intervalMinutes, cronMinute, cronHour, cronWeekdays, cronDom, customCron],
   );
+
+  const currentEventFilterJson = useMemo(
+    () =>
+      serializeWebhookEventFilter(
+        filterEventTypesCsv,
+        filterActionsCsv,
+        filterBranchesCsv,
+        filterLabelsCsv,
+        filterRules,
+      ),
+    [
+      filterEventTypesCsv,
+      filterActionsCsv,
+      filterBranchesCsv,
+      filterLabelsCsv,
+      filterRules,
+    ],
+  );
+
+  const copyText = useCallback(async (key: string, text: string) => {
+    try {
+      await navigator.clipboard?.writeText(text);
+    } catch {
+      // ignore clipboard errors in restricted environments
+    }
+    setCopiedKey(key);
+    window.setTimeout(() => {
+      setCopiedKey((prev) => (prev === key ? null : prev));
+    }, 1600);
+  }, []);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -330,6 +451,22 @@ export default function AutomationsPanel({
       setAgents(conns);
       setPresets(teamPresets);
       setWorkerNodes(nodes);
+
+      // Resolve server origin for copyable webhook URLs
+      const remote = typeof getActiveRemoteBackend === "function" ? getActiveRemoteBackend() : null;
+      if (remote?.url) {
+        setWebhookBaseUrl(remote.url.replace(/\/+$/, ""));
+      } else if (typeof getEmbeddedServerStatus === "function") {
+        getEmbeddedServerStatus()
+          .then((st) => {
+            if (st?.running && (st.lanUrl || st.localUrl)) {
+              setWebhookBaseUrl((st.lanUrl || st.localUrl).replace(/\/+$/, ""));
+            } else {
+              setWebhookBaseUrl(null);
+            }
+          })
+          .catch(() => setWebhookBaseUrl(null));
+      }
     } catch (err) {
       setError(String(err));
     } finally {
@@ -342,7 +479,9 @@ export default function AutomationsPanel({
   }, [loadAll]);
 
   useEffect(() => {
-    let unlisten: (() => void) | null = null;
+    let unlistenRun: (() => void) | null = null;
+    let unlistenDelivery: (() => void) | null = null;
+
     backendListen("automation-run-updated", () => {
       void loadAll();
       if (historyAutomation) {
@@ -352,16 +491,34 @@ export default function AutomationsPanel({
       }
     })
       .then((fn) => {
-        unlisten = fn;
+        unlistenRun = fn;
       })
       .catch(() => {});
+
+    if (typeof onWebhookDeliveryReceived === "function") {
+      onWebhookDeliveryReceived((delivery) => {
+        void loadAll();
+        if (historyAutomation && delivery.automationId === historyAutomation.id) {
+          setDeliveries((prev) => {
+            const withoutDup = prev.filter((d) => d.id !== delivery.id);
+            return [delivery, ...withoutDup].slice(0, 50);
+          });
+        }
+      })
+        .then((fn) => {
+          unlistenDelivery = fn;
+        })
+        .catch(() => {});
+    }
+
     return () => {
-      if (unlisten) unlisten();
+      if (unlistenRun) unlistenRun();
+      if (unlistenDelivery) unlistenDelivery();
     };
   }, [loadAll, historyAutomation]);
 
   useEffect(() => {
-    if (!isModalOpen) return;
+    if (!isModalOpen || triggerType !== "schedule") return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       previewCronSchedule(effectiveCron, timezone, 3)
@@ -376,11 +533,17 @@ export default function AutomationsPanel({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [isModalOpen, effectiveCron, timezone]);
+  }, [isModalOpen, triggerType, effectiveCron, timezone]);
 
   const closeModal = useCallback(() => {
     setIsModalOpen(false);
     setEditingId(null);
+    setEditingAutomation(null);
+    setRotatedSecretOnce(null);
+    setWebhookSecretInput("");
+    setShowWebhookSecretInput(false);
+    setTestResult(null);
+    setTestError(null);
     setModalError(null);
   }, []);
 
@@ -401,13 +564,16 @@ export default function AutomationsPanel({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isModalOpen, historyAutomation, closeModal]);
 
-  const openCreateModal = () => {
+  const openCreateModal = (initialTrigger: AutomationTriggerType = "schedule") => {
     setEditingId(null);
+    setEditingAutomation(null);
     setName("");
     setDescription("");
+    setTriggerType(initialTrigger);
     setSelectedProjectId(projectId ?? "");
     setWorkingDir("");
     setExecutionMode("prompt");
+    setQueuedTaskMode("prompt");
     setAgentConnectionId("");
     setTeamPresetId("");
     setTargetNodeId("");
@@ -425,17 +591,41 @@ export default function AutomationsPanel({
     setCronWeekdays([1, 2, 3, 4, 5]);
     setCronDom(1);
     setCustomCron("0 9 * * *");
+    const defaultProvider: WebhookProvider =
+      initialTrigger === "source_control_event" ? "github" : "generic";
+    setWebhookProvider(defaultProvider);
+    setWebhookSecretInput("");
+    setShowWebhookSecretInput(false);
+    setRotatedSecretOnce(null);
+    setRateLimitPerMinute(30);
+    setFilterEventTypesCsv("");
+    setFilterActionsCsv("");
+    setFilterBranchesCsv("");
+    setFilterLabelsCsv("");
+    setFilterRules([]);
+    setShowTestWebhook(false);
+    setTestEventType(WEBHOOK_SAMPLE_PAYLOADS[defaultProvider].eventType);
+    setTestPayloadJson(WEBHOOK_SAMPLE_PAYLOADS[defaultProvider].payload);
+    setTestResult(null);
+    setTestError(null);
     setModalError(null);
     setIsModalOpen(true);
   };
 
   const openEditModal = (auto: Automation) => {
+    const tType = normalizeTriggerType(auto.triggerType);
+    const provider = normalizeWebhookProvider(auto.webhookProvider);
+    const parsedFilter = parseWebhookEventFilter(auto.eventFilterJson);
+
     setEditingId(auto.id);
+    setEditingAutomation(auto);
     setName(auto.name);
     setDescription(auto.description || "");
+    setTriggerType(tType);
     setSelectedProjectId(auto.projectId || "");
     setWorkingDir(auto.workingDir || "");
-    setExecutionMode(auto.executionMode === "teamwork" ? "teamwork" : "prompt");
+    setExecutionMode(normalizeExecutionMode(auto.executionMode));
+    setQueuedTaskMode(parseQueuedTaskMode(auto));
     setAgentConnectionId(auto.agentConnectionId || "");
     setTeamPresetId(auto.teamPresetId || "");
     setTargetNodeId(auto.targetNodeId || "");
@@ -453,9 +643,93 @@ export default function AutomationsPanel({
     setCronHour(detected.hour);
     setCronWeekdays(detected.weekdays);
     setCronDom(detected.dayOfMonth);
-    setCustomCron(auto.cronExpression);
+    setCustomCron(auto.cronExpression || "0 9 * * *");
+    setWebhookProvider(provider);
+    setWebhookSecretInput("");
+    setShowWebhookSecretInput(false);
+    setRotatedSecretOnce(null);
+    setRateLimitPerMinute(auto.rateLimitPerMinute ?? 30);
+    setFilterEventTypesCsv(formatCsvList(parsedFilter.eventTypes));
+    setFilterActionsCsv(formatCsvList(parsedFilter.actions));
+    setFilterBranchesCsv(formatCsvList(parsedFilter.branches));
+    setFilterLabelsCsv(formatCsvList(parsedFilter.labels));
+    setFilterRules(parsedFilter.rules ?? []);
+    setShowTestWebhook(false);
+    setTestEventType(
+      parsedFilter.eventTypes?.[0] || WEBHOOK_SAMPLE_PAYLOADS[provider].eventType,
+    );
+    setTestPayloadJson(WEBHOOK_SAMPLE_PAYLOADS[provider].payload);
+    setTestResult(null);
+    setTestError(null);
     setModalError(null);
     setIsModalOpen(true);
+  };
+
+  const handleApplyFilterPreset = (presetId: string) => {
+    const preset = WEBHOOK_FILTER_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    setWebhookProvider(preset.provider);
+    setFilterEventTypesCsv(formatCsvList(preset.filter.eventTypes));
+    setFilterActionsCsv(formatCsvList(preset.filter.actions));
+    setFilterBranchesCsv(formatCsvList(preset.filter.branches));
+    setFilterLabelsCsv(formatCsvList(preset.filter.labels));
+    setFilterRules(preset.filter.rules ?? []);
+    setTestEventType(preset.eventType);
+    setTestPayloadJson(preset.samplePayload);
+    setTestResult(null);
+    setTestError(null);
+  };
+
+  const handleClearFilters = () => {
+    setFilterEventTypesCsv("");
+    setFilterActionsCsv("");
+    setFilterBranchesCsv("");
+    setFilterLabelsCsv("");
+    setFilterRules([]);
+  };
+
+  const handleRotateSecret = async () => {
+    if (!editingId) return;
+    setRotatingSecret(true);
+    setModalError(null);
+    try {
+      const custom = webhookSecretInput.trim() || null;
+      const res = await rotateAutomationWebhookSecret(editingId, custom);
+      setRotatedSecretOnce(res.secret);
+      setEditingAutomation(res.automation);
+      setWebhookSecretInput("");
+      setAutomations((prev) =>
+        prev.map((a) => (a.id === res.automation.id ? res.automation : a)),
+      );
+    } catch (err) {
+      setModalError(String(err));
+    } finally {
+      setRotatingSecret(false);
+    }
+  };
+
+  const handleRunTestWebhook = async () => {
+    setTestingWebhook(true);
+    setTestError(null);
+    try {
+      const res = await testAutomationWebhook({
+        automationId: editingId ?? null,
+        provider: webhookProvider,
+        eventType: testEventType.trim() || null,
+        payloadJson: testPayloadJson,
+        eventFilterJson: currentEventFilterJson,
+        promptTemplate: promptTemplate.trim() || null,
+        automationName: name.trim() || "Draft Automation",
+        projectId: selectedProjectId || null,
+        timezone,
+      });
+      setTestResult(res);
+    } catch (err) {
+      setTestError(String(err));
+      setTestResult(null);
+    } finally {
+      setTestingWebhook(false);
+    }
   };
 
   const handleSave = async () => {
@@ -467,7 +741,11 @@ export default function AutomationsPanel({
       setModalError("Please enter a prompt template.");
       return;
     }
-    if (cronPreview && !cronPreview.valid) {
+    if (executionMode === "enqueue_task" && !selectedProjectId) {
+      setModalError("Enqueue Task target action requires selecting a Project.");
+      return;
+    }
+    if (triggerType === "schedule" && cronPreview && !cronPreview.valid) {
       setModalError(cronPreview.error || "Invalid cron schedule.");
       return;
     }
@@ -475,16 +753,29 @@ export default function AutomationsPanel({
     setSaving(true);
     setModalError(null);
     try {
+      const isWebhook = isWebhookTrigger(triggerType);
+      const clampedRateLimit = Math.max(
+        1,
+        Math.min(1000, Number.isFinite(rateLimitPerMinute) ? rateLimitPerMinute : 30),
+      );
+      const useTeamworkForSave =
+        executionMode === "teamwork" ||
+        (executionMode === "enqueue_task" && queuedTaskMode === "teamwork");
+      const configOptionsJson =
+        executionMode === "enqueue_task" && queuedTaskMode === "teamwork"
+          ? JSON.stringify({ queuedTaskExecutionMode: "teamwork" })
+          : "{}";
       const payload = {
         name: name.trim(),
         description: description.trim(),
         projectId: selectedProjectId || null,
         workingDir: workingDir.trim() || null,
         executionMode,
-        agentConnectionId: agentConnectionId || null,
-        teamPresetId: teamPresetId || null,
+        agentConnectionId: useTeamworkForSave ? null : agentConnectionId || null,
+        teamPresetId: useTeamworkForSave ? teamPresetId || null : null,
+        configOptionsJson,
         promptTemplate: promptTemplate.trim(),
-        cronExpression: effectiveCron.trim(),
+        cronExpression: isWebhook ? "" : effectiveCron.trim(),
         timezone,
         enabled,
         targetNodeId: targetNodeId || null,
@@ -492,6 +783,17 @@ export default function AutomationsPanel({
         permissionPolicy,
         notifyOnCompletion,
         notifyOnFailure,
+        triggerType,
+        ...(isWebhook
+          ? {
+              webhookProvider,
+              eventFilterJson: currentEventFilterJson,
+              rateLimitPerMinute: clampedRateLimit,
+              ...(webhookSecretInput.trim()
+                ? { webhookSecret: webhookSecretInput.trim() }
+                : {}),
+            }
+          : {}),
       };
       if (editingId) {
         await updateAutomation(editingId, payload);
@@ -539,18 +841,41 @@ export default function AutomationsPanel({
     }
   };
 
-  const openHistoryModal = async (auto: Automation) => {
-    setHistoryAutomation(auto);
+  const loadHistoryData = useCallback(async (auto: Automation) => {
     setLoadingRuns(true);
+    const webhookEnabled = isWebhookTrigger(auto.triggerType);
+    if (webhookEnabled) {
+      setLoadingDeliveries(true);
+    } else {
+      setDeliveries([]);
+    }
     try {
-      const list = await listAutomationRuns(auto.id, 50);
-      setRuns(list);
+      const [runsList, deliveriesList] = await Promise.all([
+        listAutomationRuns(auto.id, 50),
+        webhookEnabled && typeof listWebhookDeliveries === "function"
+          ? listWebhookDeliveries(auto.id, 50).catch(() => [] as WebhookDelivery[])
+          : Promise.resolve([] as WebhookDelivery[]),
+      ]);
+      setRuns(runsList);
+      setDeliveries(deliveriesList);
     } catch (err) {
       setError(String(err));
       setRuns([]);
+      setDeliveries([]);
     } finally {
       setLoadingRuns(false);
+      setLoadingDeliveries(false);
     }
+  }, []);
+
+  const openHistoryModal = async (
+    auto: Automation,
+    initialTab: HistoryModalTab = "runs",
+  ) => {
+    setHistoryAutomation(auto);
+    setHistoryTab(initialTab);
+    setExpandedDeliveryId(null);
+    await loadHistoryData(auto);
   };
 
   const projectMap = useMemo(
@@ -568,6 +893,23 @@ export default function AutomationsPanel({
   const nodeMap = useMemo(
     () => new Map(workerNodes.map((n) => [n.id, n])),
     [workerNodes],
+  );
+
+  const filteredAutomations = useMemo(() => {
+    if (triggerFilter === "all") return automations;
+    if (triggerFilter === "schedule") {
+      return automations.filter((a) => !isWebhookTrigger(a.triggerType));
+    }
+    return automations.filter((a) => isWebhookTrigger(a.triggerType));
+  }, [automations, triggerFilter]);
+
+  const scheduleCount = useMemo(
+    () => automations.filter((a) => !isWebhookTrigger(a.triggerType)).length,
+    [automations],
+  );
+  const webhookCount = useMemo(
+    () => automations.filter((a) => isWebhookTrigger(a.triggerType)).length,
+    [automations],
   );
 
   const hourOptions = useMemo(
@@ -663,16 +1005,49 @@ export default function AutomationsPanel({
     { value: "deny-all", name: "Deny All tools" },
   ];
 
+  const executionModeOptions = [
+    {
+      value: "prompt",
+      name: "Single Agent Prompt",
+      description: "Start a headless ACP session with the rendered prompt",
+    },
+    {
+      value: "teamwork",
+      name: "Teamwork Mission Preset",
+      description: "Launch a multi-agent Teamwork run",
+    },
+    {
+      value: "enqueue_task",
+      name: "Enqueue Task (Mission Control Queue)",
+      description: "Add a queued task to the project's Task Queue",
+    },
+  ];
+
+  const modalTitle = editingId
+    ? "Edit Automation"
+    : triggerType === "webhook"
+      ? "New Webhook Automation"
+      : triggerType === "source_control_event"
+        ? "New Source Control Automation"
+        : "New Scheduled Automation";
+
+  const isWebhookForm = isWebhookTrigger(triggerType);
+  const editingWebhookUrl =
+    editingAutomation?.webhookTriggerId
+      ? buildWebhookEndpointUrl(editingAutomation.webhookTriggerId, webhookBaseUrl)
+      : null;
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
             <CalendarClock className="h-4 w-4 text-primary" />
-            Scheduled Automations
+            Automations & Webhooks
           </h3>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Run recurring prompts or Teamwork presets on a cron schedule in the desktop app or headless{" "}
+            Trigger prompts, Teamwork missions, or queued tasks on a cron schedule, inbound webhook,
+            or source control event via the desktop app or{" "}
             <code className="text-[11px]">helix-server</code>.
           </p>
         </div>
@@ -687,12 +1062,38 @@ export default function AutomationsPanel({
             <RefreshCw className={cn("h-3.5 w-3.5 mr-1.5", loading && "animate-spin")} />
             Refresh
           </Button>
-          <Button type="button" size="sm" onClick={openCreateModal}>
+          <Button type="button" size="sm" onClick={() => openCreateModal("schedule")}>
             <Plus className="h-3.5 w-3.5 mr-1.5" />
             Add Automation
           </Button>
         </div>
       </div>
+
+      {automations.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { id: "all", label: `All (${automations.length})` },
+              { id: "schedule", label: `Scheduled (${scheduleCount})` },
+              { id: "webhook", label: `Webhooks & Events (${webhookCount})` },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setTriggerFilter(tab.id)}
+              className={cn(
+                "rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
+                triggerFilter === tab.id
+                  ? "border-primary bg-primary/15 text-primary"
+                  : "border-border bg-background text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {error && (
         <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive flex items-center gap-2">
@@ -709,21 +1110,34 @@ export default function AutomationsPanel({
       ) : automations.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border bg-card/40 p-8 text-center space-y-2">
           <CalendarClock className="h-8 w-8 text-muted-foreground/60 mx-auto" />
-          <p className="text-sm font-medium text-foreground">No scheduled automations yet</p>
+          <p className="text-sm font-medium text-foreground">No automations configured yet</p>
           <p className="text-xs text-muted-foreground max-w-md mx-auto">
-            Create a cron automation to run nightly test audits, dependency checks, PR summaries,
-            or recurring Teamwork missions automatically.
+            Create a cron schedule or signed webhook automation to run nightly audits, auto-triage
+            issues, review PRs, or enqueue tasks into Mission Control.
           </p>
-          <div className="pt-1">
-            <Button type="button" size="sm" onClick={openCreateModal}>
+          <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
+            <Button type="button" size="sm" onClick={() => openCreateModal("schedule")}>
               <Plus className="h-3.5 w-3.5 mr-1.5" />
               Create First Automation
             </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => openCreateModal("webhook")}
+            >
+              <Webhook className="h-3.5 w-3.5 mr-1.5" />
+              New Webhook Trigger
+            </Button>
           </div>
+        </div>
+      ) : filteredAutomations.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-border bg-card/40 p-6 text-center text-xs text-muted-foreground">
+          No automations match the selected filter.
         </div>
       ) : (
         <div className="space-y-2.5">
-          {automations.map((auto) => {
+          {filteredAutomations.map((auto) => {
             const proj = auto.projectId ? projectMap.get(auto.projectId) : null;
             const agent = auto.agentConnectionId
               ? agentMap.get(auto.agentConnectionId)
@@ -731,6 +1145,12 @@ export default function AutomationsPanel({
             const preset = auto.teamPresetId ? presetMap.get(auto.teamPresetId) : null;
             const node = auto.targetNodeId ? nodeMap.get(auto.targetNodeId) : null;
             const isTriggering = Boolean(runningIds[auto.id]);
+            const isWebhook = isWebhookTrigger(auto.triggerType);
+            const endpointUrl = auto.webhookTriggerId
+              ? buildWebhookEndpointUrl(auto.webhookTriggerId, webhookBaseUrl)
+              : null;
+            const isProjectPaused =
+              proj && proj.lifecycle_status && proj.lifecycle_status !== "active";
 
             return (
               <div
@@ -766,13 +1186,28 @@ export default function AutomationsPanel({
                       <span className="text-sm font-medium text-foreground truncate">
                         {auto.name}
                       </span>
-                      <Badge
-                        variant="outline"
-                        className="text-[10px] font-mono px-1.5 py-0"
-                      >
-                        <Clock className="h-3 w-3 mr-1" />
-                        {auto.cronExpression} ({auto.timezone})
-                      </Badge>
+                      {isWebhook ? (
+                        <Badge
+                          variant="outline"
+                          className="text-[10px] px-1.5 py-0 border-primary/35 bg-primary/10 text-primary"
+                        >
+                          {auto.triggerType === "source_control_event" ? (
+                            <GitBranch className="h-3 w-3 mr-1" />
+                          ) : (
+                            <Webhook className="h-3 w-3 mr-1" />
+                          )}
+                          {formatTriggerLabel(auto.triggerType)} ·{" "}
+                          {formatProviderLabel(auto.webhookProvider)}
+                        </Badge>
+                      ) : (
+                        <Badge
+                          variant="outline"
+                          className="text-[10px] font-mono px-1.5 py-0"
+                        >
+                          <Clock className="h-3 w-3 mr-1" />
+                          {auto.cronExpression} ({auto.timezone})
+                        </Badge>
+                      )}
                       {auto.lastStatus && (
                         <Badge
                           variant="outline"
@@ -784,10 +1219,50 @@ export default function AutomationsPanel({
                           {auto.lastStatus}
                         </Badge>
                       )}
+                      {isProjectPaused && (
+                        <Badge
+                          variant="outline"
+                          className="text-[10px] px-1.5 py-0 border-amber-500/40 bg-amber-500/10 text-amber-500"
+                        >
+                          Project {proj.lifecycle_status}
+                        </Badge>
+                      )}
                     </div>
 
                     {auto.description && (
                       <p className="text-xs text-muted-foreground">{auto.description}</p>
+                    )}
+
+                    {isWebhook && endpointUrl && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <code className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-foreground truncate max-w-md">
+                          POST {endpointUrl}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => void copyText(`url-${auto.id}`, endpointUrl)}
+                          aria-label={`Copy webhook URL for ${auto.name}`}
+                          className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground transition-colors"
+                        >
+                          {copiedKey === `url-${auto.id}` ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-500" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              Copy URL
+                            </>
+                          )}
+                        </button>
+                        {auto.hasWebhookSecret && (
+                          <span className="inline-flex items-center gap-1 text-[10px] text-muted-foreground">
+                            <KeyRound className="h-3 w-3 text-emerald-500" />
+                            Secret {auto.webhookSecretPreview || "configured"}
+                          </span>
+                        )}
+                      </div>
                     )}
 
                     <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
@@ -801,6 +1276,11 @@ export default function AutomationsPanel({
                           <Users className="h-3 w-3" />
                           Teamwork{preset ? `: ${preset.name}` : ""}
                         </span>
+                      ) : auto.executionMode === "enqueue_task" ? (
+                        <span className="inline-flex items-center gap-1 rounded bg-muted/60 px-1.5 py-0.5">
+                          <ListTodo className="h-3 w-3" />
+                          Enqueue Task
+                        </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 rounded bg-muted/60 px-1.5 py-0.5">
                           <Bot className="h-3 w-3" />
@@ -813,7 +1293,14 @@ export default function AutomationsPanel({
                           Worker: {node.name}
                         </span>
                       )}
-                      <span>Next: {auto.enabled ? formatDateTime(auto.nextRunAt) : "Paused"}</span>
+                      {!isWebhook && (
+                        <span>
+                          Next: {auto.enabled ? formatDateTime(auto.nextRunAt) : "Paused"}
+                        </span>
+                      )}
+                      {isWebhook && (
+                        <span>Rate limit: {auto.rateLimitPerMinute ?? 30}/min</span>
+                      )}
                       {auto.lastRunAt && <span>Last: {formatDateTime(auto.lastRunAt)}</span>}
                     </div>
                   </div>
@@ -834,11 +1321,23 @@ export default function AutomationsPanel({
                       )}
                       Run Now
                     </Button>
+                    {isWebhook && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void openHistoryModal(auto, "deliveries")}
+                        title="View webhook delivery logs"
+                      >
+                        <Activity className="h-3.5 w-3.5 mr-1" />
+                        Deliveries
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
-                      onClick={() => void openHistoryModal(auto)}
+                      onClick={() => void openHistoryModal(auto, "runs")}
                       title="View run history"
                     >
                       <History className="h-3.5 w-3.5 mr-1" />
@@ -902,14 +1401,17 @@ export default function AutomationsPanel({
               if (e.target === e.currentTarget) closeModal();
             }}
           >
-            <div className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-xl border border-border bg-background shadow-2xl overflow-hidden">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={modalTitle}
+              className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-xl border border-border bg-background shadow-2xl overflow-hidden"
+            >
               <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
                 <div>
-                  <h4 className="text-sm font-semibold text-foreground">
-                    {editingId ? "Edit Automation" : "New Scheduled Automation"}
-                  </h4>
+                  <h4 className="text-sm font-semibold text-foreground">{modalTitle}</h4>
                   <p className="text-xs text-muted-foreground">
-                    Configure a cron schedule, execution target, and prompt template.
+                    Configure trigger, filters, target action, and prompt template.
                   </p>
                 </div>
                 <Button
@@ -931,13 +1433,78 @@ export default function AutomationsPanel({
                   </div>
                 )}
 
+                {/* Trigger Type Selector */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-foreground">Trigger Type</label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {(
+                      [
+                        {
+                          id: "schedule",
+                          label: "Schedule (Cron)",
+                          desc: "Run on a recurring timer",
+                          icon: Clock,
+                        },
+                        {
+                          id: "webhook",
+                          label: "Inbound Webhook",
+                          desc: "Trigger from any signed HTTP POST",
+                          icon: Webhook,
+                        },
+                        {
+                          id: "source_control_event",
+                          label: "Source Control Event",
+                          desc: "GitHub, GitLab, or Azure DevOps",
+                          icon: GitBranch,
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const Icon = opt.icon;
+                      const active = triggerType === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setTriggerType(opt.id);
+                            if (
+                              opt.id === "source_control_event" &&
+                              webhookProvider === "generic"
+                            ) {
+                              setWebhookProvider("github");
+                              setTestEventType(WEBHOOK_SAMPLE_PAYLOADS.github.eventType);
+                              setTestPayloadJson(WEBHOOK_SAMPLE_PAYLOADS.github.payload);
+                            }
+                          }}
+                          className={cn(
+                            "rounded-lg border p-2.5 text-left transition-colors",
+                            active
+                              ? "border-primary bg-primary/10 text-foreground"
+                              : "border-border bg-card/40 text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          <div className="flex items-center gap-1.5 text-xs font-medium">
+                            <Icon className={cn("h-3.5 w-3.5", active && "text-primary")} />
+                            {opt.label}
+                          </div>
+                          <p className="text-[11px] text-muted-foreground mt-0.5">{opt.desc}</p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
                     <label className="text-xs font-medium text-foreground">Name *</label>
                     <Input
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      placeholder="e.g. Nightly Test Suite Audit"
+                      placeholder={
+                        isWebhookForm
+                          ? "e.g. Auto-Review Opened PRs"
+                          : "e.g. Nightly Test Suite Audit"
+                      }
                     />
                   </div>
                   <div className="space-y-1">
@@ -950,203 +1517,748 @@ export default function AutomationsPanel({
                   </div>
                 </div>
 
-                {/* Visual Cron Schedule Builder */}
-                <div className="rounded-lg border border-border bg-card/50 p-3.5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="text-xs font-semibold text-foreground">
-                      Schedule Builder
-                    </label>
-                    <span className="text-[11px] font-mono text-muted-foreground">
-                      {effectiveCron}
-                    </span>
-                  </div>
+                {/* Trigger-Specific Section: Cron Builder OR Webhook Config */}
+                {!isWebhookForm ? (
+                  <div className="rounded-lg border border-border bg-card/50 p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs font-semibold text-foreground">
+                        Schedule Builder
+                      </label>
+                      <span className="text-[11px] font-mono text-muted-foreground">
+                        {effectiveCron}
+                      </span>
+                    </div>
 
-                  <div className="flex flex-wrap gap-1.5">
-                    {(
-                      [
-                        { id: "interval", label: "Every N min" },
-                        { id: "hourly", label: "Hourly" },
-                        { id: "daily", label: "Daily" },
-                        { id: "weekly", label: "Weekly" },
-                        { id: "monthly", label: "Monthly" },
-                        { id: "custom", label: "Custom Cron" },
-                      ] as const
-                    ).map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => {
-                          setBuilderMode(m.id);
-                          if (m.id === "custom") {
-                            setCustomCron(effectiveCron);
-                          }
-                        }}
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { id: "interval", label: "Every N min" },
+                          { id: "hourly", label: "Hourly" },
+                          { id: "daily", label: "Daily" },
+                          { id: "weekly", label: "Weekly" },
+                          { id: "monthly", label: "Monthly" },
+                          { id: "custom", label: "Custom Cron" },
+                        ] as const
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            setBuilderMode(m.id);
+                            if (m.id === "custom") {
+                              setCustomCron(effectiveCron);
+                            }
+                          }}
+                          className={cn(
+                            "rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
+                            builderMode === m.id
+                              ? "border-primary bg-primary/15 text-primary"
+                              : "border-border bg-background text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      {builderMode === "interval" && (
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-muted-foreground">Interval</label>
+                          <SearchableConfigSelect
+                            value={String(intervalMinutes)}
+                            choices={intervalOptions}
+                            optionName="Interval"
+                            onChange={(v) => setIntervalMinutes(Number.parseInt(v, 10) || 15)}
+                            ariaLabel="Interval minutes"
+                          />
+                        </div>
+                      )}
+
+                      {(builderMode === "daily" ||
+                        builderMode === "weekly" ||
+                        builderMode === "monthly") && (
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-muted-foreground">Hour</label>
+                          <SearchableConfigSelect
+                            value={String(cronHour)}
+                            choices={hourOptions}
+                            optionName="Hour"
+                            onChange={(v) => setCronHour(Number.parseInt(v, 10) || 0)}
+                            ariaLabel="Schedule hour"
+                          />
+                        </div>
+                      )}
+
+                      {(builderMode === "hourly" ||
+                        builderMode === "daily" ||
+                        builderMode === "weekly" ||
+                        builderMode === "monthly") && (
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-muted-foreground">Minute</label>
+                          <SearchableConfigSelect
+                            value={String(cronMinute)}
+                            choices={minuteOptions}
+                            optionName="Minute"
+                            onChange={(v) => setCronMinute(Number.parseInt(v, 10) || 0)}
+                            ariaLabel="Schedule minute"
+                          />
+                        </div>
+                      )}
+
+                      {builderMode === "monthly" && (
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-muted-foreground">
+                            Day of Month
+                          </label>
+                          <SearchableConfigSelect
+                            value={String(cronDom)}
+                            choices={domOptions}
+                            optionName="Day of Month"
+                            onChange={(v) => setCronDom(Number.parseInt(v, 10) || 1)}
+                            ariaLabel="Day of month"
+                          />
+                        </div>
+                      )}
+
+                      {builderMode === "custom" && (
+                        <div className="sm:col-span-2 space-y-1">
+                          <label className="text-[11px] text-muted-foreground">
+                            5-Field Cron Expression (min hour dom mon dow)
+                          </label>
+                          <Input
+                            value={customCron}
+                            onChange={(e) => setCustomCron(e.target.value)}
+                            placeholder="0 9 * * 1-5"
+                            className="font-mono text-xs"
+                          />
+                        </div>
+                      )}
+
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-muted-foreground">Timezone</label>
+                        <SearchableConfigSelect
+                          value={timezone}
+                          choices={timezoneOptions}
+                          optionName="Timezone"
+                          onChange={setTimezone}
+                          ariaLabel="Timezone"
+                        />
+                      </div>
+                    </div>
+
+                    {builderMode === "weekly" && (
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-muted-foreground">Days of Week</label>
+                        <div className="flex flex-wrap gap-1.5">
+                          {WEEKDAYS.map((day) => {
+                            const active = cronWeekdays.includes(day.value);
+                            return (
+                              <button
+                                key={day.value}
+                                type="button"
+                                onClick={() =>
+                                  setCronWeekdays((prev) =>
+                                    prev.includes(day.value)
+                                      ? prev.length > 1
+                                        ? prev.filter((d) => d !== day.value)
+                                        : prev
+                                      : [...prev, day.value],
+                                  )
+                                }
+                                className={cn(
+                                  "rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
+                                  active
+                                    ? "border-primary bg-primary text-primary-foreground"
+                                    : "border-border bg-background text-muted-foreground hover:text-foreground",
+                                )}
+                              >
+                                {day.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {cronPreview && (
+                      <div
                         className={cn(
-                          "rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
-                          builderMode === m.id
-                            ? "border-primary bg-primary/15 text-primary"
-                            : "border-border bg-background text-muted-foreground hover:text-foreground",
+                          "rounded-md px-2.5 py-2 text-[11px]",
+                          cronPreview.valid
+                            ? "bg-muted/50 text-muted-foreground"
+                            : "bg-destructive/10 text-destructive",
                         )}
                       >
-                        {m.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    {builderMode === "interval" && (
-                      <div className="space-y-1">
-                        <label className="text-[11px] text-muted-foreground">Interval</label>
-                        <SearchableConfigSelect
-                          value={String(intervalMinutes)}
-                          choices={intervalOptions}
-                          optionName="Interval"
-                          onChange={(v) => setIntervalMinutes(Number.parseInt(v, 10) || 15)}
-                          ariaLabel="Interval minutes"
-                        />
-                      </div>
-                    )}
-
-                    {(builderMode === "daily" ||
-                      builderMode === "weekly" ||
-                      builderMode === "monthly") && (
-                      <div className="space-y-1">
-                        <label className="text-[11px] text-muted-foreground">Hour</label>
-                        <SearchableConfigSelect
-                          value={String(cronHour)}
-                          choices={hourOptions}
-                          optionName="Hour"
-                          onChange={(v) => setCronHour(Number.parseInt(v, 10) || 0)}
-                          ariaLabel="Schedule hour"
-                        />
-                      </div>
-                    )}
-
-                    {(builderMode === "hourly" ||
-                      builderMode === "daily" ||
-                      builderMode === "weekly" ||
-                      builderMode === "monthly") && (
-                      <div className="space-y-1">
-                        <label className="text-[11px] text-muted-foreground">Minute</label>
-                        <SearchableConfigSelect
-                          value={String(cronMinute)}
-                          choices={minuteOptions}
-                          optionName="Minute"
-                          onChange={(v) => setCronMinute(Number.parseInt(v, 10) || 0)}
-                          ariaLabel="Schedule minute"
-                        />
-                      </div>
-                    )}
-
-                    {builderMode === "monthly" && (
-                      <div className="space-y-1">
-                        <label className="text-[11px] text-muted-foreground">Day of Month</label>
-                        <SearchableConfigSelect
-                          value={String(cronDom)}
-                          choices={domOptions}
-                          optionName="Day of Month"
-                          onChange={(v) => setCronDom(Number.parseInt(v, 10) || 1)}
-                          ariaLabel="Day of month"
-                        />
-                      </div>
-                    )}
-
-                    {builderMode === "custom" && (
-                      <div className="sm:col-span-2 space-y-1">
-                        <label className="text-[11px] text-muted-foreground">
-                          5-Field Cron Expression (min hour dom mon dow)
-                        </label>
-                        <Input
-                          value={customCron}
-                          onChange={(e) => setCustomCron(e.target.value)}
-                          placeholder="0 9 * * 1-5"
-                          className="font-mono text-xs"
-                        />
-                      </div>
-                    )}
-
-                    <div className="space-y-1">
-                      <label className="text-[11px] text-muted-foreground">Timezone</label>
-                      <SearchableConfigSelect
-                        value={timezone}
-                        choices={timezoneOptions}
-                        optionName="Timezone"
-                        onChange={setTimezone}
-                        ariaLabel="Timezone"
-                      />
-                    </div>
-                  </div>
-
-                  {builderMode === "weekly" && (
-                    <div className="space-y-1">
-                      <label className="text-[11px] text-muted-foreground">Days of Week</label>
-                      <div className="flex flex-wrap gap-1.5">
-                        {WEEKDAYS.map((day) => {
-                          const active = cronWeekdays.includes(day.value);
-                          return (
-                            <button
-                              key={day.value}
-                              type="button"
-                              onClick={() =>
-                                setCronWeekdays((prev) =>
-                                  prev.includes(day.value)
-                                    ? prev.length > 1
-                                      ? prev.filter((d) => d !== day.value)
-                                      : prev
-                                    : [...prev, day.value],
-                                )
-                              }
-                              className={cn(
-                                "rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
-                                active
-                                  ? "border-primary bg-primary text-primary-foreground"
-                                  : "border-border bg-background text-muted-foreground hover:text-foreground",
-                              )}
-                            >
-                              {day.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {cronPreview && (
-                    <div
-                      className={cn(
-                        "rounded-md px-2.5 py-2 text-[11px]",
-                        cronPreview.valid
-                          ? "bg-muted/50 text-muted-foreground"
-                          : "bg-destructive/10 text-destructive",
-                      )}
-                    >
-                      {cronPreview.valid ? (
-                        <div className="space-y-1">
-                          <div className="font-medium text-foreground">
-                            {cronPreview.description} ({timezone})
+                        {cronPreview.valid ? (
+                          <div className="space-y-1">
+                            <div className="font-medium text-foreground">
+                              {cronPreview.description} ({timezone})
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                              {cronPreview.nextRuns.map((iso) => (
+                                <span
+                                  key={iso}
+                                  className="rounded bg-background px-1.5 py-0.5 border border-border"
+                                >
+                                  {formatDateTime(iso)}
+                                </span>
+                              ))}
+                            </div>
                           </div>
-                          <div className="flex flex-wrap gap-2">
-                            {cronPreview.nextRuns.map((iso) => (
-                              <span
-                                key={iso}
-                                className="rounded bg-background px-1.5 py-0.5 border border-border"
-                              >
-                                {formatDateTime(iso)}
-                              </span>
-                            ))}
-                          </div>
+                        ) : (
+                          <span>{cronPreview.error || "Invalid cron expression"}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {/* Webhook Endpoint & Signing Secret */}
+                    <div className="rounded-lg border border-border bg-card/50 p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                          <Webhook className="h-3.5 w-3.5 text-primary" />
+                          Webhook Endpoint & Signing Secret
+                        </span>
+                        <span className="text-[11px] text-muted-foreground">
+                          {signatureHeaderHint(webhookProvider)}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div className="sm:col-span-2 space-y-1">
+                          <label className="text-[11px] text-muted-foreground">
+                            Webhook Provider
+                          </label>
+                          <SearchableConfigSelect
+                            value={webhookProvider}
+                            choices={WEBHOOK_PROVIDER_OPTIONS}
+                            optionName="Webhook Provider"
+                            onChange={(v) => {
+                              const next = normalizeWebhookProvider(v);
+                              setWebhookProvider(next);
+                              setTestEventType(WEBHOOK_SAMPLE_PAYLOADS[next].eventType);
+                              setTestPayloadJson(WEBHOOK_SAMPLE_PAYLOADS[next].payload);
+                            }}
+                            ariaLabel="Webhook provider"
+                          />
                         </div>
-                      ) : (
-                        <span>{cronPreview.error || "Invalid cron expression"}</span>
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-muted-foreground">
+                            Rate Limit (req/min)
+                          </label>
+                          <Input
+                            type="number"
+                            min={1}
+                            max={1000}
+                            aria-label="Rate limit per minute"
+                            value={rateLimitPerMinute}
+                            onChange={(e) =>
+                              setRateLimitPerMinute(
+                                Number.parseInt(e.target.value, 10) || 30,
+                              )
+                            }
+                            className="h-8 text-xs font-mono"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Copyable Webhook URL */}
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-muted-foreground">
+                          Inbound Webhook URL
+                        </label>
+                        {editingWebhookUrl ? (
+                          <div className="flex items-center gap-2">
+                            <Input
+                              readOnly
+                              aria-label="Webhook endpoint URL"
+                              value={editingWebhookUrl}
+                              className="h-8 text-xs font-mono bg-muted/40"
+                            />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-8 shrink-0"
+                              onClick={() => void copyText("modal-url", editingWebhookUrl)}
+                            >
+                              {copiedKey === "modal-url" ? (
+                                <>
+                                  <Check className="h-3.5 w-3.5 mr-1 text-emerald-500" />
+                                  Copied
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3.5 w-3.5 mr-1" />
+                                  Copy URL
+                                </>
+                              )}
+                            </Button>
+                          </div>
+                        ) : (
+                          <div className="rounded-md border border-dashed border-border bg-muted/30 px-2.5 py-2 text-[11px] text-muted-foreground">
+                            Endpoint URL (
+                            <code className="font-mono text-foreground">
+                              POST /api/webhooks/whk_…
+                            </code>
+                            ) and an encrypted HMAC-SHA256 signing secret will be generated
+                            automatically when you save.
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Signing Secret Management */}
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="text-[11px] text-muted-foreground flex items-center gap-1.5">
+                            <KeyRound className="h-3 w-3 text-emerald-500" />
+                            Signing Secret
+                            {editingAutomation?.hasWebhookSecret && (
+                              <Badge variant="secondary" className="text-[10px] font-mono">
+                                {editingAutomation.webhookSecretPreview || "Configured"}
+                              </Badge>
+                            )}
+                          </label>
+                          {editingId && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-7 text-xs"
+                              disabled={rotatingSecret}
+                              onClick={() => void handleRotateSecret()}
+                            >
+                              {rotatingSecret ? (
+                                <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                              ) : (
+                                <RotateCw className="h-3 w-3 mr-1" />
+                              )}
+                              Rotate Secret
+                            </Button>
+                          )}
+                        </div>
+
+                        {rotatedSecretOnce && (
+                          <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 p-2.5 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                                New signing secret generated — copy now (shown once):
+                              </span>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="h-6 text-[11px]"
+                                onClick={() => void copyText("rotated-secret", rotatedSecretOnce)}
+                              >
+                                {copiedKey === "rotated-secret" ? (
+                                  <>
+                                    <Check className="h-3 w-3 mr-1 text-emerald-500" />
+                                    Copied
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="h-3 w-3 mr-1" />
+                                    Copy Secret
+                                  </>
+                                )}
+                              </Button>
+                            </div>
+                            <code className="block break-all rounded bg-background/80 px-2 py-1 text-[11px] font-mono text-foreground border border-border">
+                              {rotatedSecretOnce}
+                            </code>
+                          </div>
+                        )}
+
+                        <div className="relative">
+                          <Input
+                            type={showWebhookSecretInput ? "text" : "password"}
+                            aria-label="Custom webhook signing secret"
+                            className="h-8 text-xs font-mono pr-8"
+                            placeholder={
+                              editingId
+                                ? "Optional: enter custom secret before clicking Rotate Secret or Save"
+                                : "Optional: leave blank to auto-generate whsec_… secret"
+                            }
+                            value={webhookSecretInput}
+                            onChange={(e) => setWebhookSecretInput(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            aria-label={
+                              showWebhookSecretInput ? "Hide webhook secret" : "Show webhook secret"
+                            }
+                            onClick={() => setShowWebhookSecretInput((s) => !s)}
+                            className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+                          >
+                            {showWebhookSecretInput ? (
+                              <EyeOff className="h-3.5 w-3.5" />
+                            ) : (
+                              <Eye className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Event & Payload Filter Rules */}
+                    <div className="rounded-lg border border-border bg-card/50 p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                          <Filter className="h-3.5 w-3.5 text-primary" />
+                          Event & Payload Filters
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleClearFilters}
+                          className="text-[11px] text-muted-foreground hover:text-foreground"
+                        >
+                          Clear Filters
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {WEBHOOK_FILTER_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => handleApplyFilterPreset(preset.id)}
+                            className="rounded-md border border-border bg-background px-2 py-0.5 text-[11px] text-muted-foreground hover:border-primary/50 hover:text-foreground transition-colors"
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-muted-foreground">
+                            Event Types (comma-separated)
+                          </label>
+                          <Input
+                            aria-label="Filter event types"
+                            value={filterEventTypesCsv}
+                            onChange={(e) => setFilterEventTypesCsv(e.target.value)}
+                            placeholder="e.g. pull_request, issues"
+                            className="h-8 text-xs font-mono"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-muted-foreground">
+                            Actions (comma-separated)
+                          </label>
+                          <Input
+                            aria-label="Filter actions"
+                            value={filterActionsCsv}
+                            onChange={(e) => setFilterActionsCsv(e.target.value)}
+                            placeholder="e.g. opened, labeled"
+                            className="h-8 text-xs font-mono"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-muted-foreground">
+                            Branches (comma-separated)
+                          </label>
+                          <Input
+                            aria-label="Filter branches"
+                            value={filterBranchesCsv}
+                            onChange={(e) => setFilterBranchesCsv(e.target.value)}
+                            placeholder="e.g. main, release/*"
+                            className="h-8 text-xs font-mono"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-muted-foreground">
+                            Labels (comma-separated)
+                          </label>
+                          <Input
+                            aria-label="Filter labels"
+                            value={filterLabelsCsv}
+                            onChange={(e) => setFilterLabelsCsv(e.target.value)}
+                            placeholder="e.g. bug, auto-triage"
+                            className="h-8 text-xs font-mono"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Custom JSON Path Rules */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-medium text-muted-foreground">
+                            Payload JSON Field Rules ({filterRules.length})
+                          </span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-6 px-2 text-[11px]"
+                            onClick={() =>
+                              setFilterRules((prev) => [
+                                ...prev,
+                                { path: "", operator: "equals", value: "" },
+                              ])
+                            }
+                          >
+                            <Plus className="h-3 w-3 mr-1" />
+                            Add Rule
+                          </Button>
+                        </div>
+
+                        {filterRules.map((rule, idx) => (
+                          <div
+                            key={idx}
+                            className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
+                          >
+                            <div className="sm:col-span-4">
+                              <Input
+                                aria-label={`Rule ${idx + 1} path`}
+                                placeholder="e.g. pull_request.draft"
+                                value={rule.path}
+                                onChange={(e) =>
+                                  setFilterRules((prev) =>
+                                    prev.map((r, i) =>
+                                      i === idx ? { ...r, path: e.target.value } : r,
+                                    ),
+                                  )
+                                }
+                                className="h-8 text-xs font-mono"
+                              />
+                            </div>
+                            <div className="sm:col-span-3">
+                              <SearchableConfigSelect
+                                value={rule.operator}
+                                choices={RULE_OPERATOR_OPTIONS}
+                                optionName="Operator"
+                                onChange={(op) =>
+                                  setFilterRules((prev) =>
+                                    prev.map((r, i) =>
+                                      i === idx ? { ...r, operator: op } : r,
+                                    ),
+                                  )
+                                }
+                                ariaLabel={`Rule ${idx + 1} operator`}
+                              />
+                            </div>
+                            <div className="sm:col-span-4">
+                              <Input
+                                aria-label={`Rule ${idx + 1} value`}
+                                placeholder={
+                                  rule.operator === "exists" ? "(not required)" : "expected value"
+                                }
+                                disabled={rule.operator === "exists"}
+                                value={rule.value ?? ""}
+                                onChange={(e) =>
+                                  setFilterRules((prev) =>
+                                    prev.map((r, i) =>
+                                      i === idx ? { ...r, value: e.target.value } : r,
+                                    ),
+                                  )
+                                }
+                                className="h-8 text-xs font-mono"
+                              />
+                            </div>
+                            <div className="sm:col-span-1 flex justify-end">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                                aria-label={`Remove rule ${idx + 1}`}
+                                onClick={() =>
+                                  setFilterRules((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Test Webhook Dry-Run Preview */}
+                    <div className="rounded-lg border border-border bg-card/50 p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowTestWebhook((s) => !s)}
+                          className="flex items-center gap-1.5 text-xs font-semibold text-foreground"
+                        >
+                          {showTestWebhook ? (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          )}
+                          <FlaskConical className="h-3.5 w-3.5 text-primary" />
+                          Test Webhook (Dry-Run Preview)
+                        </button>
+                        {showTestWebhook && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs"
+                            disabled={testingWebhook}
+                            onClick={() => void handleRunTestWebhook()}
+                          >
+                            {testingWebhook ? (
+                              <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                            ) : (
+                              <Play className="h-3 w-3 mr-1" />
+                            )}
+                            Run Test Webhook
+                          </Button>
+                        )}
+                      </div>
+
+                      {showTestWebhook && (
+                        <div className="space-y-2.5 pt-1">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div className="space-y-1">
+                              <label className="text-[11px] text-muted-foreground">
+                                Simulated Event Type Header
+                              </label>
+                              <Input
+                                aria-label="Test webhook event type"
+                                value={testEventType}
+                                onChange={(e) => setTestEventType(e.target.value)}
+                                placeholder="e.g. pull_request"
+                                className="h-8 text-xs font-mono"
+                              />
+                            </div>
+                            <div className="flex items-end">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-8 text-xs"
+                                onClick={() => {
+                                  const sample = WEBHOOK_SAMPLE_PAYLOADS[webhookProvider];
+                                  setTestEventType(sample.eventType);
+                                  setTestPayloadJson(sample.payload);
+                                }}
+                              >
+                                Load {formatProviderLabel(webhookProvider)} Sample Payload
+                              </Button>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="text-[11px] text-muted-foreground">
+                              Sample JSON Payload
+                            </label>
+                            <Textarea
+                              rows={5}
+                              aria-label="Test webhook payload JSON"
+                              value={testPayloadJson}
+                              onChange={(e) => setTestPayloadJson(e.target.value)}
+                              className="font-mono text-[11px]"
+                            />
+                          </div>
+
+                          {testError && (
+                            <div className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-xs text-destructive">
+                              {testError}
+                            </div>
+                          )}
+
+                          {testResult && (
+                            <div className="rounded-md border border-border bg-background p-3 space-y-2 text-xs">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Badge
+                                  variant="outline"
+                                  className={cn(
+                                    "text-[10px]",
+                                    testResult.validPayload
+                                      ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-500"
+                                      : "border-destructive/40 bg-destructive/10 text-destructive",
+                                  )}
+                                >
+                                  {testResult.validPayload ? "Valid JSON" : "Invalid Payload"}
+                                </Badge>
+                                <Badge
+                                  variant="outline"
+                                  className={cn(
+                                    "text-[10px]",
+                                    testResult.matchedFilter
+                                      ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-500"
+                                      : "border-amber-500/40 bg-amber-500/10 text-amber-500",
+                                  )}
+                                >
+                                  {testResult.matchedFilter ? "Filter Matched" : "Filtered Out"}
+                                </Badge>
+                                {testResult.detectedEventType && (
+                                  <span className="text-[11px] font-mono text-muted-foreground">
+                                    Event: {testResult.detectedEventType}
+                                  </span>
+                                )}
+                              </div>
+
+                              {testResult.error && (
+                                <p className="text-destructive text-[11px]">{testResult.error}</p>
+                              )}
+                              {testResult.filterReason && (
+                                <p className="text-amber-500 text-[11px]">
+                                  Filter note: {testResult.filterReason}
+                                </p>
+                              )}
+                              {testResult.wouldSkipPausedProject && (
+                                <div className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-500 flex items-center gap-1.5">
+                                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                                  Target project is {testResult.projectLifecycleStatus || "paused"} —
+                                  live deliveries will be logged as{" "}
+                                  <code className="font-mono">skipped_project_paused</code>.
+                                </div>
+                              )}
+
+                              {testResult.renderedPrompt && (
+                                <div className="space-y-1">
+                                  <span className="text-[11px] font-medium text-muted-foreground">
+                                    Rendered Prompt Preview
+                                  </span>
+                                  <pre className="rounded bg-muted/60 p-2 text-[11px] whitespace-pre-wrap font-mono text-foreground">
+                                    {testResult.renderedPrompt}
+                                  </pre>
+                                </div>
+                              )}
+
+                              {testResult.missingVariables.length > 0 && (
+                                <p className="text-[11px] text-amber-500">
+                                  Missing template variables:{" "}
+                                  {testResult.missingVariables.join(", ")}
+                                </p>
+                              )}
+
+                              {Object.keys(testResult.extractedVariables).length > 0 && (
+                                <div className="flex flex-wrap gap-1 pt-0.5">
+                                  {Object.entries(testResult.extractedVariables)
+                                    .slice(0, 8)
+                                    .map(([k, v]) => (
+                                      <span
+                                        key={k}
+                                        className="rounded border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground"
+                                      >
+                                        {k}={v}
+                                      </span>
+                                    ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       )}
                     </div>
-                  )}
-                </div>
+                  </div>
+                )}
 
-                {/* Target Project & Execution Mode */}
+                {/* Target Project & Working Dir */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <label className="text-xs font-medium text-foreground">Project</label>
+                    <label className="text-xs font-medium text-foreground">
+                      Project {executionMode === "enqueue_task" ? "*" : ""}
+                    </label>
                     <SearchableConfigSelect
                       value={selectedProjectId}
                       choices={projectOptions}
@@ -1167,35 +2279,38 @@ export default function AutomationsPanel({
                   </div>
                 </div>
 
+                {/* Target Action & Agent/Preset */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <label className="text-xs font-medium text-foreground">Execution Mode</label>
+                    <label className="text-xs font-medium text-foreground">Target Action</label>
                     <SearchableConfigSelect
                       value={executionMode}
-                      choices={[
-                        { value: "prompt", name: "Single Agent Prompt" },
-                        { value: "teamwork", name: "Teamwork Mission Preset" },
-                      ]}
-                      optionName="Execution Mode"
-                      onChange={(v) =>
-                        setExecutionMode(v === "teamwork" ? "teamwork" : "prompt")
-                      }
-                      ariaLabel="Execution mode"
+                      choices={executionModeOptions}
+                      optionName="Target Action"
+                      onChange={(v) => setExecutionMode(normalizeExecutionMode(v))}
+                      ariaLabel="Target action"
                     />
                   </div>
 
-                  {executionMode === "prompt" ? (
+                  {executionMode === "enqueue_task" ? (
                     <div className="space-y-1">
-                      <label className="text-xs font-medium text-foreground">Agent</label>
+                      <label className="text-xs font-medium text-foreground">
+                        Queued Task Type
+                      </label>
                       <SearchableConfigSelect
-                        value={agentConnectionId}
-                        choices={agentOptions}
-                        optionName="Agent"
-                        onChange={setAgentConnectionId}
-                        ariaLabel="Agent"
+                        value={queuedTaskMode}
+                        choices={[
+                          { value: "prompt", name: "Single Agent Prompt" },
+                          { value: "teamwork", name: "Teamwork Mission Preset" },
+                        ]}
+                        optionName="Queued Task Type"
+                        onChange={(v) =>
+                          setQueuedTaskMode(v === "teamwork" ? "teamwork" : "prompt")
+                        }
+                        ariaLabel="Queued task type"
                       />
                     </div>
-                  ) : (
+                  ) : executionMode === "teamwork" ? (
                     <div className="space-y-1">
                       <label className="text-xs font-medium text-foreground">
                         Teamwork Preset
@@ -1208,8 +2323,57 @@ export default function AutomationsPanel({
                         ariaLabel="Teamwork preset"
                       />
                     </div>
+                  ) : (
+                    <div className="space-y-1">
+                      <label className="text-xs font-medium text-foreground">Agent</label>
+                      <SearchableConfigSelect
+                        value={agentConnectionId}
+                        choices={agentOptions}
+                        optionName="Agent"
+                        onChange={setAgentConnectionId}
+                        ariaLabel="Agent"
+                      />
+                    </div>
                   )}
                 </div>
+
+                {executionMode === "enqueue_task" && (
+                  <div className="space-y-2">
+                    <div className="space-y-1">
+                      {queuedTaskMode === "teamwork" ? (
+                        <>
+                          <label className="text-xs font-medium text-foreground">
+                            Teamwork Preset
+                          </label>
+                          <SearchableConfigSelect
+                            value={teamPresetId}
+                            choices={presetOptions}
+                            optionName="Teamwork Preset"
+                            onChange={setTeamPresetId}
+                            ariaLabel="Queued task teamwork preset"
+                          />
+                        </>
+                      ) : (
+                        <>
+                          <label className="text-xs font-medium text-foreground">
+                            Agent
+                          </label>
+                          <SearchableConfigSelect
+                            value={agentConnectionId}
+                            choices={agentOptions}
+                            optionName="Agent"
+                            onChange={setAgentConnectionId}
+                            ariaLabel="Queued task agent"
+                          />
+                        </>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-muted-foreground rounded-md border border-border bg-muted/30 px-2.5 py-1.5">
+                      Enqueued tasks are added to the selected project&apos;s Mission Control Task
+                      Queue and respect its concurrency, auto-run, and lifecycle pause settings.
+                    </p>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
@@ -1244,7 +2408,7 @@ export default function AutomationsPanel({
                       Prompt Template *
                     </label>
                     <div className="flex flex-wrap gap-1">
-                      {TEMPLATE_VARIABLES.map((v) => (
+                      {SCHEDULE_TEMPLATE_VARIABLES.map((v) => (
                         <button
                           key={v.token}
                           type="button"
@@ -1261,11 +2425,35 @@ export default function AutomationsPanel({
                       ))}
                     </div>
                   </div>
+                  {isWebhookForm && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-[10px] text-muted-foreground mr-1">Event vars:</span>
+                      {EVENT_TEMPLATE_VARIABLES.map((v) => (
+                        <button
+                          key={v.token}
+                          type="button"
+                          onClick={() =>
+                            setPromptTemplate((prev) =>
+                              prev ? `${prev} ${v.token}` : v.token,
+                            )
+                          }
+                          className="rounded border border-primary/30 bg-primary/5 px-1.5 py-0.5 text-[10px] font-mono text-primary hover:bg-primary/15"
+                          title={v.label}
+                        >
+                          {v.token}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <Textarea
                     rows={4}
                     value={promptTemplate}
                     onChange={(e) => setPromptTemplate(e.target.value)}
-                    placeholder="Run tests for {{project}} on {{date}}, summarize any failures, and propose fixes."
+                    placeholder={
+                      isWebhookForm
+                        ? "Review {{event.type}} #{{event.number}} ({{event.title}}) on {{event.branch}}: {{event.url}}"
+                        : "Run tests for {{project}} on {{date}}, summarize any failures, and propose fixes."
+                    }
                   />
                 </div>
 
@@ -1311,7 +2499,7 @@ export default function AutomationsPanel({
           document.body,
         )}
 
-      {/* Run History Modal (portaled at z-[60]) */}
+      {/* Run History & Delivery Logs Modal (portaled at z-[60]) */}
       {historyAutomation &&
         createPortal(
           <div
@@ -1320,30 +2508,218 @@ export default function AutomationsPanel({
               if (e.target === e.currentTarget) setHistoryAutomation(null);
             }}
           >
-            <div className="w-full max-w-2xl max-h-[82vh] flex flex-col rounded-xl border border-border bg-background shadow-2xl overflow-hidden">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`History for ${historyAutomation.name}`}
+              className="w-full max-w-3xl max-h-[84vh] flex flex-col rounded-xl border border-border bg-background shadow-2xl overflow-hidden"
+            >
               <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
-                <div>
-                  <h4 className="text-sm font-semibold text-foreground">
-                    Run History — {historyAutomation.name}
+                <div className="min-w-0">
+                  <h4 className="text-sm font-semibold text-foreground truncate">
+                    {historyTab === "deliveries" ? "Webhook Deliveries" : "Run History"} —{" "}
+                    {historyAutomation.name}
                   </h4>
-                  <p className="text-xs text-muted-foreground font-mono">
-                    {historyAutomation.cronExpression} ({historyAutomation.timezone})
+                  <p className="text-xs text-muted-foreground font-mono truncate">
+                    {isWebhookTrigger(historyAutomation.triggerType)
+                      ? `${formatTriggerLabel(historyAutomation.triggerType)} · ${formatProviderLabel(historyAutomation.webhookProvider)}${historyAutomation.webhookTriggerId ? ` · /api/webhooks/${historyAutomation.webhookTriggerId}` : ""}`
+                      : `${historyAutomation.cronExpression} (${historyAutomation.timezone})`}
                   </p>
                 </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="h-8 w-8"
-                  onClick={() => setHistoryAutomation(null)}
-                  aria-label="Close history modal"
-                >
-                  <X className="h-4 w-4" />
-                </Button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8"
+                    onClick={() => void loadHistoryData(historyAutomation)}
+                    aria-label="Refresh history"
+                  >
+                    <RefreshCw
+                      className={cn(
+                        "h-3.5 w-3.5",
+                        (loadingRuns || loadingDeliveries) && "animate-spin",
+                      )}
+                    />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8"
+                    onClick={() => setHistoryAutomation(null)}
+                    aria-label="Close history modal"
+                  >
+                    <X className="h-4 w-4" />
+                  </Button>
+                </div>
               </div>
 
+              {isWebhookTrigger(historyAutomation.triggerType) && (
+                <div className="flex items-center gap-1 border-b border-border px-5 py-2 bg-card/40">
+                  <button
+                    type="button"
+                    onClick={() => setHistoryTab("deliveries")}
+                    className={cn(
+                      "rounded-md px-3 py-1 text-xs font-medium transition-colors",
+                      historyTab === "deliveries"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    Deliveries ({deliveries.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryTab("runs")}
+                    className={cn(
+                      "rounded-md px-3 py-1 text-xs font-medium transition-colors",
+                      historyTab === "runs"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    Runs ({runs.length})
+                  </button>
+                </div>
+              )}
+
               <div className="flex-1 overflow-y-auto p-5 space-y-2.5">
-                {loadingRuns ? (
+                {historyTab === "deliveries" &&
+                isWebhookTrigger(historyAutomation.triggerType) ? (
+                  loadingDeliveries ? (
+                    <div className="py-8 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Loading webhook deliveries…
+                    </div>
+                  ) : deliveries.length === 0 ? (
+                    <div className="py-8 text-center text-xs text-muted-foreground">
+                      No webhook deliveries received yet. Send a signed POST request to the
+                      endpoint URL or use Test Webhook in the Edit modal.
+                    </div>
+                  ) : (
+                    deliveries.map((del) => {
+                      const isExpanded = expandedDeliveryId === del.id;
+                      return (
+                        <div
+                          key={del.id}
+                          className="rounded-lg border border-border bg-card p-3 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedDeliveryId(isExpanded ? null : del.id)
+                                }
+                                aria-label={`Toggle delivery details ${del.id}`}
+                                className="inline-flex items-center text-muted-foreground hover:text-foreground"
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ChevronRight className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                              <Badge
+                                variant="outline"
+                                className={cn(
+                                  "text-[10px] px-1.5 py-0",
+                                  deliveryStatusBadgeClass(del.status),
+                                )}
+                              >
+                                {formatDeliveryStatusLabel(del.status)}
+                              </Badge>
+                              <Badge variant="outline" className="text-[10px] font-mono px-1.5 py-0">
+                                HTTP {del.httpStatus}
+                              </Badge>
+                              {del.eventType && (
+                                <Badge variant="secondary" className="text-[10px] font-mono px-1.5 py-0">
+                                  {del.eventType}
+                                </Badge>
+                              )}
+                              <span className="text-[11px] text-muted-foreground">
+                                {formatDateTime(del.receivedAt)}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              {del.queuedTaskId && (
+                                <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                                  <ListTodo className="h-3 w-3 mr-1" />
+                                  Queued Task
+                                </Badge>
+                              )}
+                              {del.sessionId && onOpenSession && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-7 text-xs"
+                                  onClick={() => {
+                                    setHistoryAutomation(null);
+                                    onOpenSession(del.sessionId!);
+                                  }}
+                                >
+                                  <ExternalLink className="h-3 w-3 mr-1" />
+                                  Open Session
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+
+                          {del.reason && (
+                            <p
+                              className={cn(
+                                "text-xs whitespace-pre-wrap",
+                                del.status === "skipped_project_paused" ||
+                                  del.status === "skipped_disabled"
+                                  ? "text-amber-500"
+                                  : del.status.startsWith("rejected") || del.status === "failed"
+                                    ? "text-destructive"
+                                    : "text-muted-foreground",
+                              )}
+                            >
+                              {del.reason}
+                            </p>
+                          )}
+
+                          {isExpanded && (
+                            <div className="space-y-2 border-t border-border pt-2 text-[11px]">
+                              {del.deliveryId && (
+                                <div className="text-muted-foreground">
+                                  Delivery ID:{" "}
+                                  <code className="font-mono text-foreground">
+                                    {del.deliveryId}
+                                  </code>
+                                </div>
+                              )}
+                              {del.resolvedPrompt && (
+                                <div className="space-y-1">
+                                  <div className="font-medium text-muted-foreground">
+                                    Resolved Prompt
+                                  </div>
+                                  <pre className="rounded bg-muted/60 p-2 font-mono whitespace-pre-wrap text-foreground">
+                                    {del.resolvedPrompt}
+                                  </pre>
+                                </div>
+                              )}
+                              {del.payloadPreview && (
+                                <div className="space-y-1">
+                                  <div className="font-medium text-muted-foreground">
+                                    Payload Preview
+                                  </div>
+                                  <pre className="rounded bg-muted/60 p-2 font-mono whitespace-pre-wrap max-h-40 overflow-y-auto text-foreground">
+                                    {del.payloadPreview}
+                                  </pre>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )
+                ) : loadingRuns ? (
                   <div className="py-8 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
                     <Loader2 className="h-4 w-4 animate-spin" />
                     Loading run history…
@@ -1383,21 +2759,29 @@ export default function AutomationsPanel({
                             {formatDateTime(run.startedAt)}
                           </span>
                         </div>
-                        {run.sessionId && onOpenSession && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="h-7 text-xs"
-                            onClick={() => {
-                              setHistoryAutomation(null);
-                              onOpenSession(run.sessionId!);
-                            }}
-                          >
-                            <ExternalLink className="h-3 w-3 mr-1" />
-                            Open Session
-                          </Button>
-                        )}
+                        <div className="flex items-center gap-1.5">
+                          {run.queuedTaskId && (
+                            <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                              <ListTodo className="h-3 w-3 mr-1" />
+                              Queued Task
+                            </Badge>
+                          )}
+                          {run.sessionId && onOpenSession && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-7 text-xs"
+                              onClick={() => {
+                                setHistoryAutomation(null);
+                                onOpenSession(run.sessionId!);
+                              }}
+                            >
+                              <ExternalLink className="h-3 w-3 mr-1" />
+                              Open Session
+                            </Button>
+                          )}
+                        </div>
                       </div>
                       {run.outputSummary && (
                         <p className="text-xs text-foreground whitespace-pre-wrap">

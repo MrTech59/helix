@@ -38,6 +38,7 @@ import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
 import { formatRoleLabel } from "../../utils/roleLabels";
+import { useWorktreeMergeState } from "./useWorktreeMergeState";
 
 interface TeamworkTaskModalProps {
   task: TeamworkTask;
@@ -50,7 +51,9 @@ interface TeamworkTaskModalProps {
   onClose: () => void;
   onViewOutput: (taskId: string) => void;
   onUpdateTask?: (taskId: string, patch: UpdateTeamworkTaskPatch) => void;
-  onMergeWorktree?: (taskId: string) => void;
+  onMergeWorktree?: (taskId: string) => Promise<void> | void;
+  mergingTaskIds?: ReadonlySet<string>;
+  mergeErrorsByTaskId?: Readonly<Record<string, string>>;
   onOpenWorkerSession?: (sessionId: string) => void;
   onOpenWorkspaceFile?: (path: string) => void;
 }
@@ -170,9 +173,16 @@ export default function TeamworkTaskModal({
   onViewOutput,
   onUpdateTask,
   onMergeWorktree,
+  mergingTaskIds,
+  mergeErrorsByTaskId,
   onOpenWorkerSession,
   onOpenWorkspaceFile,
 }: TeamworkTaskModalProps) {
+  const { isMerging, getMergeError, triggerMerge } = useWorktreeMergeState({
+    onMergeWorktree,
+    mergingTaskIds,
+    mergeErrorsByTaskId,
+  });
   const execMeta = useMemo(
     () => resolveTaskExecutionMeta(task, runConfigJson, agents),
     [task, runConfigJson, agents],
@@ -229,6 +239,8 @@ export default function TeamworkTaskModal({
   const hasMergeConflict = Boolean(
     task.worktree_branch && !task.worktree_merged && task.worktree_merge_error,
   );
+  const merging = isMerging(task.id);
+  const mergeError = !task.worktree_merged ? getMergeError(task.id) : null;
 
   const dependencyParts = [`Stage ${stage}`];
   if (deps.length > 0) dependencyParts.push(`After ${deps.join(", ")}`);
@@ -426,14 +438,29 @@ export default function TeamworkTaskModal({
                     type="button"
                     size="sm"
                     variant="outline"
+                    disabled={merging}
                     className="h-7 px-2.5 text-[11px] shrink-0 border-red-500/45 bg-red-500/15 text-red-200 hover:bg-red-500/25"
-                    onClick={() => onMergeWorktree(task.id)}
+                    onClick={() => void triggerMerge(task.id)}
                   >
-                    <GitMerge className="h-3 w-3 mr-1.5" />
-                    Resolve / Merge
+                    {merging ? (
+                      <Loader2 className="h-3 w-3 mr-1.5 animate-spin" />
+                    ) : (
+                      <GitMerge className="h-3 w-3 mr-1.5" />
+                    )}
+                    {merging ? "Resolving..." : "Resolve / Merge"}
                   </Button>
                 )}
               </div>
+              {mergeError && mergeError !== task.worktree_merge_error && (
+                <div
+                  role="alert"
+                  data-testid="worktree-merge-error"
+                  className="flex items-start gap-2 rounded-lg border border-red-500/35 bg-red-500/10 p-2.5 text-xs text-red-200"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">{mergeError}</span>
+                </div>
+              )}
             </section>
           )}
 
@@ -530,6 +557,17 @@ export default function TeamworkTaskModal({
           </section>
         </div>
 
+        {!hasMergeConflict && mergeError && (
+          <div
+            role="alert"
+            data-testid="worktree-merge-error"
+            className="shrink-0 mx-5 my-2 flex items-start gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-200"
+          >
+            <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
+            <span className="leading-relaxed">{mergeError}</span>
+          </div>
+        )}
+
         {/* Footer */}
         <div className="shrink-0 px-5 py-3 border-t border-border bg-card/50 flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0 flex items-center gap-2">
@@ -557,22 +595,32 @@ export default function TeamworkTaskModal({
                     type="button"
                     size="sm"
                     variant="outline"
+                    disabled={merging}
                     className="h-7 px-2 text-[11px] shrink-0 border-red-500/45 bg-red-500/15 text-red-200 hover:bg-red-500/25"
-                    onClick={() => onMergeWorktree(task.id)}
+                    onClick={() => void triggerMerge(task.id)}
                   >
-                    <GitMerge className="h-3 w-3 mr-1" />
-                    Resolve / Merge
+                    {merging ? (
+                      <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                    ) : (
+                      <GitMerge className="h-3 w-3 mr-1" />
+                    )}
+                    {merging ? "Resolving..." : "Resolve / Merge"}
                   </Button>
                 ) : task.status === "completed" && onMergeWorktree ? (
                   <Button
                     type="button"
                     size="sm"
                     variant="secondary"
+                    disabled={merging}
                     className="h-7 px-2 text-[11px] shrink-0"
-                    onClick={() => onMergeWorktree(task.id)}
+                    onClick={() => void triggerMerge(task.id)}
                   >
-                    <GitMerge className="h-3 w-3 mr-1" />
-                    Merge Branch
+                    {merging ? (
+                      <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                    ) : (
+                      <GitMerge className="h-3 w-3 mr-1" />
+                    )}
+                    {merging ? "Merging..." : "Merge Branch"}
                   </Button>
                 ) : null}
               </>

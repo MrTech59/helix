@@ -134,6 +134,7 @@ vi.mock("./api", () => ({
   reattachSessionWindow: vi.fn().mockResolvedValue(undefined),
   deleteSession: vi.fn(),
   getSession: vi.fn(),
+  getSessionGitBranch: vi.fn().mockResolvedValue(null),
   listActiveSessions: vi.fn().mockResolvedValue(null),
   listProjects: vi.fn(),
   listSessionsForProject: vi.fn(),
@@ -163,6 +164,20 @@ vi.mock("./api", () => ({
   getPinnedSessions: vi.fn().mockResolvedValue([]),
   setPinnedSessions: vi.fn().mockImplementation(async (ids) => ids),
   togglePinSession: vi.fn().mockResolvedValue([]),
+  getProjectActivityRollup: vi.fn().mockResolvedValue([]),
+  getProjectActivitySummary: vi.fn().mockResolvedValue(null),
+  listAllQueuedTasks: vi.fn().mockResolvedValue([]),
+  getGlobalTaskQueueState: vi.fn().mockResolvedValue({ globalPaused: false }),
+  pauseAllTaskQueues: vi.fn().mockResolvedValue({ globalPaused: true }),
+  resumeAllTaskQueues: vi.fn().mockResolvedValue({ globalPaused: false }),
+  setGlobalTaskQueuePaused: vi.fn().mockResolvedValue({ globalPaused: false }),
+  onProjectActivityUpdated: vi.fn().mockResolvedValue(() => {}),
+  onGlobalTaskQueueStateUpdated: vi.fn().mockResolvedValue(() => {}),
+  updateProjectMetadata: vi.fn(),
+  setProjectLifecycleStatus: vi.fn(),
+  setProjectPinned: vi.fn(),
+  setProjectGroup: vi.fn(),
+  reorderProjects: vi.fn(),
   respondAppControl: vi.fn().mockResolvedValue(undefined),
   listAvailableShells: vi.fn().mockResolvedValue([]),
   listMessagesForSession: vi.fn(),
@@ -242,6 +257,33 @@ vi.mock("./api", () => ({
   nativeBrowserNav: vi.fn().mockResolvedValue(undefined),
   nativeBrowserClose: vi.fn().mockResolvedValue(undefined),
   listAgentConnections: vi.fn(),
+  getInboxSummary: vi.fn().mockResolvedValue({
+    actionNeededCount: 0,
+    unreadNotificationsCount: 0,
+    totalBadgeCount: 0,
+    snoozedSessionsCount: 0,
+    actionNeeded: [],
+    snoozedSessions: [],
+  }),
+  listActionNeededItems: vi.fn().mockResolvedValue([]),
+  listNotifications: vi.fn().mockResolvedValue([]),
+  resolvePermissionAction: vi.fn().mockResolvedValue(undefined),
+  answerSessionQuestion: vi.fn().mockResolvedValue({
+    sessionId: "",
+    messageId: "",
+    answered: true,
+  }),
+  replyToNotification: vi.fn(),
+  markNotificationRead: vi.fn(),
+  markAllNotificationsRead: vi.fn().mockResolvedValue(0),
+  dismissNotification: vi.fn(),
+  dismissAllNotifications: vi.fn().mockResolvedValue(0),
+  snoozeSession: vi.fn(),
+  unsnoozeSession: vi.fn(),
+  onInboxUpdated: vi.fn().mockResolvedValue(() => {}),
+  onNotificationCreated: vi.fn().mockResolvedValue(() => {}),
+  onNotificationUpdated: vi.fn().mockResolvedValue(() => {}),
+  onSessionSnoozeUpdated: vi.fn().mockResolvedValue(() => {}),
   listPermissionRules: vi.fn(),
   createAgentConnection: vi.fn(),
   updateAgentConnection: vi.fn(),
@@ -254,6 +296,7 @@ vi.mock("./api", () => ({
   sessionSupportsImages: vi.fn(),
   probeAgentConfigOptions: vi.fn(),
   cancelPrompt: vi.fn(),
+  listSessionWorkspaceDirectory: vi.fn().mockResolvedValue([]),
   listSessionWorkspaceFiles: vi.fn(),
   readSessionWorkspaceFile: vi.fn(),
   sendPrompt: vi.fn(),
@@ -425,6 +468,12 @@ describe("App", () => {
 
     await user.click(screen.getByText("Chat One"));
     await user.click(screen.getByRole("button", { name: "Tile Chat Two" }));
+
+    // Mission Control tab remains open so the tab strip stays visible until it is closed
+    expect(screen.getByTestId("tab-mission-control")).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Close tab Mission Control" }),
+    );
 
     // Both sessions are visible simultaneously in split view; redundant tab strip is hidden
     expect(
@@ -1296,6 +1345,9 @@ describe("App", () => {
         openSessionIds: ["s1", "s2"],
         focusedSessionId: "s2",
         layoutMode: "split",
+        openMissionControlTab: true,
+        openInboxTab: false,
+        focusedWorkspaceTab: null,
       });
     });
 
@@ -3705,5 +3757,628 @@ describe("App", () => {
       expect(stored.themes[0].id).toBe("custom-live-1");
     });
     expect(api.saveCustomThemes).not.toHaveBeenCalled();
+  });
+
+  it("displays live Sidebar Inbox badge, opens UnifiedInboxView, and handles Ctrl+Shift+A fallback to Inbox", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      actionNeededCount: 1,
+      unreadNotificationsCount: 1,
+      totalBadgeCount: 2,
+      snoozedSessionsCount: 0,
+      actionNeeded: [
+        {
+          id: "notif:n-1",
+          kind: "agent_notification",
+          projectId: null,
+          projectName: null,
+          projectAccentColor: null,
+          sessionId: null,
+          sessionTitle: null,
+          title: "Review deployment",
+          subtitle: null,
+          createdAt: "2026-12-23T12:00:00Z",
+          payload: {
+            notificationId: "n-1",
+            kind: "agent_notify",
+            urgency: "action_needed",
+            title: "Review deployment",
+            body: "Ready for approval",
+          },
+        },
+      ],
+      snoozedSessions: [],
+    });
+
+    render(<App />);
+
+    const badge = await screen.findByTestId("inbox-unread-badge");
+    expect(badge).toHaveTextContent("2");
+
+    // Ctrl+Shift+A jumps to UnifiedInboxView when action item has no session
+    fireEvent.keyDown(window, { key: "A", ctrlKey: true, shiftKey: true });
+    expect(await screen.findByTestId("unified-inbox-view")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("inbox-action-list")).getByText(
+        "Review deployment",
+      ),
+    ).toBeInTheDocument();
+
+    // Clicking Mission Control switches back, then clicking Inbox opens it again
+    const nav = screen.getByTestId("sidebar-workspace-nav");
+    await user.click(
+      within(nav).getByRole("button", { name: /Mission Control/i }),
+    );
+    expect(
+      await screen.findByTestId("mission-control-view"),
+    ).toBeInTheDocument();
+    await user.click(within(nav).getByRole("button", { name: /Inbox/i }));
+    expect(await screen.findByTestId("unified-inbox-view")).toBeInTheDocument();
+  });
+
+  it("focuses the target session tab without switching to tiled view when clicking Jump in Mission Control", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listProjects).mockResolvedValue([
+      {
+        id: "p1",
+        name: "Alpha",
+        description: "",
+        instructions: "",
+        working_dir: "",
+        default_agent_connection_id: "a1",
+        default_config_options: "{}",
+        permission_policy: "ask" as const,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Hermes",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    const sessionOne = {
+      id: "s1",
+      project_id: "p1",
+      title: "First Chat",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const sessionTwo = {
+      id: "s2",
+      project_id: "p1",
+      title: "Second Chat",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:01Z",
+      updated_at: "2026-01-01T00:00:01Z",
+    };
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([
+      sessionOne,
+      sessionTwo,
+    ]);
+    const jumpActionItem = {
+      id: "notif:n-jump",
+      kind: "agent_notification" as const,
+      projectId: "p1",
+      projectName: "Alpha",
+      projectAccentColor: null,
+      sessionId: "s2",
+      sessionTitle: "Second Chat",
+      title: "Ready for review",
+      subtitle: null,
+      createdAt: "2026-12-23T12:00:00Z",
+      payload: {
+        notificationId: "n-jump",
+        kind: "agent_notify",
+        urgency: "action_needed" as const,
+        title: "Ready for review",
+        body: "Please check this session",
+      },
+    };
+    vi.mocked(api.listActionNeededItems).mockResolvedValue([jumpActionItem]);
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      actionNeededCount: 1,
+      unreadNotificationsCount: 0,
+      totalBadgeCount: 1,
+      snoozedSessionsCount: 0,
+      actionNeeded: [jumpActionItem],
+      snoozedSessions: [],
+    });
+
+    render(<App />);
+
+    // Open First Chat so there is already 1 open tab in single layout mode
+    await user.click(await screen.findByText("First Chat"));
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "First Chat" }),
+    ).toBeInTheDocument();
+
+    // Switch to Mission Control and click Jump on the Needs You card for Second Chat
+    await user.click(
+      within(screen.getByTestId("sidebar-workspace-nav")).getByRole("button", {
+        name: /Mission Control/i,
+      }),
+    );
+    expect(
+      await screen.findByTestId("mission-control-view"),
+    ).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Jump" }));
+
+    // Should focus Second Chat in single view (not tiled alongside First Chat)
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Second Chat" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { level: 2, name: "First Chat" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("syncs session tab Running/Finished state from task-queue-updated events", async () => {
+    const user = userEvent.setup();
+    const listeners = new Map<
+      string,
+      Set<(event: { payload: unknown }) => void>
+    >();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      const fn = cb as (event: { payload: unknown }) => void;
+      if (!listeners.has(eventName)) listeners.set(eventName, new Set());
+      listeners.get(eventName)!.add(fn);
+      return () => {
+        listeners.get(eventName)?.delete(fn);
+      };
+    });
+
+    vi.mocked(api.listProjects).mockResolvedValue([
+      {
+        id: "p1",
+        name: "helix-acp",
+        description: "",
+        instructions: "",
+        working_dir: "",
+        default_agent_connection_id: "a1",
+        default_config_options: "{}",
+        permission_policy: "ask" as const,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Antigravity",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([
+      {
+        id: "s-task-35",
+        project_id: "p1",
+        title: "[Task] #35",
+        agent_connection_id: "a1",
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    render(<App />);
+
+    await user.click(await screen.findByText("[Task] #35"));
+    await waitFor(() => {
+      expect((listeners.get("task-queue-updated")?.size ?? 0) > 0).toBe(true);
+    });
+
+    // Emit task-queue-updated running -> sidebar/tab should show Working/Running
+    act(() => {
+      for (const cb of listeners.get("task-queue-updated") ?? []) {
+        cb({
+          payload: {
+            projectId: "p1",
+            taskId: "t-35",
+            status: "running",
+            sessionId: "s-task-35",
+          },
+        });
+      }
+    });
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Working").length).toBeGreaterThan(0);
+    });
+
+    // Emit task-queue-updated needs_review -> no longer Working
+    act(() => {
+      for (const cb of listeners.get("task-queue-updated") ?? []) {
+        cb({
+          payload: {
+            projectId: "p1",
+            taskId: "t-35",
+            status: "needs_review",
+            sessionId: "s-task-35",
+          },
+        });
+      }
+    });
+
+    await waitFor(() => {
+      expect(screen.queryAllByText("Working")).toHaveLength(0);
+    });
+  });
+
+  it("hides disabled sidebar workspace nav items while keeping them accessible via configurable keyboard shortcuts", async () => {
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        ...DEFAULT_SETTINGS,
+        showSidebarMissionControl: false,
+        showSidebarInbox: false,
+        showSidebarPullRequests: false,
+        showSidebarIssues: false,
+        workspaceShortcuts: {
+          missionControl: "Alt+1",
+          inbox: "Alt+2",
+          pullRequests: "Alt+3",
+          issues: "Alt+4",
+        },
+      }),
+    );
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(api.listProjects).toHaveBeenCalled();
+    });
+
+    // Sidebar workspace nav should be completely hidden when all 4 items are disabled
+    expect(
+      screen.queryByTestId("sidebar-workspace-nav"),
+    ).not.toBeInTheDocument();
+
+    // Custom shortcut Alt+2 still opens UnifiedInboxView
+    fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
+    expect(await screen.findByTestId("unified-inbox-view")).toBeInTheDocument();
+
+    // Custom shortcut Alt+1 still opens MissionControlView
+    fireEvent.keyDown(window, { key: "1", code: "Digit1", altKey: true });
+    expect(
+      await screen.findByTestId("mission-control-view"),
+    ).toBeInTheDocument();
+  });
+
+  it("syncs Inbox & Mission Control sidebar badges with dismissedActionIds and standalone Quick Chat items, and skips dismissed items on Ctrl+Shift+A", async () => {
+    const {
+      DISMISSED_ACTION_ITEMS_KEY,
+      saveDismissedActionItemIds,
+    } = await import("./components/ActionNeededCard");
+    localStorage.removeItem(DISMISSED_ACTION_ITEMS_KEY);
+
+    vi.mocked(api.listProjects).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([]);
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      actionNeededCount: 1,
+      unreadNotificationsCount: 0,
+      totalBadgeCount: 1,
+      snoozedSessionsCount: 0,
+      actionNeeded: [
+        {
+          id: "perm:req-standalone",
+          kind: "pending_permission",
+          projectId: null,
+          projectName: null,
+          projectAccentColor: null,
+          sessionId: "s-quick",
+          sessionTitle: "Quick Chat",
+          title: "run_command",
+          subtitle: "Tool permission requested",
+          createdAt: "2026-01-03T12:00:00Z",
+          payload: {
+            requestId: "req-standalone",
+            sessionId: "s-quick",
+            toolName: "run_command",
+          },
+        },
+      ],
+      snoozedSessions: [],
+    });
+
+    render(<App />);
+
+    // Both Mission Control and Inbox sidebar badges should reflect the standalone Quick Chat item (1)
+    const nav = await screen.findByTestId("sidebar-workspace-nav");
+    await waitFor(() => {
+      const mcBtn = within(nav).getByRole("button", { name: /Mission Control/i });
+      const inboxBtn = within(nav).getByRole("button", { name: /Inbox/i });
+      expect(mcBtn).toHaveTextContent("1");
+      expect(inboxBtn).toHaveTextContent("1");
+    });
+
+    // Open Command Palette via Ctrl+K to verify attentionTabCount === 1
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    await waitFor(() => {
+      expect(latestCommandPaletteProps?.attentionTabCount).toBe(1);
+    });
+
+    // Dismissing the action item should drop both badges and attentionTabCount to 0
+    await act(async () => {
+      saveDismissedActionItemIds(new Set(["perm:req-standalone"]));
+    });
+
+    await waitFor(() => {
+      const mcBtn = within(nav).getByRole("button", { name: /Mission Control/i });
+      const inboxBtn = within(nav).getByRole("button", { name: /Inbox/i });
+      expect(mcBtn).not.toHaveTextContent("1");
+      expect(inboxBtn).not.toHaveTextContent("1");
+    });
+    expect(latestCommandPaletteProps?.attentionTabCount).toBe(0);
+
+    // Close Command Palette and trigger Ctrl+Shift+A -> should not jump to dismissed session or open empty Inbox
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(window, { key: "A", ctrlKey: true, shiftKey: true });
+    expect(api.getSession).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("unified-inbox-view")).not.toBeInTheDocument();
+
+    localStorage.removeItem(DISMISSED_ACTION_ITEMS_KEY);
+  });
+
+  it("falls back to getSession(sessionId) when jumping from Inbox to an unloaded worker session, and opens filtered Task Queue for sessionless task_needs_review", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listProjects).mockResolvedValue([
+      {
+        id: "p1",
+        name: "Payments",
+        description: "",
+        instructions: "",
+        working_dir: "C:\\payments",
+        default_agent_connection_id: "a1",
+        default_config_options: "{}",
+        permission_policy: "ask" as const,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Antigravity",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([]);
+    vi.mocked(api.getSession).mockResolvedValue({
+      id: "s-worker-99",
+      project_id: "p1",
+      title: "Teamwork Worker T2",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(api.listAllQueuedTasks).mockResolvedValue([
+      {
+        id: "qt-no-session",
+        projectId: "p1",
+        projectName: "Payments",
+        projectLifecycleStatus: "active",
+        projectAccentColor: null,
+        title: "Sessionless Review Task",
+        description: "",
+        prompt: "Review",
+        status: "needs_review",
+        priority: 1,
+        position: 0,
+        executionMode: "prompt",
+        configOptionsJson: "{}",
+        useWorktree: false,
+        sessionId: null,
+        attemptCount: 1,
+        maxRetries: 1,
+        createdAt: "2026-01-03T10:00:00Z",
+        updatedAt: "2026-01-03T11:30:00Z",
+      },
+    ]);
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      actionNeededCount: 2,
+      unreadNotificationsCount: 0,
+      totalBadgeCount: 2,
+      snoozedSessionsCount: 0,
+      actionNeeded: [
+        {
+          id: "teamwork:t-w99",
+          kind: "teamwork_blocked",
+          projectId: "p1",
+          projectName: "Payments",
+          projectAccentColor: null,
+          sessionId: "s-parent",
+          sessionTitle: "Teamwork Run",
+          title: "Worker blocked",
+          subtitle: null,
+          createdAt: "2026-01-03T12:00:00Z",
+          payload: {
+            runId: "run-99",
+            taskId: "t-w99",
+            taskKey: "T2",
+            role: "backend",
+            taskStatus: "blocked",
+            runStatus: "paused",
+            sessionId: "s-parent",
+            workerSessionId: "s-worker-99",
+            canRetry: true,
+            canResume: true,
+          },
+        },
+        {
+          id: "task_review:qt-no-session",
+          kind: "task_needs_review",
+          projectId: "p1",
+          projectName: "Payments",
+          projectAccentColor: null,
+          sessionId: null,
+          sessionTitle: null,
+          title: "Sessionless Review Task",
+          subtitle: "Needs review",
+          createdAt: "2026-01-03T11:50:00Z",
+          payload: {
+            taskId: "qt-no-session",
+            title: "Sessionless Review Task",
+            status: "needs_review",
+            sessionId: null,
+          },
+        },
+      ],
+      snoozedSessions: [],
+    });
+
+    render(<App />);
+
+    // Open Inbox
+    const nav = await screen.findByTestId("sidebar-workspace-nav");
+    await user.click(within(nav).getByRole("button", { name: /Inbox/i }));
+    await screen.findByTestId("inbox-action-list");
+
+    // 1. Jump on sessionless task_needs_review -> opens Mission Control Task Queue tab filtered to p1 + needs_review
+    const reviewCard = screen.getByTestId(
+      "action-needed-card-task_review:qt-no-session",
+    );
+    await user.click(within(reviewCard).getByRole("button", { name: /Jump/i }));
+    expect(await screen.findByTestId("mc-task-queue-tab")).toBeInTheDocument();
+    expect(screen.getByTestId("mc-task-item-qt-no-session")).toBeInTheDocument();
+
+    // 2. Return to Inbox and Jump on worker session -> falls back to getSession("s-worker-99") and opens it
+    await user.click(within(nav).getByRole("button", { name: /Inbox/i }));
+    const twCard = await screen.findByTestId(
+      "action-needed-card-teamwork:t-w99",
+    );
+    await user.click(within(twCard).getByRole("button", { name: /Jump/i }));
+    await waitFor(() => {
+      expect(api.getSession).toHaveBeenCalledWith("s-worker-99");
+    });
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Teamwork Worker T2" }),
+    ).toBeInTheDocument();
+  });
+
+  it("opens Mission Control and Inbox as tabs, switches between them and sessions, closes them with fallback, and persists across reloads", async () => {
+    const user = userEvent.setup();
+    const sessionA = {
+      id: "sess-tab-mc-1",
+      project_id: null,
+      agent_connection_id: null,
+      acp_session_id: null,
+      title: "Chat Alpha",
+      worktree_path: null,
+      worktree_branch: null,
+      worktree_base_branch: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    vi.mocked(api.listProjects).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([sessionA]);
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      unreadNotificationsCount: 1,
+      actionNeededCount: 1,
+      totalBadgeCount: 2,
+      snoozedSessionsCount: 0,
+      actionNeeded: [
+        {
+          id: "notif:tab-test-1",
+          kind: "agent_notification",
+          projectId: null,
+          projectName: null,
+          projectAccentColor: null,
+          sessionId: null,
+          sessionTitle: null,
+          title: "Needs attention",
+          subtitle: "Quick check",
+          createdAt: "2026-01-01T00:00:00Z",
+          payload: {},
+        },
+      ],
+      snoozedSessions: [],
+    });
+
+    const { unmount } = render(<App />);
+
+    // Fresh launch automatically opens Mission Control tab
+    expect(await screen.findByTestId("tab-mission-control")).toBeInTheDocument();
+    expect(screen.queryByTestId("tab-inbox")).not.toBeInTheDocument();
+
+    // Open a session from the sidebar -> Mission Control tab remains open alongside session tab
+    await user.click(await screen.findByText("Chat Alpha"));
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Chat Alpha" }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("tab-mission-control")).toBeInTheDocument();
+
+    // Open Inbox from sidebar -> opens Inbox tab and focuses UnifiedInboxView
+    const nav = screen.getByTestId("sidebar-workspace-nav");
+    await user.click(within(nav).getByRole("button", { name: /Inbox/i }));
+    expect(await screen.findByTestId("unified-inbox-view")).toBeInTheDocument();
+    expect(screen.getByTestId("tab-inbox")).toBeInTheDocument();
+    expect(screen.getByTestId("tab-inbox-badge")).toHaveTextContent("2");
+
+    // Click Mission Control tab directly in tab bar -> switches to Mission Control
+    await user.click(
+      within(screen.getByTestId("tab-mission-control")).getByRole("button", {
+        name: "Mission Control",
+      }),
+    );
+    expect(screen.queryByTestId("unified-inbox-view")).not.toBeInTheDocument();
+
+    // Close Mission Control tab -> falls back to Inbox tab
+    await user.click(
+      screen.getByRole("button", { name: "Close tab Mission Control" }),
+    );
+    expect(screen.queryByTestId("tab-mission-control")).not.toBeInTheDocument();
+    expect(await screen.findByTestId("unified-inbox-view")).toBeInTheDocument();
+
+    // Verify persisted workspace saved openInboxTab + focusedWorkspaceTab: "inbox"
+    await waitFor(() => {
+      const raw = window.localStorage.getItem("helix_open_workspace_local");
+      expect(raw).toBeTruthy();
+      const parsed = JSON.parse(raw!);
+      expect(parsed.openInboxTab).toBe(true);
+      expect(parsed.openMissionControlTab).toBe(false);
+      expect(parsed.focusedWorkspaceTab).toBe("inbox");
+    });
+
+    // Reload app -> restores Inbox tab focused and Chat Alpha open, without Mission Control tab
+    unmount();
+    render(<App />);
+    expect(await screen.findByTestId("unified-inbox-view")).toBeInTheDocument();
+    expect(screen.getByTestId("tab-inbox")).toBeInTheDocument();
+    expect(screen.queryByTestId("tab-mission-control")).not.toBeInTheDocument();
+
+    // Close Inbox tab -> falls back to Chat Alpha session
+    await user.click(screen.getByRole("button", { name: "Close tab Inbox" }));
+    expect(screen.queryByTestId("tab-inbox")).not.toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Chat Alpha" }),
+    ).toBeInTheDocument();
+
+    // Close last session tab -> auto-opens Mission Control tab
+    await user.click(
+      screen.getByRole("button", { name: "Close tab Chat Alpha" }),
+    );
+    expect(await screen.findByTestId("tab-mission-control")).toBeInTheDocument();
   });
 });

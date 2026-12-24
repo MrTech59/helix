@@ -112,6 +112,10 @@ interface ProjectDetailProps {
   onSessionDeleted?: (id: string) => void;
   onOpenMemory?: (projectId: string) => void;
   onOpenPullRequestTab?: (pr: PullRequestSummary, repoPath?: string) => void;
+  onOpenIssueTab?: (
+    issue: import("../types").IssueSummary,
+    issueScope?: string,
+  ) => void;
   onOpenSourceControlSettings?: () => void;
   onStartTeamwork?: (projectId: string, initialPrompt?: string) => void;
   onOpenWorkerSync?: (project: Project) => void;
@@ -164,6 +168,7 @@ export default function ProjectDetail({
   onSessionDeleted,
   onOpenMemory,
   onOpenPullRequestTab,
+  onOpenIssueTab,
   onOpenSourceControlSettings,
   onStartTeamwork,
   onOpenWorkerSync,
@@ -1209,9 +1214,37 @@ export default function ProjectDetail({
         {activeTab === "issues" && (
           <IssuesPanel
             projectId={project.id}
+            projectName={project.name}
             binding={sourceControl}
+            onOpenSettings={onOpenSourceControlSettings}
             onSessionCreated={(sid) => onSessionSelected(sid)}
             onTaskQueued={() => setActiveTab("tasks")}
+            onOpenIssueTab={
+              onOpenIssueTab
+                ? (issue) => onOpenIssueTab(issue, sourceControl?.issueScope)
+                : undefined
+            }
+            onOpenLinkedPr={
+              onOpenPullRequestTab
+                ? (pr, issue) =>
+                    onOpenPullRequestTab(
+                      {
+                        provider: issue.provider,
+                        number: pr.number,
+                        title: pr.title || `PR #${pr.number}`,
+                        url: pr.url,
+                        state: pr.state || "open",
+                        isDraft: false,
+                        headBranch: "",
+                        baseBranch: "",
+                        labels: [],
+                        createdAt: issue.createdAt,
+                        updatedAt: issue.updatedAt,
+                      },
+                      sourceControl?.repoPath,
+                    )
+                : undefined
+            }
           />
         )}
 

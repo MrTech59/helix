@@ -72,6 +72,46 @@ fn default_corner_radius() -> String {
     "sharp".to_string()
 }
 
+fn default_shortcut_mission_control() -> String {
+    "Ctrl+Shift+M".to_string()
+}
+
+fn default_shortcut_inbox() -> String {
+    "Ctrl+Shift+I".to_string()
+}
+
+fn default_shortcut_pull_requests() -> String {
+    "Ctrl+Shift+P".to_string()
+}
+
+fn default_shortcut_issues() -> String {
+    "Ctrl+Shift+U".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorkspaceShortcuts {
+    #[serde(default = "default_shortcut_mission_control")]
+    pub mission_control: String,
+    #[serde(default = "default_shortcut_inbox")]
+    pub inbox: String,
+    #[serde(default = "default_shortcut_pull_requests")]
+    pub pull_requests: String,
+    #[serde(default = "default_shortcut_issues")]
+    pub issues: String,
+}
+
+impl Default for WorkspaceShortcuts {
+    fn default() -> Self {
+        Self {
+            mission_control: default_shortcut_mission_control(),
+            inbox: default_shortcut_inbox(),
+            pull_requests: default_shortcut_pull_requests(),
+            issues: default_shortcut_issues(),
+        }
+    }
+}
+
 /// Client UI settings persisted in SQLite (`app_settings` key `ui_settings_v1`).
 /// Field names and defaults match `AppSettings` / `DEFAULT_SETTINGS` in `src/settings.ts`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -117,6 +157,16 @@ pub struct UiSettings {
     pub desktop_notifications_enabled: bool,
     #[serde(default)]
     pub experimental_project_worker_sync: bool,
+    #[serde(default = "default_true")]
+    pub show_sidebar_mission_control: bool,
+    #[serde(default = "default_true")]
+    pub show_sidebar_inbox: bool,
+    #[serde(default = "default_true")]
+    pub show_sidebar_pull_requests: bool,
+    #[serde(default = "default_true")]
+    pub show_sidebar_issues: bool,
+    #[serde(default)]
+    pub workspace_shortcuts: WorkspaceShortcuts,
 }
 
 impl Default for UiSettings {
@@ -142,6 +192,11 @@ impl Default for UiSettings {
             sound_alert_volume: default_sound_alert_volume(),
             desktop_notifications_enabled: false,
             experimental_project_worker_sync: false,
+            show_sidebar_mission_control: true,
+            show_sidebar_inbox: true,
+            show_sidebar_pull_requests: true,
+            show_sidebar_issues: true,
+            workspace_shortcuts: WorkspaceShortcuts::default(),
         }
     }
 }

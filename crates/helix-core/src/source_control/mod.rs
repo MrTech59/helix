@@ -24,8 +24,8 @@ use crate::service::FileChangeEntry;
 
 use self::azure_devops::AzureDevOpsClient;
 use self::cache::{
-    cross_project_pr_filter_key, issue_list_filter_key, pr_list_filter_key, CacheEntryMeta,
-    CacheKey, CacheLookup, CachedPayload,
+    cross_project_issue_filter_key, cross_project_pr_filter_key, issue_list_filter_key,
+    pr_list_filter_key, CacheEntryMeta, CacheKey, CacheLookup, CachedPayload,
 };
 use self::credentials::{CredentialResolver, ResolvedCredential};
 use self::github::GitHubClient;
@@ -640,6 +640,12 @@ pub struct IssueSummary {
     pub assignees: Vec<PullRequestActor>,
     pub labels: Vec<PullRequestLabel>,
     pub comment_count: usize,
+    #[serde(default)]
+    pub is_assigned_to_viewer: Option<bool>,
+    #[serde(default)]
+    pub is_authored_by_viewer: Option<bool>,
+    #[serde(default)]
+    pub linked_session_count: Option<usize>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -684,6 +690,76 @@ pub struct IssuePage {
     pub items: Vec<IssueSummary>,
     pub has_more: bool,
     pub capabilities: IssueCapabilities,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossProjectIssueFilter {
+    /// "open" | "closed" | "all"
+    pub state: Option<String>,
+    /// "all" | "assigned" | "authored"
+    pub involvement: Option<String>,
+    pub search: Option<String>,
+    pub labels: Option<Vec<String>>,
+    /// Optional provider filter: "github" | "azure_devops" | "gitlab"
+    pub provider: Option<String>,
+    /// Optional subset of project IDs to include
+    pub project_ids: Option<Vec<String>>,
+    pub limit_per_project: Option<usize>,
+    /// 1-based page number forwarded per project (defaults to 1)
+    pub page: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossProjectIssueItem {
+    pub project_id: String,
+    pub project_name: String,
+    pub repo_path: String,
+    pub issue_scope: String,
+    pub host: String,
+    pub issue: IssueSummary,
+    #[serde(default)]
+    pub linked_session_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossProjectIssueLinkedProject {
+    pub project_id: String,
+    pub project_name: String,
+    pub provider: String,
+    pub host: String,
+    pub repo_path: String,
+    pub issue_scope: String,
+    pub issue_count: usize,
+    pub has_more: bool,
+    #[serde(default)]
+    pub capabilities: Option<IssueCapabilities>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossProjectIssueError {
+    pub project_id: String,
+    pub project_name: String,
+    pub provider: String,
+    pub issue_scope: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossProjectIssuePage {
+    pub items: Vec<CrossProjectIssueItem>,
+    pub errors: Vec<CrossProjectIssueError>,
+    pub configured_project_count: usize,
+    pub page: usize,
+    pub has_more: bool,
+    #[serde(default)]
+    pub linked_projects: Vec<CrossProjectIssueLinkedProject>,
+    #[serde(default)]
+    pub unlinked_projects: Vec<CrossProjectUnlinkedProject>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2055,8 +2131,12 @@ impl SourceControlManager {
 
         if !force_refresh {
             match self.cache.lookup(&cache_key) {
-                CacheLookup::Fresh(CachedPayload::IssuePage(page)) => return Ok(page),
-                CacheLookup::Stale(CachedPayload::IssuePage(page)) => {
+                CacheLookup::Fresh(CachedPayload::IssuePage(mut page)) => {
+                    apply_project_issue_linked_session_counts(db, project_id, &mut page.items)
+                        .await;
+                    return Ok(page);
+                }
+                CacheLookup::Stale(CachedPayload::IssuePage(mut page)) => {
                     if let Some(guard) = self.cache.try_begin_refresh(&cache_key) {
                         if let Ok((provider, scope, cred)) =
                             self.resolve_issue_context(db, secret_store, project_id).await
@@ -2092,6 +2172,8 @@ impl SourceControlManager {
                             });
                         }
                     }
+                    apply_project_issue_linked_session_counts(db, project_id, &mut page.items)
+                        .await;
                     return Ok(page);
                 }
                 _ => {}
@@ -2101,7 +2183,7 @@ impl SourceControlManager {
         let start_gen = self.cache.generation();
         let (provider, scope, cred) =
             self.resolve_issue_context(db, secret_store, project_id).await?;
-        let page = dispatch_list_issues(
+        let mut page = dispatch_list_issues(
             &self.github,
             &self.gitlab,
             &self.azure_devops,
@@ -2124,7 +2206,257 @@ impl SourceControlManager {
                 CachedPayload::IssuePage(page.clone()),
             );
         }
+        apply_project_issue_linked_session_counts(db, project_id, &mut page.items).await;
         Ok(page)
+    }
+
+    pub async fn list_all_issues(
+        &self,
+        db: &Db,
+        secret_store: &Arc<SecretStore>,
+        filter: &CrossProjectIssueFilter,
+    ) -> Result<CrossProjectIssuePage, SourceControlError> {
+        self.list_all_issues_with_refresh(db, secret_store, filter, false)
+            .await
+    }
+
+    pub async fn list_all_issues_with_refresh(
+        &self,
+        db: &Db,
+        secret_store: &Arc<SecretStore>,
+        filter: &CrossProjectIssueFilter,
+        force_refresh: bool,
+    ) -> Result<CrossProjectIssuePage, SourceControlError> {
+        let cache_key = CacheKey::CrossProjectIssueList {
+            filter_key: cross_project_issue_filter_key(filter),
+        };
+
+        if !force_refresh {
+            match self.cache.lookup(&cache_key) {
+                CacheLookup::Fresh(CachedPayload::CrossProjectIssuePage(mut page)) => {
+                    apply_cross_project_issue_linked_session_counts(db, &mut page.items).await;
+                    return Ok(page);
+                }
+                CacheLookup::Stale(CachedPayload::CrossProjectIssuePage(mut page)) => {
+                    if let Some(guard) = self.cache.try_begin_refresh(&cache_key) {
+                        if let Ok((resolved_targets, unlinked_projects, issue_filter)) = self
+                            .prepare_cross_project_issue_targets(db, secret_store, filter)
+                            .await
+                        {
+                            let start_gen = self.cache.generation();
+                            let cache = self.cache.clone();
+                            let github = self.github.clone();
+                            let gitlab = self.gitlab.clone();
+                            let azure_devops = self.azure_devops.clone();
+                            let db_owned = db.clone();
+                            let key_owned = cache_key.clone();
+                            tokio::spawn(async move {
+                                let _guard = guard;
+                                let fresh = fetch_cross_project_issues(
+                                    &db_owned,
+                                    &github,
+                                    &gitlab,
+                                    &azure_devops,
+                                    resolved_targets,
+                                    unlinked_projects,
+                                    issue_filter,
+                                )
+                                .await;
+                                cache.insert_if_current(
+                                    key_owned,
+                                    start_gen,
+                                    CacheEntryMeta::cross_project(),
+                                    CachedPayload::CrossProjectIssuePage(fresh),
+                                );
+                            });
+                        }
+                    }
+                    apply_cross_project_issue_linked_session_counts(db, &mut page.items).await;
+                    return Ok(page);
+                }
+                _ => {}
+            }
+        }
+
+        let start_gen = self.cache.generation();
+        let (resolved_targets, unlinked_projects, issue_filter) = self
+            .prepare_cross_project_issue_targets(db, secret_store, filter)
+            .await?;
+        let page = Box::pin(fetch_cross_project_issues(
+            db,
+            &self.github,
+            &self.gitlab,
+            &self.azure_devops,
+            resolved_targets,
+            unlinked_projects,
+            issue_filter,
+        ))
+        .await;
+
+        if force_refresh {
+            self.cache.insert(
+                cache_key,
+                CacheEntryMeta::cross_project(),
+                CachedPayload::CrossProjectIssuePage(page.clone()),
+            );
+        } else {
+            self.cache.insert_if_current(
+                cache_key,
+                start_gen,
+                CacheEntryMeta::cross_project(),
+                CachedPayload::CrossProjectIssuePage(page.clone()),
+            );
+        }
+
+        Ok(page)
+    }
+
+    async fn prepare_cross_project_issue_targets(
+        &self,
+        db: &Db,
+        secret_store: &Arc<SecretStore>,
+        filter: &CrossProjectIssueFilter,
+    ) -> Result<
+        (
+            Vec<(
+                String,
+                String,
+                ProjectSourceControl,
+                SourceControlProviderKind,
+                Result<ResolvedCredential, SourceControlError>,
+            )>,
+            Vec<CrossProjectUnlinkedProject>,
+            IssueListFilter,
+        ),
+        SourceControlError,
+    > {
+        let projects = crate::service::list_projects(db)
+            .await
+            .map_err(SourceControlError::internal)?;
+
+        let provider_filter = match filter
+            .provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) if raw.eq_ignore_ascii_case("all") => None,
+            Some(raw) => Some(
+                SourceControlProviderKind::parse(raw)
+                    .map_err(SourceControlError::invalid_config)?,
+            ),
+            None => None,
+        };
+
+        let project_id_filter: Option<std::collections::HashSet<&str>> = filter
+            .project_ids
+            .as_ref()
+            .filter(|ids| !ids.is_empty())
+            .map(|ids| ids.iter().map(String::as_str).collect());
+
+        let mut targets: Vec<(String, String, ProjectSourceControl, SourceControlProviderKind)> =
+            Vec::new();
+        let mut unlinked_projects: Vec<CrossProjectUnlinkedProject> = Vec::new();
+
+        for project in projects {
+            let matches_project_filter = project_id_filter
+                .as_ref()
+                .map(|allowed| allowed.contains(project.id.as_str()))
+                .unwrap_or(true);
+
+            let binding = match get_project_source_control(db, &project.id)
+                .await
+                .map_err(SourceControlError::internal)?
+            {
+                Some(existing) => {
+                    if !existing.enabled {
+                        unlinked_projects.push(CrossProjectUnlinkedProject {
+                            project_id: project.id,
+                            project_name: project.name,
+                            working_dir: project.working_dir,
+                        });
+                        continue;
+                    }
+                    existing
+                }
+                None => {
+                    if project.working_dir.trim().is_empty() {
+                        unlinked_projects.push(CrossProjectUnlinkedProject {
+                            project_id: project.id,
+                            project_name: project.name,
+                            working_dir: project.working_dir,
+                        });
+                        continue;
+                    }
+                    let Some(detected) = detect_repository_from_dir(&project.working_dir, None)
+                    else {
+                        unlinked_projects.push(CrossProjectUnlinkedProject {
+                            project_id: project.id,
+                            project_name: project.name,
+                            working_dir: project.working_dir,
+                        });
+                        continue;
+                    };
+                    match upsert_project_source_control(
+                        db,
+                        &project.id,
+                        detected.provider,
+                        &detected.host,
+                        &detected.repo_path,
+                        &detected.issue_scope,
+                        detected.default_branch.as_deref().unwrap_or("main"),
+                        true,
+                        true,
+                    )
+                    .await
+                    {
+                        Ok(saved) => saved,
+                        Err(_) => {
+                            unlinked_projects.push(CrossProjectUnlinkedProject {
+                                project_id: project.id,
+                                project_name: project.name,
+                                working_dir: project.working_dir,
+                            });
+                            continue;
+                        }
+                    }
+                }
+            };
+
+            let Ok(provider) = SourceControlProviderKind::parse(&binding.provider) else {
+                continue;
+            };
+            if !matches_project_filter {
+                continue;
+            }
+            if let Some(wanted) = provider_filter {
+                if provider != wanted {
+                    continue;
+                }
+            }
+
+            targets.push((project.id, project.name, binding, provider));
+        }
+
+        let mut resolved_targets = Vec::with_capacity(targets.len());
+        for (project_id, project_name, binding, provider) in targets {
+            let cred_res = self
+                .credentials
+                .resolve(db, secret_store, provider, &binding.host)
+                .await;
+            resolved_targets.push((project_id, project_name, binding, provider, cred_res));
+        }
+
+        let issue_filter = IssueListFilter {
+            state: filter.state.clone(),
+            involvement: filter.involvement.clone(),
+            search: filter.search.clone(),
+            labels: filter.labels.clone(),
+            limit: Some(filter.limit_per_project.unwrap_or(40).clamp(1, 100)),
+            page: Some(filter.page.unwrap_or(1).max(1)),
+        };
+
+        Ok((resolved_targets, unlinked_projects, issue_filter))
     }
 
     pub async fn get_issue(
@@ -2153,8 +2485,16 @@ impl SourceControlManager {
 
         if !force_refresh {
             match self.cache.lookup(&cache_key) {
-                CacheLookup::Fresh(CachedPayload::IssueDetail(detail)) => return Ok(detail),
-                CacheLookup::Stale(CachedPayload::IssueDetail(detail)) => {
+                CacheLookup::Fresh(CachedPayload::IssueDetail(mut detail)) => {
+                    apply_project_issue_linked_session_counts(
+                        db,
+                        project_id,
+                        std::slice::from_mut(&mut detail.summary),
+                    )
+                    .await;
+                    return Ok(detail);
+                }
+                CacheLookup::Stale(CachedPayload::IssueDetail(mut detail)) => {
                     if let Some(guard) = self.cache.try_begin_refresh(&cache_key) {
                         if let Ok((provider, scope, cred)) =
                             self.resolve_issue_context(db, secret_store, project_id).await
@@ -2190,6 +2530,12 @@ impl SourceControlManager {
                             });
                         }
                     }
+                    apply_project_issue_linked_session_counts(
+                        db,
+                        project_id,
+                        std::slice::from_mut(&mut detail.summary),
+                    )
+                    .await;
                     return Ok(detail);
                 }
                 _ => {}
@@ -2199,7 +2545,7 @@ impl SourceControlManager {
         let start_gen = self.cache.generation();
         let (provider, scope, cred) =
             self.resolve_issue_context(db, secret_store, project_id).await?;
-        let detail = dispatch_get_issue(
+        let mut detail = dispatch_get_issue(
             &self.github,
             &self.gitlab,
             &self.azure_devops,
@@ -2222,6 +2568,12 @@ impl SourceControlManager {
                 CachedPayload::IssueDetail(detail.clone()),
             );
         }
+        apply_project_issue_linked_session_counts(
+            db,
+            project_id,
+            std::slice::from_mut(&mut detail.summary),
+        )
+        .await;
         Ok(detail)
     }
 
@@ -2345,6 +2697,35 @@ async fn apply_cross_project_linked_session_counts(
                 .unwrap_or(0);
             item.linked_session_count = count;
             item.pr.linked_session_count = Some(count);
+        }
+    }
+}
+
+async fn apply_project_issue_linked_session_counts(
+    db: &Db,
+    project_id: &str,
+    items: &mut [IssueSummary],
+) {
+    if let Ok(linked_counts) = count_linked_sessions_for_project_issues(db, project_id).await {
+        for issue in items {
+            let count = linked_counts.get(&issue.key).copied().unwrap_or(0);
+            issue.linked_session_count = Some(count);
+        }
+    }
+}
+
+async fn apply_cross_project_issue_linked_session_counts(
+    db: &Db,
+    items: &mut [CrossProjectIssueItem],
+) {
+    if let Ok(linked_counts) = count_linked_sessions_by_issue(db).await {
+        for item in items {
+            let count = linked_counts
+                .get(&(item.project_id.clone(), item.issue.key.clone()))
+                .copied()
+                .unwrap_or(0);
+            item.linked_session_count = count;
+            item.issue.linked_session_count = Some(count);
         }
     }
 }
@@ -2709,6 +3090,145 @@ async fn fetch_cross_project_pull_requests(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn fetch_cross_project_issues(
+    db: &Db,
+    github: &GitHubClient,
+    gitlab: &GitLabClient,
+    azure_devops: &AzureDevOpsClient,
+    resolved_targets: Vec<(
+        String,
+        String,
+        ProjectSourceControl,
+        SourceControlProviderKind,
+        Result<ResolvedCredential, SourceControlError>,
+    )>,
+    mut unlinked_projects: Vec<CrossProjectUnlinkedProject>,
+    issue_filter: IssueListFilter,
+) -> CrossProjectIssuePage {
+    use futures::stream::{self, StreamExt};
+
+    let configured_project_count = resolved_targets.len();
+    let page_num = issue_filter.page.unwrap_or(1).max(1);
+
+    let results: Vec<(
+        String,
+        String,
+        ProjectSourceControl,
+        SourceControlProviderKind,
+        Result<IssuePage, SourceControlError>,
+    )> = stream::iter(resolved_targets)
+        .map(|(project_id, project_name, binding, provider, cred_res)| {
+            let issue_filter = issue_filter.clone();
+            async move {
+                let res = match cred_res {
+                    Ok(cred) => {
+                        let scope = IssueScope {
+                            host: binding.host.clone(),
+                            scope: binding.issue_scope.clone(),
+                        };
+                        Box::pin(dispatch_list_issues(
+                            github,
+                            gitlab,
+                            azure_devops,
+                            provider,
+                            &scope,
+                            &cred,
+                            &issue_filter,
+                        ))
+                        .await
+                    }
+                    Err(err) => Err(err),
+                };
+                (project_id, project_name, binding, provider, res)
+            }
+        })
+        .buffer_unordered(6)
+        .collect()
+        .await;
+
+    let linked_counts = count_linked_sessions_by_issue(db).await.unwrap_or_default();
+
+    let mut items = Vec::new();
+    let mut errors = Vec::new();
+    let mut linked_projects = Vec::new();
+    let mut any_has_more = false;
+
+    for (project_id, project_name, binding, provider, res) in results {
+        match res {
+            Ok(page) => {
+                let issue_count = page.items.len();
+                let has_more = page.has_more;
+                if has_more {
+                    any_has_more = true;
+                }
+                linked_projects.push(CrossProjectIssueLinkedProject {
+                    project_id: project_id.clone(),
+                    project_name: project_name.clone(),
+                    provider: provider.as_str().to_string(),
+                    host: binding.host.clone(),
+                    repo_path: binding.repo_path.clone(),
+                    issue_scope: binding.issue_scope.clone(),
+                    issue_count,
+                    has_more,
+                    capabilities: Some(page.capabilities),
+                });
+                for mut issue in page.items {
+                    let linked_session_count = linked_counts
+                        .get(&(project_id.clone(), issue.key.clone()))
+                        .copied()
+                        .unwrap_or(0);
+                    issue.linked_session_count = Some(linked_session_count);
+                    items.push(CrossProjectIssueItem {
+                        project_id: project_id.clone(),
+                        project_name: project_name.clone(),
+                        repo_path: binding.repo_path.clone(),
+                        issue_scope: binding.issue_scope.clone(),
+                        host: binding.host.clone(),
+                        issue,
+                        linked_session_count,
+                    });
+                }
+            }
+            Err(err) => {
+                linked_projects.push(CrossProjectIssueLinkedProject {
+                    project_id: project_id.clone(),
+                    project_name: project_name.clone(),
+                    provider: provider.as_str().to_string(),
+                    host: binding.host.clone(),
+                    repo_path: binding.repo_path.clone(),
+                    issue_scope: binding.issue_scope.clone(),
+                    issue_count: 0,
+                    has_more: false,
+                    capabilities: None,
+                });
+                errors.push(CrossProjectIssueError {
+                    project_id,
+                    project_name,
+                    provider: provider.as_str().to_string(),
+                    issue_scope: binding.issue_scope,
+                    message: err.message,
+                });
+            }
+        }
+    }
+
+    items.sort_by(|a, b| b.issue.updated_at.cmp(&a.issue.updated_at));
+    errors.sort_by(|a, b| a.project_name.cmp(&b.project_name));
+    linked_projects.sort_by(|a, b| a.project_name.cmp(&b.project_name));
+    unlinked_projects.sort_by(|a, b| a.project_name.cmp(&b.project_name));
+
+    CrossProjectIssuePage {
+        items,
+        errors,
+        configured_project_count,
+        page: page_num,
+        has_more: any_has_more,
+        linked_projects,
+        unlinked_projects,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Database CRUD Helpers
 // ---------------------------------------------------------------------------
@@ -3058,6 +3578,69 @@ pub async fn count_linked_sessions_for_project(
          FROM sessions s \
          INNER JOIN session_source_control_links l ON l.session_id = s.id \
          WHERE s.project_id = ? AND l.link_type = 'pull_request' \
+         GROUP BY l.item_key",
+    )
+    .bind(project_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut map = std::collections::HashMap::with_capacity(rows.len());
+    for (item_key, count) in rows {
+        map.insert(item_key, count.max(0) as usize);
+    }
+    Ok(map)
+}
+
+pub async fn list_sessions_for_issue(
+    db: &Db,
+    project_id: &str,
+    issue_key: &str,
+) -> Result<Vec<crate::models::Session>, String> {
+    query_as::<_, crate::models::Session>(
+        "SELECT DISTINCT s.* \
+         FROM sessions s \
+         INNER JOIN session_source_control_links l ON l.session_id = s.id \
+         WHERE s.project_id = ? AND l.link_type = 'issue' AND l.item_key = ? \
+         ORDER BY s.updated_at DESC",
+    )
+    .bind(project_id)
+    .bind(issue_key.trim())
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub async fn count_linked_sessions_by_issue(
+    db: &Db,
+) -> Result<std::collections::HashMap<(String, String), usize>, String> {
+    let rows: Vec<(String, String, i64)> = query_as(
+        "SELECT s.project_id, l.item_key, COUNT(DISTINCT s.id) \
+         FROM sessions s \
+         INNER JOIN session_source_control_links l ON l.session_id = s.id \
+         WHERE s.project_id IS NOT NULL AND l.link_type = 'issue' \
+         GROUP BY s.project_id, l.item_key",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut map = std::collections::HashMap::with_capacity(rows.len());
+    for (project_id, item_key, count) in rows {
+        map.insert((project_id, item_key), count.max(0) as usize);
+    }
+    Ok(map)
+}
+
+pub async fn count_linked_sessions_for_project_issues(
+    db: &Db,
+    project_id: &str,
+) -> Result<std::collections::HashMap<String, usize>, String> {
+    let rows: Vec<(String, i64)> = query_as(
+        "SELECT l.item_key, COUNT(DISTINCT s.id) \
+         FROM sessions s \
+         INNER JOIN session_source_control_links l ON l.session_id = s.id \
+         WHERE s.project_id = ? AND l.link_type = 'issue' \
          GROUP BY l.item_key",
     )
     .bind(project_id)

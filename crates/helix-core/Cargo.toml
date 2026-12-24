@@ -1,6 +1,6 @@
 [package]
 name = "helix-core"
-version = "0.1.94"
+version = "0.1.103"
 description = "Shared core for Helix ACP harness (ACP client, SQLite DB, auth, and session services)"
 edition = "2024"
 
@@ -28,6 +28,8 @@ portable-pty = "0.8"
 url = "2"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+ogg = "0.9"
+rusty-opus = "1.2"
 
 [target.'cfg(not(all(target_os = "macos", target_arch = "x86_64")))'.dependencies]
 ort = "=2.0.0-rc.12"

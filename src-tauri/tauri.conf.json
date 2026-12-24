@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Helix",
-  "version": "0.1.94",
-  "identifier": "com.justim.helix",
+  "version": "0.1.103",
+  "identifier": "com.toolsmithdev.helix",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -28,8 +28,17 @@
   },
   "bundle": {
     "active": true,
+    "publisher": "Toolsmith Dev",
     "targets": "all",
     "createUpdaterArtifacts": true,
+    "windows": {
+      "wix": {
+        "upgradeCode": "2d163143-8850-5ced-a0c4-c22b57932804"
+      },
+      "nsis": {
+        "installerHooks": "./windows/hooks.nsh"
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

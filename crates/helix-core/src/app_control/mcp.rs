@@ -32,6 +32,9 @@ pub const WORKSPACE_TOOL_NAMES: &[&str] = &[
     "app_manage_mcp_server",
     "app_list_agents",
     "app_manage_agent",
+    "app_enqueue_task",
+    "app_list_tasks",
+    "app_cancel_task",
 ];
 
 pub fn is_workspace_tool(name: &str) -> bool {
@@ -382,7 +385,7 @@ pub fn app_control_tool_definitions() -> Value {
 }
 
 pub fn app_control_workspace_tool_definitions() -> Value {
-    json!([
+    let mut tools = json!([
         {
             "name": "app_list_sessions",
             "description": "List Helix chat sessions with live running state and pending permission counts. Supports filtering by project, standalone/quick-chat, search query, and age.",
@@ -716,15 +719,86 @@ pub fn app_control_workspace_tool_definitions() -> Value {
                 "required": ["action"]
             }
         }
+    ]);
+    if let (Some(arr), Some(tq)) = (
+        tools.as_array_mut(),
+        app_control_task_queue_tool_definitions().as_array(),
+    ) {
+        arr.extend(tq.iter().cloned());
+    }
+    tools
+}
+
+pub fn app_control_task_queue_tool_definitions() -> Value {
+    json!([
+        {
+            "name": "app_enqueue_task",
+            "description": "Enqueue a background task in a project's task queue.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string", "description": "Target project ID or fuzzy project name." },
+                    "projectName": { "type": "string", "description": "Target project name." },
+                    "title": { "type": "string", "description": "Short task title (max 200 chars)." },
+                    "prompt": { "type": "string", "description": "Detailed task instructions/prompt for the agent." },
+                    "description": { "type": "string", "description": "Optional brief description." },
+                    "priority": { "type": "integer", "minimum": -100, "maximum": 100 },
+                    "executionMode": { "type": "string", "enum": ["prompt", "teamwork"] },
+                    "agentId": { "type": "string" },
+                    "agentName": { "type": "string" },
+                    "useWorktree": { "type": "boolean" }
+                },
+                "required": ["title", "prompt"]
+            }
+        },
+        {
+            "name": "app_list_tasks",
+            "description": "List tasks in project task queues, optionally filtered by project and/or status.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "projectName": { "type": "string" },
+                    "status": {
+                        "type": "string",
+                        "enum": ["queued", "running", "needs_review", "done", "failed", "cancelled"]
+                    },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                }
+            }
+        },
+        {
+            "name": "app_cancel_task",
+            "description": "Cancel a queued or running task by task ID.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "taskId": { "type": "string", "description": "ID of the task to cancel." }
+                },
+                "required": ["taskId"]
+            }
+        }
     ])
 }
 
 pub fn app_control_tool_definitions_for_config(workspace_actions_enabled: bool) -> Value {
-    let mut tools = app_control_tool_definitions()
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    if workspace_actions_enabled {
+    app_control_tool_definitions_for_session(true, workspace_actions_enabled, false)
+}
+
+pub fn app_control_tool_definitions_for_session(
+    app_control_enabled: bool,
+    workspace_actions_enabled: bool,
+    is_dispatcher: bool,
+) -> Value {
+    let mut tools = Vec::new();
+    // Preserve UI tool listing for non-dispatcher sessions (call_tool enforces cfg.enabled),
+    // while Dispatcher sessions with global App Control off only expose workspace + task-queue tools.
+    if app_control_enabled || !is_dispatcher {
+        if let Some(ui) = app_control_tool_definitions().as_array() {
+            tools.extend(ui.iter().cloned());
+        }
+    }
+    if workspace_actions_enabled || is_dispatcher {
         if let Some(ws) = app_control_workspace_tool_definitions().as_array() {
             tools.extend(ws.iter().cloned());
         }
@@ -770,11 +844,19 @@ async fn handle_jsonrpc(
         }
         "tools/list" => {
             let cfg = load_app_control_config(db).await;
+            let is_dispatcher = match session_id.as_deref() {
+                Some(sid) => crate::connectors::is_dispatcher_session(db, sid).await,
+                None => false,
+            };
             json!({
                 "jsonrpc": "2.0",
                 "id": id,
                 "result": {
-                    "tools": app_control_tool_definitions_for_config(cfg.workspace_actions_enabled)
+                    "tools": app_control_tool_definitions_for_session(
+                        cfg.enabled,
+                        cfg.workspace_actions_enabled,
+                        is_dispatcher,
+                    )
                 }
             })
             .to_string()
@@ -878,13 +960,19 @@ async fn call_tool(
     args: &Value,
 ) -> Result<Value, AppControlError> {
     let cfg = load_app_control_config(db).await;
-    if !cfg.enabled {
-        return Err(AppControlError::disabled());
-    }
+    let is_dispatcher = match session_id.as_deref() {
+        Some(sid) => crate::connectors::is_dispatcher_session(db, sid).await,
+        None => false,
+    };
 
     if is_workspace_tool(name) {
-        if !cfg.workspace_actions_enabled {
-            return Err(AppControlError::workspace_actions_disabled());
+        if !is_dispatcher {
+            if !cfg.enabled {
+                return Err(AppControlError::disabled());
+            }
+            if !cfg.workspace_actions_enabled {
+                return Err(AppControlError::workspace_actions_disabled());
+            }
         }
         let validated = validate_tool_params(name, args)?;
         let acp = workspace::upgrade_acp_manager(acp_manager)?;
@@ -897,6 +985,10 @@ async fn call_tool(
         };
         let obj = as_object(&validated)?;
         return workspace::call_workspace_tool(&ctx, name, obj).await;
+    }
+
+    if !cfg.enabled {
+        return Err(AppControlError::disabled());
     }
 
     let mut validated = validate_tool_params(name, args)?;
@@ -1860,6 +1952,74 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                 validate_enum(&tr, "transport", &["stdio", "websocket", "http"])?;
             }
             let _ = opt_bool(obj, "setDefault")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_enqueue_task" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "projectId",
+                    "projectName",
+                    "title",
+                    "prompt",
+                    "description",
+                    "priority",
+                    "executionMode",
+                    "agentId",
+                    "agentName",
+                    "useWorktree",
+                ],
+            )?;
+            let project_id = opt_non_empty_str(obj, "projectId")?;
+            let project_name = opt_non_empty_str(obj, "projectName")?;
+            if project_id.is_none() && project_name.is_none() {
+                return Err(AppControlError::invalid_params(
+                    "Missing required 'projectId' or 'projectName'.",
+                ));
+            }
+            let title = opt_non_empty_str(obj, "title")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'title'."))?;
+            if title.chars().count() > 200 {
+                return Err(AppControlError::invalid_params(
+                    "'title' must be at most 200 characters.",
+                ));
+            }
+            let _ = opt_non_empty_str(obj, "prompt")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'prompt'."))?;
+            if let Some(desc) = obj.get("description") {
+                if !desc.is_null() && !desc.is_string() {
+                    return Err(AppControlError::invalid_params(
+                        "'description' must be a string.",
+                    ));
+                }
+            }
+            let _ = opt_int_in_range(obj, "priority", -100, 100)?;
+            if let Some(mode) = opt_non_empty_str(obj, "executionMode")? {
+                validate_enum(&mode, "executionMode", &["prompt", "teamwork"])?;
+            }
+            let _ = opt_non_empty_str(obj, "agentId")?;
+            let _ = opt_non_empty_str(obj, "agentName")?;
+            let _ = opt_bool(obj, "useWorktree")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_list_tasks" => {
+            reject_unknown_keys(obj, &["projectId", "projectName", "status", "limit"])?;
+            let _ = opt_non_empty_str(obj, "projectId")?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            if let Some(status) = opt_non_empty_str(obj, "status")? {
+                validate_enum(
+                    &status,
+                    "status",
+                    &["queued", "running", "needs_review", "done", "failed", "cancelled"],
+                )?;
+            }
+            let _ = opt_int_in_range(obj, "limit", 1, 100)?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_cancel_task" => {
+            reject_unknown_keys(obj, &["taskId"])?;
+            let _ = opt_non_empty_str(obj, "taskId")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'taskId'."))?;
             Ok(Value::Object(obj.clone()))
         }
         _ => Err(AppControlError::unknown_tool(name)),

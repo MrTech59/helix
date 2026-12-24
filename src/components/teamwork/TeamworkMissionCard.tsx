@@ -27,15 +27,20 @@ import type {
   TeamworkTask,
 } from "../../types";
 import { cn } from "../../lib/utils";
-import { formatElapsedDuration } from "../../lib/duration";
 import { resolveRoleLabel } from "../../utils/roleLabels";
 import {
   formatCompactTokens,
   formatStatDuration,
 } from "../../utils/sessionStats";
+import {
+  computeTeamworkRunDuration,
+  useTeamworkDurationClock,
+} from "../../utils/teamworkDuration";
 import { Button } from "../ui/button";
+import TeamworkGoalPrompt from "./TeamworkGoalPrompt";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
 import { isTaskRunning } from "./TeamworkTaskModal";
+import { useWorktreeMergeState } from "./useWorktreeMergeState";
 
 export interface PlannerLivePreview {
   streamingText: string;
@@ -58,7 +63,9 @@ interface TeamworkMissionCardProps {
   onResume?: (runId: string) => Promise<void> | void;
   onRefinePlan?: (runId: string, feedback: string) => Promise<void> | void;
   onCancel: (runId: string) => void;
-  onMergeWorktree: (taskId: string) => void;
+  onMergeWorktree: (taskId: string) => Promise<void> | void;
+  mergingTaskIds?: ReadonlySet<string>;
+  mergeErrorsByTaskId?: Readonly<Record<string, string>>;
 }
 
 const STATUS_BADGE: Record<string, string> = {
@@ -119,7 +126,14 @@ export default function TeamworkMissionCard({
   onRefinePlan,
   onCancel,
   onMergeWorktree,
+  mergingTaskIds,
+  mergeErrorsByTaskId,
 }: TeamworkMissionCardProps) {
+  const { isMerging, getMergeError, triggerMerge } = useWorktreeMergeState({
+    onMergeWorktree,
+    mergingTaskIds,
+    mergeErrorsByTaskId,
+  });
   const [showRefineInput, setShowRefineInput] = useState(false);
   const [refineFeedback, setRefineFeedback] = useState("");
   const [submittingRefine, setSubmittingRefine] = useState(false);
@@ -163,20 +177,8 @@ export default function TeamworkMissionCard({
             Boolean(t.worktree_merge_error),
         )),
   );
-  const [elapsedMs, setElapsedMs] = useState(0);
-
-  useEffect(() => {
-    if (!isActive || !run.created_at) {
-      setElapsedMs(0);
-      return;
-    }
-    const startMs = Date.parse(run.created_at);
-    if (Number.isNaN(startMs)) return;
-    const update = () => setElapsedMs(Math.max(0, Date.now() - startMs));
-    update();
-    const timer = setInterval(update, 1000);
-    return () => clearInterval(timer);
-  }, [isActive, run.created_at]);
+  const nowMs = useTeamworkDurationClock(run);
+  const runDuration = computeTeamworkRunDuration(run, nowMs);
   const total = tasks.length;
   const doneCount = tasks.filter(
     (t) => t.status === "completed" || t.status === "skipped",
@@ -253,17 +255,39 @@ export default function TeamworkMissionCard({
               {totalReworks} {totalReworks === 1 ? "rework" : "reworks"}
             </span>
           )}
-          {isActive && elapsedMs > 0 ? (
-            <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground font-mono tabular-nums">
-              <Clock className="h-3 w-3 opacity-70" />
-              {formatElapsedDuration(elapsedMs)}
+          {runDuration ? (
+            <span
+              data-testid="mission-run-duration"
+              data-live={runDuration.isLive ? "true" : "false"}
+              title={
+                runDuration.isLive
+                  ? totalMs > 0
+                    ? `Elapsed wall-clock time (${formatStatDuration(totalMs)} compute)`
+                    : "Elapsed wall-clock time"
+                  : totalMs > 0
+                    ? `Total run wall-clock duration (${formatStatDuration(totalMs)} compute)`
+                    : "Total run wall-clock duration"
+              }
+              className={cn(
+                "inline-flex items-center gap-1 text-[11px] font-mono tabular-nums",
+                runDuration.isLive
+                  ? "text-violet-400 font-medium"
+                  : "text-foreground/90 font-medium",
+              )}
+            >
+              <Clock className="h-3 w-3 opacity-75 shrink-0" />
+              {runDuration.formatted}
             </span>
           ) : (
             hasStats &&
             stats &&
             totalMs > 0 && (
-              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground font-mono tabular-nums">
-                <Clock className="h-3 w-3 opacity-70" />
+              <span
+                data-testid="mission-run-compute-duration"
+                title="Summed LLM + tool compute time"
+                className="inline-flex items-center gap-1 text-[11px] text-muted-foreground font-mono tabular-nums"
+              >
+                <Clock className="h-3 w-3 opacity-70 shrink-0" />
                 {formatStatDuration(totalMs)}
               </span>
             )
@@ -336,6 +360,8 @@ export default function TeamworkMissionCard({
           />
         </div>
       )}
+
+      <TeamworkGoalPrompt goalPrompt={run.goal_prompt} runId={run.id} />
 
       {run.error && run.status !== "paused" && (
         <div className="flex items-start gap-1.5 rounded-md border border-red-500/35 bg-red-500/15 px-2.5 py-1.5 text-red-400">
@@ -632,83 +658,135 @@ export default function TeamworkMissionCard({
                   role="alert"
                   className="rounded-lg border border-red-500/35 bg-red-500/10 p-2 space-y-1.5"
                 >
-                  {conflictedWorktreeTasks.map((t) => (
-                    <div
-                      key={t.id}
-                      className="flex flex-wrap items-start justify-between gap-2 text-[11px]"
-                    >
-                      <div className="flex items-start gap-1.5 min-w-0 flex-1">
-                        <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-semibold text-red-200">
-                              Merge conflict ({t.task_key})
-                            </span>
-                            <span className="font-mono text-[10px] text-red-300/90">
-                              {t.worktree_branch}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-red-300/90 leading-snug">
-                            {t.worktree_merge_error}
-                          </p>
-                        </div>
-                      </div>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-6 px-2 text-[10px] shrink-0 border-red-500/45 bg-red-500/15 text-red-200 hover:bg-red-500/25"
-                        onClick={() => onMergeWorktree(t.id)}
+                  {conflictedWorktreeTasks.map((t) => {
+                    const merging = isMerging(t.id);
+                    const mergeError = getMergeError(t.id);
+                    return (
+                      <div
+                        key={t.id}
+                        className="flex flex-wrap items-start justify-between gap-2 text-[11px]"
                       >
-                        <GitMerge className="h-2.5 w-2.5 mr-1" />
-                        Resolve / Merge
-                      </Button>
-                    </div>
-                  ))}
+                        <div className="flex items-start gap-1.5 min-w-0 flex-1">
+                          <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-red-200">
+                                Merge conflict ({t.task_key})
+                              </span>
+                              <span className="font-mono text-[10px] text-red-300/90">
+                                {t.worktree_branch}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-red-300/90 leading-snug">
+                              {t.worktree_merge_error}
+                            </p>
+                            {mergeError && mergeError !== t.worktree_merge_error && (
+                              <p
+                                data-testid="worktree-merge-error"
+                                className="text-[11px] text-red-200 font-medium leading-snug"
+                              >
+                                {mergeError}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={merging}
+                          className="h-6 px-2 text-[10px] shrink-0 border-red-500/45 bg-red-500/15 text-red-200 hover:bg-red-500/25"
+                          onClick={() => void triggerMerge(t.id)}
+                        >
+                          {merging ? (
+                            <Loader2 className="h-2.5 w-2.5 mr-1 animate-spin" />
+                          ) : (
+                            <GitMerge className="h-2.5 w-2.5 mr-1" />
+                          )}
+                          {merging ? "Resolving..." : "Resolve / Merge"}
+                        </Button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
               {(cleanUnmergedWorktreeTasks.length > 0 ||
                 mergedWorktreeTasks.length > 0) && (
-                <div className="flex flex-wrap items-center gap-2">
-                  {cleanUnmergedWorktreeTasks.map((t) => (
-                    <div
-                      key={t.id}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/70 px-2 py-1 text-[11px]"
-                    >
-                      <GitBranch className="h-3 w-3 text-muted-foreground" />
-                      <span className="font-mono text-[10px]">
-                        {t.worktree_branch}
-                      </span>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        className="h-5 px-1.5 text-[10px]"
-                        onClick={() => onMergeWorktree(t.id)}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {cleanUnmergedWorktreeTasks.map((t) => {
+                      const merging = isMerging(t.id);
+                      return (
+                        <div
+                          key={t.id}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/70 px-2 py-1 text-[11px]"
+                        >
+                          <GitBranch className="h-3 w-3 text-muted-foreground" />
+                          <span className="font-mono text-[10px]">
+                            {t.worktree_branch}
+                          </span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            disabled={merging}
+                            className="h-5 px-1.5 text-[10px]"
+                            onClick={() => void triggerMerge(t.id)}
+                          >
+                            {merging ? (
+                              <Loader2 className="h-2.5 w-2.5 mr-1 animate-spin" />
+                            ) : (
+                              <GitMerge className="h-2.5 w-2.5 mr-1" />
+                            )}
+                            {merging ? "Merging..." : "Merge Branch"}
+                          </Button>
+                        </div>
+                      );
+                    })}
+                    {mergedWorktreeTasks.map((t) => (
+                      <div
+                        key={t.id}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-background/40 px-2 py-1 text-[11px]"
                       >
-                        <GitMerge className="h-2.5 w-2.5 mr-1" />
-                        Merge Branch
-                      </Button>
-                    </div>
-                  ))}
-                  {mergedWorktreeTasks.map((t) => (
+                        <GitBranch className="h-3 w-3 text-muted-foreground/70" />
+                        <span className="font-mono text-[10px] text-muted-foreground">
+                          {t.worktree_branch}
+                        </span>
+                        <span
+                          data-testid="worktree-merged-badge"
+                          className="inline-flex items-center gap-0.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-500 font-medium"
+                        >
+                          <CheckCircle2 className="h-2.5 w-2.5" /> Merged
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  {cleanUnmergedWorktreeTasks.some((t) =>
+                    Boolean(getMergeError(t.id)),
+                  ) && (
                     <div
-                      key={t.id}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-background/40 px-2 py-1 text-[11px]"
+                      role="alert"
+                      data-testid="worktree-merge-error"
+                      className="rounded-lg border border-red-500/35 bg-red-500/10 p-2 space-y-1 text-[11px] text-red-300"
                     >
-                      <GitBranch className="h-3 w-3 text-muted-foreground/70" />
-                      <span className="font-mono text-[10px] text-muted-foreground">
-                        {t.worktree_branch}
-                      </span>
-                      <span
-                        data-testid="worktree-merged-badge"
-                        className="inline-flex items-center gap-0.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-500 font-medium"
-                      >
-                        <CheckCircle2 className="h-2.5 w-2.5" /> Merged
-                      </span>
+                      {cleanUnmergedWorktreeTasks.map((t) => {
+                        const mergeError = getMergeError(t.id);
+                        if (!mergeError) return null;
+                        return (
+                          <div key={t.id} className="flex items-start gap-1.5">
+                            <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
+                            <span className="min-w-0 flex-1 leading-snug">
+                              <strong className="text-red-200">
+                                {t.task_key}:
+                              </strong>{" "}
+                              {mergeError}
+                            </span>
+                          </div>
+                        );
+                      })}
                     </div>
-                  ))}
+                  )}
                 </div>
               )}
             </>

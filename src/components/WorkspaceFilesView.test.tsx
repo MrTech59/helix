@@ -38,13 +38,44 @@ vi.mock("../api", () => ({
       { name: "notes.txt", path: "/home/justim/notes.txt", isDirectory: false },
     ],
   }),
-  listSessionWorkspaceFiles: vi.fn().mockResolvedValue([
-    "README.md",
-    "src/main.ts",
-    "src/timer/controller.ts",
-    "data/stats.csv",
-    "config.json",
-  ]),
+  listSessionWorkspaceDirectory: vi.fn(async (_sid: string, path?: string | null) => {
+    if (!path) {
+      return [
+        { name: "data", path: "data", isDir: true, isSymlink: false, isIgnored: false },
+        { name: "src", path: "src", isDir: true, isSymlink: false, isIgnored: false },
+        { name: "config.json", path: "config.json", isDir: false, isSymlink: false, isIgnored: false },
+        { name: "README.md", path: "README.md", isDir: false, isSymlink: false, isIgnored: false },
+      ];
+    }
+    if (path === "src") {
+      return [
+        { name: "timer", path: "src/timer", isDir: true, isSymlink: false, isIgnored: false },
+        { name: "main.ts", path: "src/main.ts", isDir: false, isSymlink: false, isIgnored: false },
+      ];
+    }
+    if (path === "src/timer") {
+      return [
+        { name: "controller.ts", path: "src/timer/controller.ts", isDir: false, isSymlink: false, isIgnored: false },
+      ];
+    }
+    if (path === "data") {
+      return [
+        { name: "stats.csv", path: "data/stats.csv", isDir: false, isSymlink: false, isIgnored: false },
+      ];
+    }
+    return [];
+  }),
+  listSessionWorkspaceFiles: vi.fn(async (_sid: string, query?: string) => {
+    const all = [
+      "README.md",
+      "src/main.ts",
+      "src/timer/controller.ts",
+      "data/stats.csv",
+      "config.json",
+    ];
+    const q = query?.trim().toLowerCase();
+    return q ? all.filter((p) => p.toLowerCase().includes(q)) : all;
+  }),
   readSessionWorkspaceFile: vi.fn(async (_sid: string, path: string) => {
     if (path.endsWith("README.md")) {
       return {
@@ -134,9 +165,11 @@ describe("WorkspaceFilesView", () => {
       screen.getByText("1 modified by team"),
     ).toBeInTheDocument();
 
-    // Expand src folder
+    // Expand src folder (lazy-loads src children on demand)
     fireEvent.click(screen.getByRole("button", { name: /^src$/i }));
-    expect(screen.getByText("main.ts")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText("main.ts")).toBeInTheDocument();
+    });
 
     // Open README.md -> Markdown preview by default + Synced indicator, toggle to Raw
     fireEvent.click(screen.getByText("README.md"));
@@ -154,7 +187,8 @@ describe("WorkspaceFilesView", () => {
     fireEvent.change(screen.getByLabelText(/filter workspace files/i), {
       target: { value: "stats.csv" },
     });
-    fireEvent.click(screen.getByText("data/stats.csv"));
+    const csvEntry = await screen.findByText("data/stats.csv");
+    fireEvent.click(csvEntry);
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /^table$/i })).toBeInTheDocument();
     });
@@ -206,7 +240,8 @@ describe("WorkspaceFilesView", () => {
     fireEvent.click(screen.getByText("config.json"));
     fireEvent.click(screen.getByRole("button", { name: /^files$/i }));
     fireEvent.click(screen.getByRole("button", { name: /^src$/i }));
-    fireEvent.click(screen.getByText("main.ts"));
+    const mainTs = await screen.findByText("main.ts");
+    fireEvent.click(mainTs);
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Close README.md" })).toBeInTheDocument();
@@ -264,8 +299,8 @@ describe("WorkspaceFilesView", () => {
   });
 
   it("renders inline image preview when imageDataUrl is returned", async () => {
-    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValueOnce([
-      "shot.png",
+    vi.mocked(api.listSessionWorkspaceDirectory).mockResolvedValueOnce([
+      { name: "shot.png", path: "shot.png", isDir: false, isSymlink: false, isIgnored: false },
     ]);
     vi.mocked(api.readSessionWorkspaceFile).mockResolvedValueOnce({
       path: "C:\\dev\\proj\\shot.png",
@@ -299,7 +334,13 @@ describe("WorkspaceFilesView", () => {
   });
 
   it("shows floating Quote action on text selection and quotes file path + selected text", async () => {
-    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValue(["src/App.tsx"]);
+    vi.mocked(api.listSessionWorkspaceDirectory)
+      .mockResolvedValueOnce([
+        { name: "src", path: "src", isDir: true, isSymlink: false, isIgnored: false },
+      ])
+      .mockResolvedValueOnce([
+        { name: "App.tsx", path: "src/App.tsx", isDir: false, isSymlink: false, isIgnored: false },
+      ]);
     vi.mocked(api.readSessionWorkspaceFile).mockResolvedValue({
       path: "C:\\dev\\proj\\src\\App.tsx",
       relativePath: "src/App.tsx",
@@ -324,7 +365,8 @@ describe("WorkspaceFilesView", () => {
       expect(screen.getByText("src")).toBeInTheDocument();
     });
     fireEvent.click(screen.getByText("src"));
-    fireEvent.click(screen.getByText("App.tsx"));
+    const appFile = await screen.findByText("App.tsx");
+    fireEvent.click(appFile);
 
     const codeEl = await screen.findByText(/export function App/);
     const removeAllRanges = vi.fn();
@@ -777,6 +819,7 @@ describe("WorkspaceFilesView", () => {
       imageDataUrl: null,
     });
 
+    vi.mocked(api.listSessionWorkspaceDirectory).mockClear();
     render(
       <WorkspaceFilesView
         sessionId="s-hermes"
@@ -792,7 +835,7 @@ describe("WorkspaceFilesView", () => {
       "s-hermes",
       undefined,
     );
-    expect(api.listSessionWorkspaceFiles).not.toHaveBeenCalled();
+    expect(api.listSessionWorkspaceDirectory).not.toHaveBeenCalled();
 
     // Navigate into `.hermes`
     fireEvent.click(screen.getByText(".hermes"));
@@ -814,7 +857,7 @@ describe("WorkspaceFilesView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Files" }));
     fireEvent.click(screen.getByRole("button", { name: "Local" }));
     await waitFor(() => {
-      expect(api.listSessionWorkspaceFiles).toHaveBeenCalledWith("s-hermes");
+      expect(api.listSessionWorkspaceDirectory).toHaveBeenCalledWith("s-hermes", undefined);
     });
   });
 
@@ -830,11 +873,33 @@ describe("WorkspaceFilesView", () => {
     vi.mocked(backend.isLocalBackend).mockReturnValue(true);
     vi.mocked(backend.isTauriEnv).mockReturnValue(true);
 
-    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValueOnce([
-      "videos/demo.mp4",
-      "audio/voice.mp3",
-      "bin/blob.bin",
-    ]);
+    vi.mocked(api.listSessionWorkspaceDirectory).mockImplementation(
+      async (_sid: string, path?: string | null) => {
+        if (!path) {
+          return [
+            { name: "audio", path: "audio", isDir: true, isSymlink: false, isIgnored: false },
+            { name: "bin", path: "bin", isDir: true, isSymlink: false, isIgnored: false },
+            { name: "videos", path: "videos", isDir: true, isSymlink: false, isIgnored: false },
+          ];
+        }
+        if (path === "videos") {
+          return [
+            { name: "demo.mp4", path: "videos/demo.mp4", isDir: false, isSymlink: false, isIgnored: false },
+          ];
+        }
+        if (path === "audio") {
+          return [
+            { name: "voice.mp3", path: "audio/voice.mp3", isDir: false, isSymlink: false, isIgnored: false },
+          ];
+        }
+        if (path === "bin") {
+          return [
+            { name: "blob.bin", path: "bin/blob.bin", isDir: false, isSymlink: false, isIgnored: false },
+          ];
+        }
+        return [];
+      },
+    );
     vi.mocked(api.readSessionWorkspaceFile).mockImplementation(
       async (_sid: string, path: string) => {
         if (path.endsWith(".mp4")) {
@@ -873,8 +938,10 @@ describe("WorkspaceFilesView", () => {
       fireEvent.click(screen.getByRole("button", { name: /^videos$/i }));
       fireEvent.click(screen.getByRole("button", { name: /^audio$/i }));
 
-      const demoRow = screen.getByText("demo.mp4").closest('[role="button"]');
-      const voiceRow = screen.getByText("voice.mp3").closest('[role="button"]');
+      const demoEl = await screen.findByText("demo.mp4");
+      const voiceEl = await screen.findByText("voice.mp3");
+      const demoRow = demoEl.closest('[role="button"]');
+      const voiceRow = voiceEl.closest('[role="button"]');
       expect(demoRow?.querySelector("svg")).toHaveClass("text-fuchsia-400");
       expect(voiceRow?.querySelector("svg")).toHaveClass("text-teal-400");
 
@@ -937,9 +1004,9 @@ describe("WorkspaceFilesView", () => {
     vi.mocked(api.revealSessionWorkspaceFile).mockClear();
     vi.mocked(api.downloadSessionWorkspaceFile).mockClear();
 
-    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValueOnce([
-      "voice.mp3",
-      "raw.bin",
+    vi.mocked(api.listSessionWorkspaceDirectory).mockResolvedValueOnce([
+      { name: "voice.mp3", path: "voice.mp3", isDir: false, isSymlink: false, isIgnored: false },
+      { name: "raw.bin", path: "raw.bin", isDir: false, isSymlink: false, isIgnored: false },
     ]);
     vi.mocked(api.readSessionWorkspaceFile).mockImplementation(
       async (_sid: string, path: string) => {
@@ -1093,5 +1160,58 @@ describe("WorkspaceFilesView", () => {
       localStorage.removeItem("helix_active_backend");
       localStorage.removeItem("helix_device_id");
     }
+  });
+
+  it("lazy-loads subfolders on expand, dims ignored folders, shows symlinked folders, and handles empty folders", async () => {
+    vi.mocked(api.listSessionWorkspaceDirectory).mockReset();
+    vi.mocked(api.listSessionWorkspaceDirectory).mockImplementation(
+      async (_sid: string, path?: string | null) => {
+        if (!path) {
+          return [
+            { name: "empty_dir", path: "empty_dir", isDir: true, isSymlink: false, isIgnored: false },
+            { name: "linked_lib", path: "linked_lib", isDir: true, isSymlink: true, isIgnored: false },
+            { name: "node_modules", path: "node_modules", isDir: true, isSymlink: false, isIgnored: true },
+          ];
+        }
+        if (path === "linked_lib") {
+          return [
+            { name: "helper.ts", path: "linked_lib/helper.ts", isDir: false, isSymlink: false, isIgnored: false },
+          ];
+        }
+        if (path === "node_modules") {
+          return [
+            { name: "pkg", path: "node_modules/pkg", isDir: true, isSymlink: false, isIgnored: false },
+          ];
+        }
+        return [];
+      },
+    );
+
+    render(<WorkspaceFilesView sessionId="s-lazy" workspaceDir="/srv/proj" />);
+
+    const nmBtn = await screen.findByRole("button", { name: /node_modules/i });
+    const linkBtn = screen.getByRole("button", { name: /linked_lib/i });
+    const emptyBtn = screen.getByRole("button", { name: /empty_dir/i });
+
+    expect(nmBtn).toHaveAttribute("data-ignored", "true");
+    expect(linkBtn).toHaveAttribute("data-symlink", "true");
+
+    // Only root was fetched on initial mount — no eager subfolder fetches
+    expect(api.listSessionWorkspaceDirectory).toHaveBeenCalledTimes(1);
+    expect(api.listSessionWorkspaceDirectory).toHaveBeenCalledWith("s-lazy", undefined);
+
+    // Expand symlinked folder -> fetches linked_lib on demand
+    fireEvent.click(linkBtn);
+    await screen.findByText("helper.ts");
+    expect(api.listSessionWorkspaceDirectory).toHaveBeenCalledWith("s-lazy", "linked_lib");
+
+    // Expand ignored folder -> fetches node_modules on demand
+    fireEvent.click(nmBtn);
+    await screen.findByText("pkg");
+    expect(api.listSessionWorkspaceDirectory).toHaveBeenCalledWith("s-lazy", "node_modules");
+
+    // Expand empty folder -> shows Empty folder indicator
+    fireEvent.click(emptyBtn);
+    await screen.findByText("Empty folder");
   });
 });

@@ -215,6 +215,7 @@ fn parses_tool_call_updates_and_permission_request_params() {
             kind: Some("execute".to_string()),
             command: Some("dir C:\\temp".to_string()),
             output: None,
+            locations: Vec::new(),
         })
     );
 
@@ -229,6 +230,7 @@ fn parses_tool_call_updates_and_permission_request_params() {
             kind: None,
             command: None,
             output: Some("file1.txt\nfile2.txt".to_string()),
+            locations: Vec::new(),
         })
     );
 
@@ -243,6 +245,7 @@ fn parses_tool_call_updates_and_permission_request_params() {
             kind: None,
             command: Some("src/App.tsx".to_string()),
             output: None,
+            locations: vec!["src/App.tsx".to_string()],
         })
     );
 
@@ -257,6 +260,7 @@ fn parses_tool_call_updates_and_permission_request_params() {
             kind: None,
             command: None,
             output: Some("line 1".to_string()),
+            locations: Vec::new(),
         })
     );
 

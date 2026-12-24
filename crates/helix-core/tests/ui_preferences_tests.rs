@@ -398,3 +398,45 @@ async fn delete_session_and_delete_project_prune_pinned_sessions() {
         vec![standalone.id.clone()]
     );
 }
+
+#[tokio::test]
+async fn ui_settings_persists_sidebar_visibility_and_workspace_shortcuts() {
+    let db = init_memory_db().await.expect("init memory db");
+    let recorder = Arc::new(RecordingEventSink::new());
+    let sink: Arc<dyn EventSink> = recorder.clone();
+
+    let next_settings = UiSettings {
+        show_sidebar_mission_control: false,
+        show_sidebar_inbox: false,
+        show_sidebar_pull_requests: true,
+        show_sidebar_issues: false,
+        workspace_shortcuts: helix_core::ui_preferences::WorkspaceShortcuts {
+            mission_control: "Alt+1".to_string(),
+            inbox: "Alt+2".to_string(),
+            pull_requests: "".to_string(),
+            issues: "Ctrl+Shift+9".to_string(),
+        },
+        ..Default::default()
+    };
+
+    let saved = service::update_ui_settings(&db, next_settings.clone(), Some(&sink))
+        .await
+        .expect("update ui settings");
+    assert_eq!(saved, next_settings);
+    assert_eq!(service::get_ui_settings(&db).await, next_settings);
+
+    let events = recorder.take();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1["settings"]["showSidebarMissionControl"], false);
+    assert_eq!(events[0].1["settings"]["showSidebarInbox"], false);
+    assert_eq!(events[0].1["settings"]["showSidebarPullRequests"], true);
+    assert_eq!(events[0].1["settings"]["showSidebarIssues"], false);
+    assert_eq!(
+        events[0].1["settings"]["workspaceShortcuts"]["missionControl"],
+        "Alt+1"
+    );
+    assert_eq!(
+        events[0].1["settings"]["workspaceShortcuts"]["pullRequests"],
+        ""
+    );
+}

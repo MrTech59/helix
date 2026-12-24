@@ -589,8 +589,27 @@ async fn execute_tool(
                         project_id: project_id.clone(),
                         tool_name: tool_key.clone(),
                         event_payload: event_payload.clone(),
+                        created_at: chrono::Utc::now(),
                         tx,
                     },
+                );
+
+                let parent_sid_for_wake = event_payload
+                    .get("parentSessionId")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                let _ = crate::notifications::auto_wake_snoozed_session_on_permission(
+                    &ctx.db,
+                    sink,
+                    &effective_session_id,
+                    parent_sid_for_wake.as_deref(),
+                )
+                .await;
+                crate::notifications::emit_inbox_updated(
+                    sink,
+                    "permission_requested",
+                    project_id.as_deref(),
+                    Some(&effective_session_id),
                 );
 
                 if let Some(sid) = session_id {

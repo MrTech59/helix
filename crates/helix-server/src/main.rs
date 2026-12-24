@@ -361,10 +361,41 @@ async fn main() {
         Some(state.event_sink.clone()),
     );
     helix_core::task_queue::spawn_task_queue_runner(
-        db,
-        acp_manager,
+        db.clone(),
+        acp_manager.clone(),
         Some(state.event_sink.clone()),
     );
+    helix_core::notifications::spawn_snooze_wake_watcher(
+        db.clone(),
+        acp_manager.clone(),
+        Some(state.event_sink.clone()),
+    );
+    {
+        let conn_db = db;
+        let conn_acp = acp_manager.clone();
+        let conn_secrets = acp_manager.secret_store.clone();
+        let conn_sink = state.event_sink.clone();
+        helix_core::connectors::register_builtin_connectors(
+            conn_db.clone(),
+            &conn_acp,
+            Some(conn_sink.clone()),
+        )
+        .await;
+        conn_acp
+            .connector_manager
+            .start_event_listener(
+                conn_db.clone(),
+                state.events_tx.subscribe(),
+                Some(conn_sink.clone()),
+            )
+            .await;
+        let conn_mgr = conn_acp.connector_manager.clone();
+        tokio::spawn(async move {
+            conn_mgr
+                .start_enabled_connectors(&conn_db, conn_secrets, Some(conn_sink))
+                .await;
+        });
+    }
 
     let pairing = state.auth.generate_pairing_code().await;
 

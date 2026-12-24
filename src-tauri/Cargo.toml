@@ -1,13 +1,13 @@
 [package]
 name = "helix-acp-harness"
-version = "0.1.94"
+version = "0.1.103"
 description = "Desktop ACP agent harness with projects, sessions, and memory"
-authors = ["Justim Odendaal"]
+authors = ["Toolsmith Dev"]
 edition = "2024"
 
 [lib]
 name = "helix_acp_harness_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

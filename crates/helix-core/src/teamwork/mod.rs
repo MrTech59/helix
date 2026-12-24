@@ -129,6 +129,10 @@ pub struct TeamworkRun {
     pub remote_run_id: Option<String>,
     #[serde(default)]
     pub remote_session_id: Option<String>,
+    #[serde(default)]
+    pub started_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub completed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -164,6 +168,10 @@ pub struct TeamworkTask {
     pub remote_task_id: Option<String>,
     #[serde(default)]
     pub resolved_os: Option<String>,
+    #[serde(default)]
+    pub started_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub completed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -496,6 +504,39 @@ pub fn validate_task_dag(tasks: &[UpsertTeamworkTaskInput]) -> Result<(), String
     }
 
     Ok(())
+}
+
+/// Returns `true` when making `task_key` depend on `new_dep_key` would introduce a cycle,
+/// i.e. `new_dep_key` is `task_key` itself or transitively depends on `task_key`.
+pub fn dependency_would_cycle(
+    task_key: &str,
+    new_dep_key: &str,
+    tasks: &[TeamworkTask],
+) -> bool {
+    if task_key == new_dep_key {
+        return true;
+    }
+
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut queue: Vec<String> = vec![new_dep_key.to_string()];
+    while let Some(cur) = queue.pop() {
+        if !visited.insert(cur.clone()) {
+            continue;
+        }
+        let Some(task) = tasks.iter().find(|t| t.task_key == cur) else {
+            continue;
+        };
+        let deps: Vec<String> =
+            serde_json::from_str(&task.depends_on_json).unwrap_or_default();
+        for dep in deps {
+            if dep == task_key {
+                return true;
+            }
+            queue.push(dep);
+        }
+    }
+
+    false
 }
 
 /// Parses a fenced ```json teamwork-plan ... ``` (or ```json ... ```) block from a Planner
@@ -1159,11 +1200,39 @@ pub fn emit_run_updated(sink: Option<&Arc<dyn EventSink>>, run: &TeamworkRun) {
     if let Some(s) = sink {
         s.emit("teamwork:run_updated", json!(run));
     }
+    if matches!(
+        run.status.as_str(),
+        "paused" | "failed" | "completed" | "cancelled"
+    ) {
+        crate::notifications::emit_inbox_updated(
+            sink,
+            "teamwork_run_updated",
+            None,
+            Some(&run.session_id),
+        );
+    }
 }
 
 pub fn emit_task_updated(sink: Option<&Arc<dyn EventSink>>, task: &TeamworkTask) {
     if let Some(s) = sink {
         s.emit("teamwork:task_updated", json!(task));
+    }
+    let has_merge_err = task
+        .worktree_merge_error
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_merge_err
+        || matches!(
+            task.status.as_str(),
+            "failed" | "blocked" | "completed" | "cancelled"
+        )
+    {
+        crate::notifications::emit_inbox_updated(
+            sink,
+            "teamwork_task_updated",
+            None,
+            task.worker_session_id.as_deref(),
+        );
     }
 }
 
@@ -1741,6 +1810,60 @@ pub async fn delete_teamwork_task(
     task_id: String,
 ) -> Result<(), String> {
     let task = get_teamwork_task(db, &task_id).await?;
+    if let Some(ref wsid) = task.worker_session_id {
+        if let Ok(sess) = crate::service::get_session(db, wsid.clone()).await {
+            if let Some(wt_path) = sess
+                .worktree_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+            {
+                let branch = task
+                    .worktree_branch
+                    .clone()
+                    .or(sess.worktree_branch.clone());
+                let repo_dir = match get_teamwork_run(db, &task.run_id).await {
+                    Ok(run) => engine::resolve_run_working_dir(db, &run).await.ok(),
+                    Err(_) => None,
+                }
+                .or_else(|| crate::worktree::resolve_main_repo_root_from_worktree(&wt_path));
+                if let Some(repo) = repo_dir {
+                    let wt_clone = wt_path.clone();
+                    let br_clone = branch.clone();
+                    let outcome = tokio::task::spawn_blocking(move || {
+                        crate::worktree::cleanup_worktree_if_safe(
+                            &repo,
+                            &wt_clone,
+                            br_clone.as_deref(),
+                            true,
+                            true,
+                        )
+                    })
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                    if matches!(
+                        outcome,
+                        Some(
+                            crate::worktree::SafeWorktreeCleanupOutcome::Removed { .. }
+                                | crate::worktree::SafeWorktreeCleanupOutcome::NotFound { .. }
+                        )
+                    ) {
+                        let now = Utc::now();
+                        let _ = query(
+                            "UPDATE sessions SET worktree_path = NULL, updated_at = ? WHERE id = ?",
+                        )
+                        .bind(&now)
+                        .bind(wsid)
+                        .execute(db)
+                        .await;
+                    }
+                }
+            }
+        }
+    }
+
     query("DELETE FROM teamwork_tasks WHERE id = ?")
         .bind(&task_id)
         .execute(db)

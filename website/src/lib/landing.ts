@@ -426,5 +426,397 @@ export const FAQS: FaqItem[] = [
   },
 ];
 
+export type AcpTransportCategory = 'stdio' | 'http-ws' | 'hermes-gateway' | 'devin-cloud';
+
+export interface AcpAgentProfile {
+  id: string;
+  name: string;
+  shortName: string;
+  icon: string;
+  monochrome?: boolean;
+  color: string;
+  transport: string;
+  transportCategory: AcpTransportCategory;
+  command: string;
+  sampleModel: string;
+  sampleEffort: 'Low' | 'Medium' | 'High' | 'XHigh';
+  latency: string;
+  ring: 'inner' | 'outer';
+  tagline: string;
+  tiltDeg: number;
+}
+
+export const ACP_AGENT_CATALOG: AcpAgentProfile[] = [
+  {
+    id: 'claude-code',
+    name: 'Claude Code',
+    shortName: 'Claude Code',
+    icon: 'agents/claude.svg',
+    color: '#f97316',
+    transport: 'stdio',
+    transportCategory: 'stdio',
+    command: 'npx -y @agentclientprotocol/claude-agent-acp',
+    sampleModel: 'Claude Opus 4.6',
+    sampleEffort: 'High',
+    latency: '14ms',
+    ring: 'inner',
+    tagline: 'Deep architecture, refactors & extended thinking',
+    tiltDeg: -6,
+  },
+  {
+    id: 'codex',
+    name: 'Codex',
+    shortName: 'Codex',
+    icon: 'agents/openai.svg',
+    monochrome: true,
+    color: '#10b981',
+    transport: 'stdio',
+    transportCategory: 'stdio',
+    command: 'npx -y @agentclientprotocol/codex-acp',
+    sampleModel: 'GPT-5.4 Codex',
+    sampleEffort: 'XHigh',
+    latency: '11ms',
+    ring: 'inner',
+    tagline: 'High-speed autonomous coding & test loops',
+    tiltDeg: 5,
+  },
+  {
+    id: 'antigravity',
+    name: 'Antigravity',
+    shortName: 'Antigravity',
+    icon: 'agents/antigravity.svg',
+    color: '#00d9ff',
+    transport: 'stdio',
+    transportCategory: 'stdio',
+    command: 'agy acp',
+    sampleModel: 'Gemini Neon',
+    sampleEffort: 'High',
+    latency: '9ms',
+    ring: 'inner',
+    tagline: 'Agentic full-stack engineering with rich tools',
+    tiltDeg: -9,
+  },
+  {
+    id: 'gemini-cli',
+    name: 'Gemini CLI',
+    shortName: 'Gemini CLI',
+    icon: 'agents/gemini.svg',
+    color: '#60a5fa',
+    transport: 'stdio',
+    transportCategory: 'stdio',
+    command: 'npx -y @google/gemini-cli --acp',
+    sampleModel: 'Gemini 2.5 Pro',
+    sampleEffort: 'Medium',
+    latency: '12ms',
+    ring: 'inner',
+    tagline: 'Massive context window & fast repo analysis',
+    tiltDeg: 7,
+  },
+  {
+    id: 'devin-cloud',
+    name: 'Devin Cloud',
+    shortName: 'Devin Cloud',
+    icon: 'agents/devin.svg',
+    color: '#8b5cf6',
+    transport: 'devin-cloud',
+    transportCategory: 'devin-cloud',
+    command: 'wss://api.devin.ai/acp/live',
+    sampleModel: 'Devin Cloud v3',
+    sampleEffort: 'High',
+    latency: '28ms',
+    ring: 'inner',
+    tagline: 'Cloud REST v3 + ACP v2 live WebSocket sessions',
+    tiltDeg: -4,
+  },
+  {
+    id: 'opencode',
+    name: 'OpenCode',
+    shortName: 'OpenCode',
+    icon: 'agents/opencode.svg',
+    monochrome: true,
+    color: '#38bdf8',
+    transport: 'stdio',
+    transportCategory: 'stdio',
+    command: 'opencode acp',
+    sampleModel: 'OpenCode Multi-Provider',
+    sampleEffort: 'Medium',
+    latency: '10ms',
+    ring: 'outer',
+    tagline: 'Open-source provider-flexible ACP runtime',
+    tiltDeg: 9,
+  },
+  {
+    id: 'hermes',
+    name: 'Hermes',
+    shortName: 'Hermes',
+    icon: 'agents/hermes.svg',
+    monochrome: true,
+    color: '#f59e0b',
+    transport: 'gateway / ssh',
+    transportCategory: 'hermes-gateway',
+    command: 'hermes acp · gateway · ssh',
+    sampleModel: 'Hermes Local / Gateway',
+    sampleEffort: 'High',
+    latency: '16ms',
+    ring: 'outer',
+    tagline: 'Local stdio, Remote HTTP Gateway & SSH presets',
+    tiltDeg: -7,
+  },
+  {
+    id: 'deepseek',
+    name: 'DeepSeek Harness',
+    shortName: 'DeepSeek',
+    icon: 'agents/deepseek.svg',
+    color: '#3b82f6',
+    transport: 'stdio',
+    transportCategory: 'stdio',
+    command: 'dsh --profile acp',
+    sampleModel: 'DeepSeek R1 / V3',
+    sampleEffort: 'High',
+    latency: '15ms',
+    ring: 'outer',
+    tagline: 'High-efficiency reasoning & local harness profile',
+    tiltDeg: 4,
+  },
+  {
+    id: 'devin-cli',
+    name: 'Devin CLI & Desktop',
+    shortName: 'Devin CLI',
+    icon: 'agents/devin.svg',
+    color: '#a78bfa',
+    transport: 'stdio',
+    transportCategory: 'stdio',
+    command: 'devin acp',
+    sampleModel: 'Devin Local ACP',
+    sampleEffort: 'Medium',
+    latency: '13ms',
+    ring: 'outer',
+    tagline: 'Local Devin CLI and Devin Desktop subprocesses',
+    tiltDeg: -5,
+  },
+  {
+    id: 'jcode',
+    name: 'Jcode',
+    shortName: 'Jcode',
+    icon: 'agents/jcode.svg',
+    color: '#7dd3fc',
+    transport: 'stdio',
+    transportCategory: 'stdio',
+    command: 'jcode acp',
+    sampleModel: 'Jcode ACP Runtime',
+    sampleEffort: 'Medium',
+    latency: '10ms',
+    ring: 'outer',
+    tagline: 'Fast lightweight terminal-native coding agent',
+    tiltDeg: 8,
+  },
+  {
+    id: 'omp',
+    name: 'Oh My Pi (OMP)',
+    shortName: 'Oh My Pi',
+    icon: 'agents/omp.svg',
+    color: '#f43f5e',
+    transport: 'stdio',
+    transportCategory: 'stdio',
+    command: 'omp acp',
+    sampleModel: 'OMP Multi-Agent',
+    sampleEffort: 'High',
+    latency: '11ms',
+    ring: 'outer',
+    tagline: 'Composable local coding agent harness',
+    tiltDeg: -8,
+  },
+  {
+    id: 'custom-acp',
+    name: '+ Any Custom ACP',
+    shortName: 'Custom ACP',
+    icon: 'agents/custom-acp.svg',
+    color: '#22d3ee',
+    transport: 'http / ws',
+    transportCategory: 'http-ws',
+    command: 'Custom stdio / HTTP+SSE / WebSocket JSON',
+    sampleModel: 'Your Own ACP Agent',
+    sampleEffort: 'High',
+    latency: '8ms',
+    ring: 'outer',
+    tagline: 'Bring any custom JSON command, SSE, or WebSocket server',
+    tiltDeg: 6,
+  },
+];
+
+export interface PromoChapter {
+  timeSec: number;
+  timeLabel: string;
+  label: string;
+  accent: string;
+}
+
+export const PROMO_CHAPTERS: PromoChapter[] = [
+  { timeSec: 0, timeLabel: '0:00', label: 'The Fragmentation', accent: '#f43f5e' },
+  { timeSec: 12, timeLabel: '0:12', label: 'Helix Reveal', accent: '#00d9ff' },
+  { timeSec: 18, timeLabel: '0:18', label: 'ACP Orbit & Collapse', accent: '#38bdf8' },
+  { timeSec: 28, timeLabel: '0:28', label: 'Offline Voice', accent: '#10b981' },
+  { timeSec: 36, timeLabel: '0:36', label: 'AI Theme Studio', accent: '#f43ff0' },
+  { timeSec: 48, timeLabel: '0:48', label: 'Agent Teamwork DAG', accent: '#8b5cf6' },
+];
+
+export interface TeamworkRelayStage {
+  id: 'planner' | 'implementers' | 'tester' | 'reviewer';
+  step: string;
+  role: string;
+  machine: string;
+  machineBadge: string;
+  title: string;
+  detail: string;
+  branch?: string;
+  agents: { name: string; model: string; icon: string; monochrome?: boolean; color: string }[];
+  accent: string;
+  statusText: string;
+}
+
+export const TEAMWORK_RELAY_STAGES: TeamworkRelayStage[] = [
+  {
+    id: 'planner',
+    step: '01',
+    role: 'Planner',
+    machine: 'Local Desktop',
+    machineBadge: 'Tauri v2 · SQLite',
+    title: 'Decomposes your prompt into a live DAG',
+    detail:
+      'Run `/team Add sliding-window rate limits + webhook retries`. The Planner splits work into independent stages with crisp acceptance checks.',
+    agents: [
+      {
+        name: 'Claude Code',
+        model: 'Claude Opus 4.6',
+        icon: 'agents/claude.svg',
+        color: '#f97316',
+      },
+    ],
+    accent: '#8b5cf6',
+    statusText: '4 tasks · 3 stages planned',
+  },
+  {
+    id: 'implementers',
+    step: '02',
+    role: 'Parallel Implementers',
+    machine: 'Isolated Git Worktrees',
+    machineBadge: '2 parallel branches',
+    title: 'Two different agents ship in parallel with zero file conflicts',
+    detail:
+      'Codex builds the token bucket in `helix-tw-t1` while Antigravity implements Retry-After headers in `helix-tw-t2` at the exact same time.',
+    branch: 'helix-tw-t1 · helix-tw-t2',
+    agents: [
+      {
+        name: 'Codex',
+        model: 'GPT-5.4 Codex',
+        icon: 'agents/openai.svg',
+        monochrome: true,
+        color: '#10b981',
+      },
+      {
+        name: 'Antigravity',
+        model: 'Gemini Neon',
+        icon: 'agents/antigravity.svg',
+        color: '#00d9ff',
+      },
+    ],
+    accent: '#00d9ff',
+    statusText: 'Parallel worktrees running',
+  },
+  {
+    id: 'tester',
+    step: '03',
+    role: 'Tester',
+    machine: 'Remote Linux Worker',
+    machineBadge: 'SSH · Docker · Zero-config sync',
+    title: 'Dispatches heavy builds & tests to your beefy Linux box',
+    detail:
+      'Git bundles sync automatically to `proxmox-linux`. Gemini CLI runs unit + integration suites remotely and feeds structured failures back to rework loops.',
+    agents: [
+      {
+        name: 'Gemini CLI',
+        model: 'Gemini 2.5 Pro',
+        icon: 'agents/gemini.svg',
+        color: '#60a5fa',
+      },
+    ],
+    accent: '#10b981',
+    statusText: '38/38 assertions passing',
+  },
+  {
+    id: 'reviewer',
+    step: '04',
+    role: 'Reviewer + Mobile Approval',
+    machine: 'Headless Server -> Phone PWA',
+    machineBadge: 'QR Paired · Live Stream',
+    title: 'Audits the diff and sends a ready-to-merge PR to your pocket',
+    detail:
+      'Hermes reviews security boundaries, drafts the GitHub / GitLab PR, and streams the final diff straight to your phone over `helix-server`.',
+    agents: [
+      {
+        name: 'Hermes',
+        model: 'Hermes Gateway',
+        icon: 'agents/hermes.svg',
+        monochrome: true,
+        color: '#f59e0b',
+      },
+    ],
+    accent: '#f59e0b',
+    statusText: 'Approved · Ready to merge',
+  },
+];
+
+export interface ThemeSwatch {
+  id: string;
+  label: string;
+  accent: string;
+  bg: string;
+  glow: string;
+  tagline: string;
+}
+
+export const THEME_SWATCHES: ThemeSwatch[] = [
+  {
+    id: 'tron-grid',
+    label: 'Tron Grid',
+    accent: '#00d9ff',
+    bg: '#060b14',
+    glow: 'rgba(0, 217, 255, 0.24)',
+    tagline: 'Electric cyan midnight grid (default)',
+  },
+  {
+    id: 'helix-oled',
+    label: 'Helix OLED',
+    accent: '#3b82f6',
+    bg: '#090a0d',
+    glow: 'rgba(59, 130, 246, 0.24)',
+    tagline: 'Pure OLED black + crisp cobalt',
+  },
+  {
+    id: 'tokyo-night',
+    label: 'Tokyo Night',
+    accent: '#7aa2f7',
+    bg: '#131522',
+    glow: 'rgba(122, 162, 247, 0.24)',
+    tagline: 'Indigo twilight + electric periwinkle',
+  },
+  {
+    id: 'catppuccin-mocha',
+    label: 'Catppuccin',
+    accent: '#b4befe',
+    bg: '#181826',
+    glow: 'rgba(180, 190, 254, 0.24)',
+    tagline: 'Warm espresso + pastel lavender',
+  },
+  {
+    id: 'cyberpunk-neon',
+    label: 'AI Neon Glass',
+    accent: '#f43ff0',
+    bg: '#0d0518',
+    glow: 'rgba(244, 63, 240, 0.26)',
+    tagline: 'Custom AI Theme Designer + glassmorphic blur',
+  },
+];
+
 // Keep raw import referenced so Vite tracks content changes during HMR
 export const LANDING_SOURCE_BYTES = landingRaw.length;

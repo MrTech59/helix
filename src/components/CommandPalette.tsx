@@ -14,7 +14,12 @@ import {
   Server,
   X,
 } from "lucide-react";
-import type { Project, Session, SessionSearchHit } from "../types";
+import type {
+  Project,
+  ProjectLifecycleStatus,
+  Session,
+  SessionSearchHit,
+} from "../types";
 import { searchSessions } from "../api";
 import {
   DARK_PRESET_IDS,
@@ -47,7 +52,19 @@ interface CommandPaletteProps {
   onOpenAgents: () => void;
   onOpenBackends: () => void;
   onOpenMemory?: () => void;
+  onOpenMissionControl?: () => void;
+  onOpenInbox?: () => void;
   onOpenPullRequests?: () => void;
+  onOpenIssues?: () => void;
+  onTogglePinProject?: (project: Project) => Promise<void> | void;
+  onSetProjectLifecycle?: (
+    project: Project,
+    status: ProjectLifecycleStatus,
+  ) => Promise<void> | void;
+  onSetProjectGroup?: (
+    project: Project,
+    groupName: string | null,
+  ) => Promise<void> | void;
   onOpenSettings?: () => void;
   /** When provided, quick theme/mode switching commands are searchable. */
   appearance?: AppearanceSettings;
@@ -67,6 +84,7 @@ interface PaletteItem {
   group:
     | "Actions"
     | "Projects"
+    | "Project Actions"
     | "Quick Chats"
     | "Project Chats"
     | "Message Matches"
@@ -112,7 +130,13 @@ export default function CommandPalette({
   onOpenAgents,
   onOpenBackends,
   onOpenMemory,
+  onOpenMissionControl,
+  onOpenInbox,
   onOpenPullRequests,
+  onOpenIssues,
+  onTogglePinProject,
+  onSetProjectLifecycle,
+  onSetProjectGroup,
   onOpenSettings,
   appearance,
   customThemes = [],
@@ -127,7 +151,8 @@ export default function CommandPalette({
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
-  const [mode, setMode] = useState<"default" | "move-session">("default");
+  const [mode, setMode] = useState<"default" | "move-session" | "move-project-group">("default");
+  const [groupTargetProject, setGroupTargetProject] = useState<Project | null>(null);
   const [searchHits, setSearchHits] = useState<SessionSearchHit[]>([]);
   const [isSearchingMessages, setIsSearchingMessages] = useState(false);
   const latestSearchSeqRef = useRef(0);
@@ -171,6 +196,76 @@ export default function CommandPalette({
   );
 
   const items = useMemo<PaletteItem[]>(() => {
+    if (
+      mode === "move-project-group" &&
+      groupTargetProject &&
+      onSetProjectGroup
+    ) {
+      const destinations: PaletteItem[] = [];
+      const existingGroups = Array.from(
+        new Set(
+          projects
+            .map((p) => p.group_name?.trim())
+            .filter((g): g is string => Boolean(g)),
+        ),
+      ).sort((a, b) => a.localeCompare(b));
+      const trimmedQ = query.trim();
+
+      if (trimmedQ && !existingGroups.includes(trimmedQ)) {
+        destinations.push({
+          id: `create-group-${trimmedQ}`,
+          group: "Move to",
+          label: `Create and move to "${trimmedQ}"`,
+          subtitle: groupTargetProject.name,
+          icon: "project",
+          onSelect: () => {
+            void onSetProjectGroup(groupTargetProject, trimmedQ);
+            onClose();
+          },
+        });
+      }
+
+      if (groupTargetProject.group_name) {
+        destinations.push({
+          id: "remove-project-group",
+          group: "Move to",
+          label: "Remove from group",
+          subtitle: `Currently in ${groupTargetProject.group_name}`,
+          icon: "action",
+          keywords: ["ungroup", "remove", "clear", "none"],
+          onSelect: () => {
+            void onSetProjectGroup(groupTargetProject, null);
+            onClose();
+          },
+        });
+      }
+
+      for (const g of existingGroups) {
+        if (g === groupTargetProject.group_name) continue;
+        destinations.push({
+          id: `move-project-group-${g}`,
+          group: "Move to",
+          label: g,
+          subtitle: `Move ${groupTargetProject.name} to ${g}`,
+          icon: "project",
+          keywords: ["group", "folder", g.toLowerCase()],
+          onSelect: () => {
+            void onSetProjectGroup(groupTargetProject, g);
+            onClose();
+          },
+        });
+      }
+
+      const q = trimmedQ.toLowerCase();
+      if (!q) return destinations;
+      return destinations.filter(
+        (item) =>
+          item.label.toLowerCase().includes(q) ||
+          (item.subtitle?.toLowerCase().includes(q) ?? false) ||
+          (item.keywords ?? []).some((keyword) => keyword.includes(q)),
+      );
+    }
+
     if (mode === "move-session" && activeSession && onMoveSessionToProject) {
       const destinations: PaletteItem[] = [];
       if (activeSession.project_id !== null) {
@@ -288,6 +383,38 @@ export default function CommandPalette({
           onClose();
         },
       },
+      ...(onOpenMissionControl
+        ? [
+            {
+              id: "action-mission-control",
+              group: "Actions" as const,
+              label: "Open Mission Control",
+              subtitle: "Monitor all projects, needs-you items, and task queues",
+              icon: "action" as const,
+              keywords: ["mission", "control", "home", "dashboard", "queue", "overview"],
+              onSelect: () => {
+                onOpenMissionControl();
+                onClose();
+              },
+            },
+          ]
+        : []),
+      ...(onOpenInbox
+        ? [
+            {
+              id: "action-inbox",
+              group: "Actions" as const,
+              label: "Open Inbox",
+              subtitle: "Action Needed items, notifications, and snoozed sessions",
+              icon: "attention" as const,
+              keywords: ["inbox", "notifications", "action", "needed", "alerts", "snooze"],
+              onSelect: () => {
+                onOpenInbox();
+                onClose();
+              },
+            },
+          ]
+        : []),
       ...(onOpenPullRequests
         ? [
             {
@@ -299,6 +426,22 @@ export default function CommandPalette({
               keywords: ["pr", "prs", "pull", "request", "review", "github", "devops", "ado"],
               onSelect: () => {
                 onOpenPullRequests();
+                onClose();
+              },
+            },
+          ]
+        : []),
+      ...(onOpenIssues
+        ? [
+            {
+              id: "action-issues",
+              group: "Actions" as const,
+              label: "Open Issues & Work Items",
+              subtitle: "Browse and triage issues across all projects",
+              icon: "action" as const,
+              keywords: ["issue", "issues", "work", "item", "bug", "ticket", "triage", "github", "devops", "ado", "gitlab"],
+              onSelect: () => {
+                onOpenIssues();
                 onClose();
               },
             },
@@ -388,6 +531,88 @@ export default function CommandPalette({
           ]
         : []),
     ];
+
+    // Project lifecycle/pin/group commands (revealed when searching so empty Ctrl+K stays calm)
+    if (
+      query.trim() &&
+      (onTogglePinProject || onSetProjectLifecycle || onSetProjectGroup)
+    ) {
+      for (const project of projects) {
+        const lifecycle = project.lifecycle_status ?? "active";
+        if (onTogglePinProject) {
+          list.push({
+            id: `project-pin-${project.id}`,
+            group: "Project Actions",
+            label: project.pinned
+              ? `Unpin project: ${project.name}`
+              : `Pin project: ${project.name}`,
+            subtitle: project.group_name ? `Group: ${project.group_name}` : undefined,
+            icon: "project",
+            keywords: ["pin", "unpin", "project", project.name.toLowerCase()],
+            onSelect: () => {
+              void onTogglePinProject(project);
+              onClose();
+            },
+          });
+        }
+        if (onSetProjectLifecycle && lifecycle !== "archived") {
+          const isPaused = lifecycle === "paused";
+          list.push({
+            id: `project-pause-${project.id}`,
+            group: "Project Actions",
+            label: isPaused
+              ? `Resume project: ${project.name}`
+              : `Pause project: ${project.name}`,
+            subtitle: isPaused
+              ? "Restore task queue auto-start & automations"
+              : "Non-destructively pause queue auto-start & automations",
+            icon: "project",
+            keywords: ["pause", "resume", "lifecycle", "project", project.name.toLowerCase()],
+            onSelect: () => {
+              void onSetProjectLifecycle(project, isPaused ? "active" : "paused");
+              onClose();
+            },
+          });
+        }
+        if (onSetProjectLifecycle) {
+          const isArchived = lifecycle === "archived";
+          list.push({
+            id: `project-archive-${project.id}`,
+            group: "Project Actions",
+            label: isArchived
+              ? `Restore project: ${project.name}`
+              : `Archive project: ${project.name}`,
+            subtitle: isArchived
+              ? "Return project to active list"
+              : "Hide in collapsible Archived section",
+            icon: "project",
+            keywords: ["archive", "restore", "lifecycle", "project", project.name.toLowerCase()],
+            onSelect: () => {
+              void onSetProjectLifecycle(project, isArchived ? "active" : "archived");
+              onClose();
+            },
+          });
+        }
+        if (onSetProjectGroup) {
+          list.push({
+            id: `project-group-${project.id}`,
+            group: "Project Actions",
+            label: `Move project to group: ${project.name}`,
+            subtitle: project.group_name
+              ? `Current group: ${project.group_name}`
+              : "No group assigned",
+            icon: "move",
+            keywords: ["group", "folder", "move", "project", project.name.toLowerCase()],
+            onSelect: () => {
+              setGroupTargetProject(project);
+              setMode("move-project-group");
+              setQuery("");
+              setActiveIndex(0);
+            },
+          });
+        }
+      }
+    }
 
     // Quick theme switching: revealed only while searching, so the empty
     // Ctrl+K stays calm (T1 spec §3.3 progressive disclosure).
@@ -607,6 +832,14 @@ export default function CommandPalette({
     onOpenAppearanceSettings,
     onOpenMcpServers,
     onOpenMemory,
+    onOpenMissionControl,
+    onOpenInbox,
+    onOpenPullRequests,
+  onOpenIssues,
+    onTogglePinProject,
+    onSetProjectLifecycle,
+    onSetProjectGroup,
+    groupTargetProject,
     onOpenSettings,
     onJumpToNextAttentionTab,
     attentionTabCount,
@@ -624,15 +857,17 @@ export default function CommandPalette({
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") {
       e.preventDefault();
-      if (mode === "move-session") {
+      if (mode !== "default") {
         setMode("default");
+        setGroupTargetProject(null);
         setQuery("");
       } else {
         onClose();
       }
-    } else if (e.key === "Backspace" && mode === "move-session" && !query) {
+    } else if (e.key === "Backspace" && mode !== "default" && !query) {
       e.preventDefault();
       setMode("default");
+      setGroupTargetProject(null);
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
       setActiveIndex((i) => (items.length ? (i + 1) % items.length : 0));
@@ -662,12 +897,13 @@ export default function CommandPalette({
         onKeyDown={handleKeyDown}
       >
         <div className="flex items-center gap-2 px-3 py-2.5 border-b border-border shrink-0">
-          {mode === "move-session" ? (
+          {mode !== "default" ? (
             <button
               type="button"
               aria-label="Back to commands"
               onClick={() => {
                 setMode("default");
+                setGroupTargetProject(null);
                 setQuery("");
               }}
               className="p-1 -ml-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors shrink-0 cursor-pointer"

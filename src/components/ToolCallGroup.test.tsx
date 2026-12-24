@@ -525,4 +525,76 @@ describe("ToolCallGroup", () => {
     await user.click(headerBtn);
     expect(screen.queryByTestId("tool-call-group-list")).not.toBeInTheDocument();
   });
+
+  it("shows the primary active long-running task while collapsed and collapses consecutive polling calls when expanded", async () => {
+    const user = userEvent.setup();
+    const items: ToolCallGroupItem[] = [
+      {
+        key: "tc-build",
+        toolCall: {
+          toolCallId: "tc-build",
+          name: "run_command",
+          title: "npm run build",
+          kind: "execute",
+          status: "completed",
+        },
+      },
+      {
+        key: "tc-test",
+        toolCall: {
+          toolCallId: "tc-test",
+          name: "run_command",
+          title: "cargo test --workspace",
+          kind: "execute",
+          status: "in_progress",
+          command: "cargo test --workspace",
+        },
+      },
+      {
+        key: "tc-poll-1",
+        toolCall: {
+          toolCallId: "tc-poll-1",
+          name: "manage_task",
+          title: "Run manage_task",
+          status: "completed",
+          output: "still running",
+        },
+      },
+      {
+        key: "tc-poll-2",
+        toolCall: {
+          toolCallId: "tc-poll-2",
+          name: "manage_task",
+          title: "Run manage_task",
+          status: "completed",
+          output: "still running",
+        },
+      },
+      {
+        key: "tc-poll-3",
+        toolCall: {
+          toolCallId: "tc-poll-3",
+          name: "manage_task",
+          title: "Run manage_task",
+          status: "in_progress",
+        },
+      },
+    ];
+
+    render(<StatefulToolCallGroup items={items} isLive={true} />);
+
+    // Collapsed: active preview shows cargo test --workspace, not manage_task
+    const activePreview = screen.getByTestId("tool-call-group-active-preview");
+    expect(activePreview).toHaveTextContent("cargo test --workspace");
+    expect(activePreview).not.toHaveTextContent("manage_task");
+
+    // Expand group: 3 consecutive manage_task calls collapse into a single ×3 row
+    await user.click(screen.getByRole("button", { name: /Executing tools/i }));
+    expect(screen.getByText("×3")).toBeInTheDocument();
+    expect(screen.getAllByText(/Run manage_task/i)).toHaveLength(1);
+
+    // Expanding the collapsed repeat group reveals individual checks
+    await user.click(screen.getByRole("button", { name: /Run manage_task/i }));
+    expect(screen.getAllByText(/Run manage_task/i)).toHaveLength(4);
+  });
 });

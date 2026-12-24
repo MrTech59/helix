@@ -16,6 +16,7 @@ import { cn } from "../../lib/utils";
 interface SessionSourceControlChipsProps {
   sessionId: string;
   onOpenPullRequest?: (link: SessionSourceControlLink) => void;
+  onOpenIssue?: (link: SessionSourceControlLink) => void;
   onFixFailingChecks?: (prNumber: number) => void;
   onAddressPrReviewComments?: (prNumber: number) => void;
 }
@@ -59,6 +60,7 @@ function LinkIcon({ link }: { link: SessionSourceControlLink }) {
 export default function SessionSourceControlChips({
   sessionId,
   onOpenPullRequest,
+  onOpenIssue,
   onFixFailingChecks,
   onAddressPrReviewComments,
 }: SessionSourceControlChipsProps) {
@@ -156,6 +158,44 @@ export default function SessionSourceControlChips({
                   <MessageSquareText className="h-2.5 w-2.5" />
                 </button>
               )}
+              {link.url && (
+                <a
+                  href={link.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  aria-label={`Open ${prefix}${link.itemKey} in browser`}
+                  title="Open in browser"
+                  className="px-1 py-0.5 border-l border-current/20 opacity-70 hover:opacity-100 transition-opacity shrink-0"
+                >
+                  <ExternalLink className="h-2.5 w-2.5" />
+                </a>
+              )}
+            </span>
+          );
+        }
+
+        if (!isPr && onOpenIssue) {
+          return (
+            <span
+              key={link.id}
+              className={cn(
+                "inline-flex items-center rounded-md border text-[11px] font-mono max-w-[180px] transition-colors overflow-hidden",
+                tone,
+              )}
+            >
+              <button
+                type="button"
+                onClick={() => onOpenIssue(link)}
+                title={`${tooltip} — Open in Helix Issue tab`}
+                className="inline-flex items-center gap-1 px-2 py-0.5 truncate focus:outline-none"
+              >
+                <LinkIcon link={link} />
+                <span className="truncate">
+                  {prefix}
+                  {link.itemKey}
+                </span>
+              </button>
               {link.url && (
                 <a
                   href={link.url}

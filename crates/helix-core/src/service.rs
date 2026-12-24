@@ -28,6 +28,7 @@ pub struct PendingPermission {
     pub project_id: Option<String>,
     pub tool_name: String,
     pub event_payload: Value,
+    pub created_at: chrono::DateTime<Utc>,
     pub tx: oneshot::Sender<Option<String>>,
 }
 
@@ -112,6 +113,8 @@ pub struct SessionLiveState {
 pub struct ActiveSessionsSummary {
     pub prompt_session_ids: Vec<String>,
     pub teamwork_session_ids: Vec<String>,
+    #[serde(default)]
+    pub task_session_ids: Vec<String>,
     #[serde(default)]
     pub pending_permission_session_ids: Vec<String>,
 }
@@ -202,7 +205,11 @@ pub struct AcpSessionManager {
     pub worker_mcp: TokioMutex<Option<Arc<crate::worker::WorkerMcpServer>>>,
     pub mcp_oauth: Arc<crate::mcp_oauth::McpOAuthManager>,
     pub mcp_oauth_proxy: TokioMutex<Option<Arc<crate::mcp_oauth_proxy::McpOAuthProxyServer>>>,
+    pub notifications_mcp:
+        TokioMutex<Option<Arc<crate::notifications::mcp::NotificationsMcpServer>>>,
     pub provider_quota: Arc<crate::provider_quota::ProviderQuotaService>,
+    pub pending_messages: Arc<crate::pending_messages::PendingMessageStore>,
+    pub connector_manager: Arc<crate::connectors::ConnectorManager>,
 }
 
 impl Default for AcpSessionManager {
@@ -257,7 +264,10 @@ impl Default for AcpSessionManager {
             worker_mcp: TokioMutex::new(None),
             mcp_oauth: Arc::new(crate::mcp_oauth::McpOAuthManager::default()),
             mcp_oauth_proxy: TokioMutex::new(None),
+            notifications_mcp: TokioMutex::new(None),
             provider_quota: Arc::new(crate::provider_quota::ProviderQuotaService::default()),
+            pending_messages: Arc::new(crate::pending_messages::PendingMessageStore::default()),
+            connector_manager: Arc::new(crate::connectors::ConnectorManager::default()),
         }
     }
 }
@@ -347,6 +357,60 @@ impl AcpSessionManager {
         if let Ok(mut map) = self.session_memory_versions.lock() {
             map.remove(session_id);
         }
+    }
+
+    pub async fn clear_pending_permissions_for_sessions(&self, session_ids: &[String]) -> usize {
+        if session_ids.is_empty() {
+            return 0;
+        }
+        let target: HashSet<&str> = session_ids.iter().map(String::as_str).collect();
+        let mut perms = self.pending_permissions.lock().await;
+        let to_remove: Vec<String> = perms
+            .iter()
+            .filter(|(_, p)| {
+                target.contains(p.session_id.as_str())
+                    || p.event_payload
+                        .get("parentSessionId")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|psid| target.contains(psid))
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        let count = to_remove.len();
+        for req_id in to_remove {
+            if let Some(pending) = perms.remove(&req_id) {
+                let _ = pending.tx.send(None);
+            }
+        }
+        count
+    }
+
+    pub async fn clear_pending_permissions_for_project(
+        &self,
+        project_id: &str,
+        session_ids: &[String],
+    ) -> usize {
+        let target_sessions: HashSet<&str> = session_ids.iter().map(String::as_str).collect();
+        let mut perms = self.pending_permissions.lock().await;
+        let to_remove: Vec<String> = perms
+            .iter()
+            .filter(|(_, p)| {
+                p.project_id.as_deref() == Some(project_id)
+                    || target_sessions.contains(p.session_id.as_str())
+                    || p.event_payload
+                        .get("parentSessionId")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|psid| target_sessions.contains(psid))
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        let count = to_remove.len();
+        for req_id in to_remove {
+            if let Some(pending) = perms.remove(&req_id) {
+                let _ = pending.tx.send(None);
+            }
+        }
+        count
     }
 
     pub async fn agent_probe_lock(&self, agent_connection_id: &str) -> Arc<TokioMutex<()>> {
@@ -594,6 +658,12 @@ pub async fn list_active_sessions(
         .lock()
         .map(|map| map.keys().cloned().collect())
         .unwrap_or_default();
+    let task_session_ids: Vec<String> = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT session_id FROM queued_tasks WHERE status = 'running' AND session_id IS NOT NULL AND session_id != ''",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
     let teamwork_session_ids: Vec<String> = sqlx::query_scalar::<_, String>(
         "SELECT DISTINCT session_id FROM teamwork_runs WHERE status IN ('planning', 'running', 'synthesizing', 'paused')",
     )
@@ -619,6 +689,7 @@ pub async fn list_active_sessions(
     Ok(ActiveSessionsSummary {
         prompt_session_ids,
         teamwork_session_ids,
+        task_session_ids,
         pending_permission_session_ids,
     })
 }
@@ -670,10 +741,100 @@ pub async fn create_project(
 }
 
 pub async fn list_projects(db: &Db) -> Result<Vec<Project>, String> {
-    query_as::<_, Project>("SELECT * FROM projects ORDER BY updated_at DESC")
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())
+    query_as::<_, Project>(
+        "SELECT * FROM projects ORDER BY pinned DESC, sort_order ASC, updated_at DESC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub async fn update_project_metadata(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    id: String,
+    input: crate::models::UpdateProjectMetadataInput,
+) -> Result<Project, String> {
+    let updated = crate::db::update_project_metadata(db, &id, input).await?;
+    crate::activity::emit_project_activity_updated(db, acp_manager, sink, &updated.id).await;
+    Ok(updated)
+}
+
+pub async fn set_project_lifecycle_status(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    id: String,
+    lifecycle_status: String,
+) -> Result<Project, String> {
+    update_project_metadata(
+        db,
+        acp_manager,
+        sink,
+        id,
+        crate::models::UpdateProjectMetadataInput {
+            lifecycle_status: Some(lifecycle_status),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+pub async fn set_project_pinned(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    id: String,
+    pinned: bool,
+) -> Result<Project, String> {
+    update_project_metadata(
+        db,
+        acp_manager,
+        sink,
+        id,
+        crate::models::UpdateProjectMetadataInput {
+            pinned: Some(pinned),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+pub async fn set_project_group(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    id: String,
+    group_name: Option<String>,
+) -> Result<Project, String> {
+    update_project_metadata(
+        db,
+        acp_manager,
+        sink,
+        id,
+        crate::models::UpdateProjectMetadataInput {
+            group_name: Some(group_name),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+pub async fn reorder_projects(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    project_ids: Vec<String>,
+) -> Result<Vec<Project>, String> {
+    let projects = crate::db::reorder_projects(db, &project_ids).await?;
+    for pid in &project_ids {
+        let trimmed = pid.trim();
+        if !trimmed.is_empty() {
+            crate::activity::emit_project_activity_updated(db, acp_manager, sink, trimmed).await;
+        }
+    }
+    Ok(projects)
 }
 
 pub async fn get_project(db: &Db, id: String) -> Result<Project, String> {
@@ -763,7 +924,35 @@ pub async fn delete_project(
             .await
             .map_err(|e| e.to_string())?;
     let ids: Vec<String> = session_ids.into_iter().map(|(sid,)| sid).collect();
+    let _ = acp_manager
+        .clear_pending_permissions_for_project(&id, &ids)
+        .await;
+    let now = Utc::now();
+    let _ = query(
+        "UPDATE notifications
+         SET dismissed_at = COALESCE(dismissed_at, ?),
+             read_at = COALESCE(read_at, ?)
+         WHERE dismissed_at IS NULL AND project_id = ?",
+    )
+    .bind(now)
+    .bind(now)
+    .bind(&id)
+    .execute(db)
+    .await;
     if !ids.is_empty() {
+        for sid in &ids {
+            let _ = query(
+                "UPDATE notifications
+                 SET dismissed_at = COALESCE(dismissed_at, ?),
+                     read_at = COALESCE(read_at, ?)
+                 WHERE dismissed_at IS NULL AND session_id = ?",
+            )
+            .bind(now)
+            .bind(now)
+            .bind(sid)
+            .execute(db)
+            .await;
+        }
         let _ = crate::attachments::delete_attachments_for_sessions(
             db,
             &acp_manager.attachment_store,
@@ -1289,6 +1478,15 @@ pub async fn delete_session(
     acp_manager: &AcpSessionManager,
     id: String,
 ) -> Result<(), String> {
+    let worktree_targets: Vec<(Option<String>, Option<String>, Option<String>)> = query_as(
+        "SELECT project_id, worktree_path, worktree_branch FROM sessions WHERE id = ? OR parent_session_id = ?",
+    )
+    .bind(&id)
+    .bind(&id)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
     let child_ids: Vec<(String,)> =
         query_as("SELECT id FROM sessions WHERE parent_session_id = ?")
             .bind(&id)
@@ -1308,6 +1506,7 @@ pub async fn delete_session(
         acp_manager.session_connect_locks.lock().await.remove(child_id);
         acp_manager.clear_session_logs(child_id);
         acp_manager.clear_session_memory_versions(child_id);
+        acp_manager.pending_messages.clear_session(child_id);
         acp_manager.pty_manager.close_for_session(child_id);
     }
 
@@ -1331,10 +1530,28 @@ pub async fn delete_session(
     acp_manager.session_connect_locks.lock().await.remove(&id);
     acp_manager.clear_session_logs(&id);
     acp_manager.clear_session_memory_versions(&id);
+    acp_manager.pending_messages.clear_session(&id);
 
     let mut deleted_session_ids = vec![id.clone()];
     for (child_id,) in &child_ids {
         deleted_session_ids.push(child_id.clone());
+    }
+    let _ = acp_manager
+        .clear_pending_permissions_for_sessions(&deleted_session_ids)
+        .await;
+    let now = Utc::now();
+    for sid in &deleted_session_ids {
+        let _ = query(
+            "UPDATE notifications
+             SET dismissed_at = COALESCE(dismissed_at, ?),
+                 read_at = COALESCE(read_at, ?)
+             WHERE dismissed_at IS NULL AND session_id = ?",
+        )
+        .bind(now)
+        .bind(now)
+        .bind(sid)
+        .execute(db)
+        .await;
     }
     let _ = crate::attachments::delete_attachments_for_sessions(
         db,
@@ -1344,6 +1561,44 @@ pub async fn delete_session(
     .await;
     let _ = crate::ui_preferences::remove_pinned_sessions(db, &deleted_session_ids, None).await;
     let _ = crate::worktree::prune_checkpoints_for_sessions(db, &deleted_session_ids).await;
+
+    // Best-effort safe cleanup of worktrees belonging to the deleted session(s).
+    // Only removes worktrees that are clean and merged (or have no unmerged commits);
+    // dirty or unmerged worktrees are preserved on disk to avoid data loss.
+    for (project_id, wt_path_opt, wt_branch_opt) in worktree_targets {
+        let Some(wt_path) = wt_path_opt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+        else {
+            continue;
+        };
+        let mut repo_dir: Option<String> = None;
+        if let Some(pid) = project_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok(proj) = get_project(db, pid.to_string()).await {
+                if !proj.working_dir.trim().is_empty() {
+                    repo_dir = Some(proj.working_dir);
+                }
+            }
+        }
+        let repo_dir = repo_dir
+            .or_else(|| crate::worktree::resolve_main_repo_root_from_worktree(&wt_path));
+        if let Some(repo) = repo_dir {
+            let wt_clone = wt_path.clone();
+            let br_clone = wt_branch_opt.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = crate::worktree::cleanup_worktree_if_safe(
+                    &repo,
+                    &wt_clone,
+                    br_clone.as_deref(),
+                    true,
+                    true,
+                );
+            })
+            .await;
+        }
+    }
 
     query("DELETE FROM sessions WHERE id = ?")
         .bind(&id)
@@ -1484,6 +1739,13 @@ pub async fn fork_session(
         .await
         .map_err(|e| e.to_string())?;
     }
+
+    // Do not duplicate unanswered `ask_question` items from the source session into Mission Control / Inbox.
+    query("DELETE FROM pending_session_questions WHERE session_id = ?")
+        .bind(&new_session_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
 
     // Copy any conversation tags from the source session to the fork
     query(
@@ -1955,6 +2217,77 @@ async fn evict_agent_clients(acp_manager: &AcpSessionManager, agent_id: &str) {
     for client in stale_clients {
         let _ = client.close().await;
     }
+}
+
+/// Reset a session's underlying ACP context window in-place while preserving message history.
+/// Evicts the cached ACP client, clears `acp_session_id`, inserts a `context_reset` divider
+/// message, and emits `session-updated` + `prompt-update` (`stop`) so open UI views refresh live.
+pub async fn reset_session_context(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: &str,
+    divider_label: &str,
+) -> Result<Session, String> {
+    let stale_client = {
+        let mut map = acp_manager.sessions.lock().await;
+        acp_manager.clear_session_memory_versions(session_id);
+        map.remove(session_id).map(|cached| cached.client)
+    };
+    if let Some(client) = stale_client {
+        let _ = client.close().await;
+    }
+
+    let now = Utc::now();
+    query(
+        "UPDATE sessions
+         SET acp_session_id = NULL,
+             pending_context_mode = NULL,
+             pending_context_payload = NULL,
+             updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(now)
+    .bind(session_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let divider_id = Uuid::new_v4().to_string();
+    let label = if divider_label.trim().is_empty() {
+        "Context cleared — fresh AI session"
+    } else {
+        divider_label.trim()
+    };
+    query(
+        "INSERT INTO messages (id, session_id, role, content, created_at)
+         VALUES (?, ?, 'context_reset', ?, ?)",
+    )
+    .bind(&divider_id)
+    .bind(session_id)
+    .bind(label)
+    .bind(now)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let updated = fetch_session(db, session_id).await?;
+    emit_event(sink.as_ref(), "session-updated", updated.clone());
+    emit_event(
+        sink.as_ref(),
+        "prompt-update",
+        PromptUpdateEvent {
+            session_id: session_id.to_string(),
+            update: PromptUpdate::Stop {
+                stop_reason: "context_reset".to_string(),
+                steps: None,
+                llm_ms: None,
+                tool_ms: None,
+                ttft_ms: None,
+            },
+        },
+    );
+    Ok(updated)
 }
 
 pub async fn update_agent_connection(
@@ -3331,6 +3664,19 @@ async fn ensure_acp_session(
         {
             mcp_servers.push(descriptor);
         }
+
+        if let Some(descriptor) = resolve_notifications_mcp_descriptor(
+            db,
+            acp_manager,
+            session.project_id.as_deref(),
+            session_id,
+            sink,
+            supports_mcp_http,
+        )
+        .await
+        {
+            mcp_servers.push(descriptor);
+        }
     }
 
     let teamwork_binding = {
@@ -3577,6 +3923,8 @@ async fn ensure_acp_session(
         &agent.default_config_options,
         project.as_ref().map(|p| p.default_config_options.as_str()),
     );
+    let connector_defaults =
+        crate::connectors::get_connector_default_config_options_for_session(db, session_id).await;
     let session_overrides = acp_manager
         .session_config_overrides
         .lock()
@@ -3585,6 +3933,9 @@ async fn ensure_acp_session(
         .cloned()
         .unwrap_or_default();
     let mut effective_config: HashMap<String, String> = merged_defaults.into_iter().collect();
+    for (k, v) in connector_defaults {
+        effective_config.insert(k, v);
+    }
     for (k, v) in session_overrides {
         effective_config.insert(k, v);
     }
@@ -3769,12 +4120,17 @@ pub async fn connect_acp_session(
     let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent.config);
 
     let mut options = probe_agent_config_options(db, acp_manager, agent_id.clone(), Some(cwd)).await?;
-    let merged_defaults: HashMap<String, String> = merge_default_config_options(
+    let mut merged_defaults: HashMap<String, String> = merge_default_config_options(
         &agent.default_config_options,
         project.as_ref().map(|p| p.default_config_options.as_str()),
     )
     .into_iter()
     .collect();
+    for (k, v) in
+        crate::connectors::get_connector_default_config_options_for_session(db, &session_id).await
+    {
+        merged_defaults.insert(k, v);
+    }
     apply_config_option_values(&mut options, &merged_defaults);
 
     if let Some(overrides) = acp_manager
@@ -4061,12 +4417,17 @@ pub async fn set_session_config_option(
     let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent.config);
 
     let mut options = probe_agent_config_options(db, acp_manager, agent_id, Some(cwd)).await?;
-    let merged_defaults: HashMap<String, String> = merge_default_config_options(
+    let mut merged_defaults: HashMap<String, String> = merge_default_config_options(
         &agent.default_config_options,
         project.as_ref().map(|p| p.default_config_options.as_str()),
     )
     .into_iter()
     .collect();
+    for (k, v) in
+        crate::connectors::get_connector_default_config_options_for_session(db, &session_id).await
+    {
+        merged_defaults.insert(k, v);
+    }
     apply_config_option_values(&mut options, &merged_defaults);
 
     if let Some(overrides) = acp_manager
@@ -4294,6 +4655,14 @@ pub async fn respond_permission(
             }
         }
         let _ = pending.tx.send(option_id);
+        let conn_mgr = Arc::clone(&acp_manager.connector_manager);
+        let req_id_sync = request_id.clone();
+        let scope_sync = scope.clone();
+        tokio::spawn(async move {
+            conn_mgr
+                .on_permission_resolved(&req_id_sync, is_allow, scope_sync.as_deref(), "Helix")
+                .await;
+        });
     }
     Ok(())
 }
@@ -4312,6 +4681,40 @@ pub async fn cancel_prompt_for_session(
     acp_manager: &AcpSessionManager,
     session_id: String,
 ) -> Result<(), String> {
+    if !acp_manager.pending_messages.has_priority(&session_id) {
+        let (changed, state) = acp_manager.pending_messages.set_paused(&session_id, true);
+        if changed {
+            emit_pending_messages_updated(sink.as_ref(), &session_id, state, false, None);
+        }
+    }
+
+    let cleared_perms = acp_manager
+        .clear_pending_permissions_for_sessions(&[session_id.clone()])
+        .await;
+    if cleared_perms > 0 {
+        let project_id: Option<String> = if let Some(db) = db {
+            sqlx::query_scalar::<_, Option<String>>("SELECT project_id FROM sessions WHERE id = ?")
+                .bind(&session_id)
+                .fetch_optional(db)
+                .await
+                .ok()
+                .flatten()
+                .flatten()
+        } else {
+            None
+        };
+        crate::notifications::emit_inbox_updated(
+            sink.as_ref(),
+            "permission_cancelled",
+            project_id.as_deref(),
+            Some(&session_id),
+        );
+        if let (Some(db), Some(pid)) = (db, &project_id) {
+            crate::activity::emit_project_activity_updated(db, acp_manager, sink.as_ref(), pid)
+                .await;
+        }
+    }
+
     let remote_cancel_tx = acp_manager
         .remote_session_cancels
         .lock()
@@ -4619,21 +5022,27 @@ pub fn finalize_turn_subagents(
     updated
 }
 
-/// Finalizes any non-terminal tool calls (excluding `ask_question`, which intentionally
-/// remains pending awaiting user input) when a turn finishes or errors.
+fn is_ask_question_tool_call(call: &PersistedToolCall) -> bool {
+    let name = call.name.as_deref().map(str::trim).unwrap_or_default();
+    let title = call.title.trim();
+    name.eq_ignore_ascii_case("ask_question")
+        || (name.is_empty()
+            && (title.eq_ignore_ascii_case("ask_question")
+                || title.eq_ignore_ascii_case("run ask_question")))
+}
+
+/// Finalizes any non-terminal tool calls when a turn finishes or errors.
+/// On normal `"completed"` turns, `ask_question` intentionally remains pending
+/// awaiting user input; on `"cancelled"` / `"failed"` turns, it is finalized so
+/// cancelled/errored turns do not leave phantom pending questions.
 pub fn finalize_turn_tool_calls(
     calls: &mut [PersistedToolCall],
     terminal_status: &str,
 ) -> Vec<PersistedToolCall> {
+    let preserve_ask_question = terminal_status.trim().eq_ignore_ascii_case("completed");
     let mut updated = Vec::new();
     for call in calls.iter_mut() {
-        let is_ask_question = call
-            .name
-            .as_deref()
-            .map(|n| n.eq_ignore_ascii_case("ask_question"))
-            .unwrap_or(false)
-            || call.title.eq_ignore_ascii_case("ask_question");
-        if is_ask_question {
+        if preserve_ask_question && is_ask_question_tool_call(call) {
             continue;
         }
         if is_non_terminal_tool_or_subagent_status(&call.status) {
@@ -4965,7 +5374,13 @@ pub fn build_transfer_context(
         .collect();
 
     if let Some(last) = chat_msgs.last() {
-        if last.role == "user" && last.content.trim() == current_user_prompt.trim() {
+        let last_trimmed = last.content.trim();
+        let current_trimmed = current_user_prompt.trim();
+        let is_teamwork_planner_echo = current_trimmed
+            .starts_with("[Helix Agent Teamwork — Planning Phase")
+            && !last_trimmed.is_empty()
+            && current_trimmed.contains(&format!("Goal:\n{}", last_trimmed));
+        if last.role == "user" && (last_trimmed == current_trimmed || is_teamwork_planner_echo) {
             chat_msgs.pop();
         }
     }
@@ -5484,6 +5899,368 @@ pub async fn switch_session_context(
     })
 }
 
+#[derive(Debug, Clone, Copy)]
+struct TurnCompletion {
+    cancelled: bool,
+}
+
+struct PendingDispatchGuard {
+    store: Arc<crate::pending_messages::PendingMessageStore>,
+    session_id: String,
+    released: bool,
+}
+
+impl Drop for PendingDispatchGuard {
+    fn drop(&mut self) {
+        if !self.released {
+            self.store.release_dispatching(&self.session_id);
+        }
+    }
+}
+
+fn emit_pending_messages_updated(
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+    state: crate::pending_messages::PendingQueueState,
+    dispatched: bool,
+    dispatched_message_id: Option<String>,
+) {
+    emit_event(
+        sink,
+        crate::pending_messages::PENDING_MESSAGES_UPDATED_EVENT,
+        crate::pending_messages::PendingMessagesUpdatedEvent::from_state(
+            session_id.to_string(),
+            state,
+            dispatched,
+            dispatched_message_id,
+        ),
+    );
+}
+
+async fn is_session_busy(acp_manager: &AcpSessionManager, session_id: &str) -> bool {
+    if acp_manager.pending_messages.is_dispatching(session_id) {
+        return true;
+    }
+    if acp_manager
+        .active_turns
+        .lock()
+        .map(|m| m.contains_key(session_id))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let prompt_lock = {
+        let locks = acp_manager.session_prompt_locks.lock().await;
+        locks.get(session_id).cloned()
+    };
+    if let Some(lock) = prompt_lock {
+        if lock.try_lock().is_err() {
+            return true;
+        }
+    }
+    false
+}
+
+fn spawn_pending_message_drain_loop(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    session_id: String,
+    first_message: crate::pending_messages::PendingMessage,
+) {
+    tokio::spawn(async move {
+        let mut dispatch_guard = PendingDispatchGuard {
+            store: Arc::clone(&acp_manager.pending_messages),
+            session_id: session_id.clone(),
+            released: false,
+        };
+
+        let mut current = Some(first_message);
+        while let Some(msg) = current {
+            let persisted_content = msg.effective_persisted_user_content();
+            let prompt_text = msg.effective_prompt_text();
+            let attachments_opt = if msg.attachments.is_empty() {
+                None
+            } else {
+                Some(msg.attachments.clone())
+            };
+
+            if let Err(err) = create_message_with_store(
+                &db,
+                &acp_manager,
+                session_id.clone(),
+                "user".to_string(),
+                persisted_content,
+                attachments_opt.clone(),
+            )
+            .await
+            {
+                emit_console(
+                    sink.as_ref(),
+                    Some(&acp_manager.session_console_logs),
+                    &session_id,
+                    "stderr",
+                    None,
+                    format!("Failed to persist queued user message: {}", err),
+                );
+                let (changed, state) = acp_manager.pending_messages.set_paused(&session_id, true);
+                if changed {
+                    emit_pending_messages_updated(sink.as_ref(), &session_id, state, false, None);
+                }
+                break;
+            }
+
+            let state_after_dequeue = acp_manager.pending_messages.get(&session_id);
+            emit_pending_messages_updated(
+                sink.as_ref(),
+                &session_id,
+                state_after_dequeue,
+                true,
+                Some(msg.id.clone()),
+            );
+
+            let outcome = send_prompt_inner(
+                sink.clone(),
+                &db,
+                &acp_manager,
+                session_id.clone(),
+                prompt_text,
+                attachments_opt,
+                true,
+            )
+            .await;
+
+            let turn_succeeded = match &outcome {
+                Ok(completion) => !completion.cancelled,
+                Err(err) => {
+                    emit_console(
+                        sink.as_ref(),
+                        Some(&acp_manager.session_console_logs),
+                        &session_id,
+                        "stderr",
+                        None,
+                        format!("Queued prompt turn failed: {}", err),
+                    );
+                    false
+                }
+            };
+
+            let (next_msg, next_state, changed) = acp_manager.pending_messages.post_turn_transition(
+                &session_id,
+                turn_succeeded,
+                true,
+            );
+            if next_msg.is_none() {
+                dispatch_guard.released = true;
+                if changed {
+                    emit_pending_messages_updated(
+                        sink.as_ref(),
+                        &session_id,
+                        next_state,
+                        false,
+                        None,
+                    );
+                }
+            }
+            current = next_msg;
+        }
+    });
+}
+
+fn handle_post_turn_pending_queue(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    session_id: String,
+    outcome: &Result<TurnCompletion, String>,
+) {
+    let turn_succeeded = matches!(outcome, Ok(TurnCompletion { cancelled: false }));
+    let (next_msg, next_state, changed) =
+        acp_manager
+            .pending_messages
+            .post_turn_transition(&session_id, turn_succeeded, false);
+
+    if let Some(msg) = next_msg {
+        spawn_pending_message_drain_loop(sink, db, acp_manager, session_id, msg);
+    } else if changed {
+        emit_pending_messages_updated(sink.as_ref(), &session_id, next_state, false, None);
+    }
+}
+
+pub fn get_pending_messages(
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> crate::pending_messages::PendingQueueState {
+    acp_manager.pending_messages.get(&session_id)
+}
+
+pub async fn enqueue_pending_message(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: String,
+    input: crate::pending_messages::PendingMessageInput,
+) -> Result<crate::pending_messages::PendingQueueState, String> {
+    let (_msg, state_after_enqueue) = acp_manager.pending_messages.enqueue(&session_id, input);
+    emit_pending_messages_updated(
+        sink.as_ref(),
+        &session_id,
+        state_after_enqueue.clone(),
+        false,
+        None,
+    );
+
+    if !state_after_enqueue.paused && !is_session_busy(acp_manager, &session_id).await {
+        let (next_msg, next_state, _changed) = acp_manager
+            .pending_messages
+            .try_claim_dispatch_next(&session_id, true);
+        if let Some(msg) = next_msg {
+            spawn_pending_message_drain_loop(
+                sink,
+                db.clone(),
+                Arc::clone(acp_manager),
+                session_id,
+                msg,
+            );
+            return Ok(next_state);
+        }
+    }
+
+    Ok(acp_manager.pending_messages.get(&session_id))
+}
+
+pub fn remove_pending_message(
+    sink: Option<Arc<dyn EventSink>>,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    message_id: String,
+) -> Result<crate::pending_messages::PendingQueueState, String> {
+    let (removed, state) = acp_manager
+        .pending_messages
+        .remove(&session_id, &message_id);
+    if removed {
+        emit_pending_messages_updated(sink.as_ref(), &session_id, state.clone(), false, None);
+    }
+    Ok(state)
+}
+
+pub async fn set_pending_queue_paused(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: String,
+    paused: bool,
+) -> Result<crate::pending_messages::PendingQueueState, String> {
+    let (changed, state) = acp_manager
+        .pending_messages
+        .set_paused(&session_id, paused);
+    if changed {
+        emit_pending_messages_updated(sink.as_ref(), &session_id, state.clone(), false, None);
+    }
+
+    if !paused && !state.items.is_empty() && !is_session_busy(acp_manager, &session_id).await {
+        let (next_msg, next_state, _changed) = acp_manager
+            .pending_messages
+            .try_claim_dispatch_next(&session_id, true);
+        if let Some(msg) = next_msg {
+            spawn_pending_message_drain_loop(
+                sink,
+                db.clone(),
+                Arc::clone(acp_manager),
+                session_id,
+                msg,
+            );
+            return Ok(next_state);
+        }
+    }
+
+    Ok(acp_manager.pending_messages.get(&session_id))
+}
+
+pub async fn send_pending_message_now(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: String,
+    message_id: String,
+) -> Result<crate::pending_messages::PendingQueueState, String> {
+    let current = acp_manager.pending_messages.get(&session_id);
+    if !current.items.iter().any(|item| item.id == message_id) {
+        return Ok(current);
+    }
+
+    if !is_session_busy(acp_manager, &session_id).await {
+        let (claimed, next_state) = acp_manager
+            .pending_messages
+            .try_claim_dispatch_by_id(&session_id, &message_id);
+        if let Some(msg) = claimed {
+            emit_pending_messages_updated(
+                sink.as_ref(),
+                &session_id,
+                next_state.clone(),
+                false,
+                None,
+            );
+            spawn_pending_message_drain_loop(
+                sink,
+                db.clone(),
+                Arc::clone(acp_manager),
+                session_id,
+                msg,
+            );
+            return Ok(next_state);
+        }
+    }
+
+    let (ok, state_with_priority) = acp_manager
+        .pending_messages
+        .set_priority(&session_id, Some(&message_id));
+    if !ok {
+        return Ok(state_with_priority);
+    }
+    emit_pending_messages_updated(
+        sink.as_ref(),
+        &session_id,
+        state_with_priority,
+        false,
+        None,
+    );
+
+    if let Err(err) =
+        cancel_prompt_for_session(sink.clone(), Some(db), acp_manager, session_id.clone()).await
+    {
+        let (_cleared, cleared_state) = acp_manager.pending_messages.set_priority(&session_id, None);
+        emit_pending_messages_updated(sink.as_ref(), &session_id, cleared_state, false, None);
+        return Err(err);
+    }
+
+    // If the active turn already finished before/during cancel, dispatch the priority item now.
+    if !is_session_busy(acp_manager, &session_id).await {
+        let (claimed, next_state) = acp_manager
+            .pending_messages
+            .try_claim_dispatch_by_id(&session_id, &message_id);
+        if let Some(msg) = claimed {
+            emit_pending_messages_updated(
+                sink.as_ref(),
+                &session_id,
+                next_state.clone(),
+                false,
+                None,
+            );
+            spawn_pending_message_drain_loop(
+                sink,
+                db.clone(),
+                Arc::clone(acp_manager),
+                session_id,
+                msg,
+            );
+            return Ok(next_state);
+        }
+    }
+
+    Ok(acp_manager.pending_messages.get(&session_id))
+}
+
 pub async fn send_prompt(
     sink: Option<Arc<dyn EventSink>>,
     db: &Db,
@@ -5492,7 +6269,26 @@ pub async fn send_prompt(
     content: String,
     attachments: Option<Vec<PromptAttachment>>,
 ) -> Result<(), String> {
-    send_prompt_inner(sink, db, acp_manager, session_id, content, attachments, true).await
+    let outcome = send_prompt_inner(
+        sink.clone(),
+        db,
+        acp_manager,
+        session_id.clone(),
+        content,
+        attachments,
+        true,
+    )
+    .await;
+
+    handle_post_turn_pending_queue(
+        sink,
+        db.clone(),
+        Arc::clone(acp_manager),
+        session_id,
+        &outcome,
+    );
+
+    outcome.map(|_| ())
 }
 
 /// Sends a prompt directly through the local ACP session, bypassing remote-bound
@@ -5516,6 +6312,7 @@ pub async fn send_local_prompt(
         false,
     )
     .await
+    .map(|_| ())
 }
 
 async fn send_prompt_inner(
@@ -5526,7 +6323,7 @@ async fn send_prompt_inner(
     content: String,
     attachments: Option<Vec<PromptAttachment>>,
     allow_remote_routing: bool,
-) -> Result<(), String> {
+) -> Result<TurnCompletion, String> {
     let prompt_lock = {
         let mut locks = acp_manager.session_prompt_locks.lock().await;
         locks
@@ -5545,7 +6342,7 @@ async fn send_prompt_inner(
             .filter(|s| !s.is_empty())
             .is_some()
     {
-        return crate::worker::remote_session::send_remote_bound_prompt(
+        let cancelled = crate::worker::remote_session::send_remote_bound_prompt_with_outcome(
             sink,
             db,
             acp_manager,
@@ -5553,7 +6350,8 @@ async fn send_prompt_inner(
             content,
             attachments,
         )
-        .await;
+        .await?;
+        return Ok(TurnCompletion { cancelled });
     }
     if let Some(ref s) = sink {
         if let Some(ref srv) = *acp_manager.app_control_mcp.lock().await {
@@ -5905,6 +6703,9 @@ async fn send_prompt_inner(
     let streaming_thought_cb = streaming_thought.clone();
     let turn_tool_calls = Arc::new(StdMutex::new(Vec::<PersistedToolCall>::new()));
     let turn_tool_calls_cb = turn_tool_calls.clone();
+    let turn_mutation_tracker = Arc::new(StdMutex::new(TurnMutationTracker::default()));
+    let turn_mutation_tracker_cb = turn_mutation_tracker.clone();
+    let turn_mutation_tracker_perm = turn_mutation_tracker.clone();
     let turn_plan = Arc::new(StdMutex::new(Vec::<PlanEntry>::new()));
     let turn_plan_cb = turn_plan.clone();
     let turn_subagents = Arc::new(StdMutex::new(Vec::<PersistedSubagent>::new()));
@@ -5979,6 +6780,7 @@ async fn send_prompt_inner(
         let session_id_perm = session_id_perm.clone();
         let console_logs_perm = console_logs_perm.clone();
         let acp_logs_perm = acp_logs_perm.clone();
+        let turn_mutation_tracker_perm = turn_mutation_tracker_perm.clone();
         Box::pin(async move {
             if method == "session/request_permission" {
                 let parsed: PermissionRequestParams =
@@ -6045,6 +6847,27 @@ async fn send_prompt_inner(
                     }
                 } else if get_quick_chat_permission_policy(&db_pool).await == "allow_all" {
                     auto_reason = Some("quick chat policy (allow_all)");
+                }
+                if auto_reason.is_none() && deny_reason.is_none() {
+                    if let Some(conn_policy) =
+                        crate::connectors::get_connector_policy_for_session(&db_pool, &session_id_perm)
+                            .await
+                    {
+                        match conn_policy.as_str() {
+                            "allow-all" | "allow_all" | "auto-approve" | "auto_approve" => {
+                                auto_reason = Some("connector policy (allow-all)");
+                            }
+                            "deny-all" | "deny_all" => {
+                                deny_reason = Some("connector policy (deny-all)");
+                            }
+                            "safe" => {
+                                if is_read_only_tool(kind.as_deref(), &tool_key) {
+                                    auto_reason = Some("connector policy (safe read-only)");
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                 }
                 if let Some(reason) = deny_reason {
                     emit_console(
@@ -6136,6 +6959,22 @@ async fn send_prompt_inner(
                             Some(tool_key.clone()),
                             format!("Auto-approved {} ({})", tool_key, reason),
                         );
+                        if let Some(tc) = parsed.tool_call.as_ref() {
+                            let tc_id = tc
+                                .get("toolCallId")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let locs = crate::acp::protocol::extract_tool_locations(tc);
+                            if let Ok(mut tracker) = turn_mutation_tracker_perm.lock() {
+                                tracker.record_tool_call(
+                                    tc_id,
+                                    kind.as_deref(),
+                                    tool_name.as_deref(),
+                                    &title,
+                                    &locs,
+                                );
+                            }
+                        }
                         return Ok(serde_json::json!({
                             "outcome": {
                                 "outcome": "selected",
@@ -6145,6 +6984,8 @@ async fn send_prompt_inner(
                     }
                 }
 
+                let reject_opt_id = pick_reject_option_id(&parsed.options);
+                let tool_call_meta_for_tracker = parsed.tool_call.clone();
                 let request_id = Uuid::new_v4().to_string();
                 let (tx, rx) = oneshot::channel();
                 let event = PermissionRequestEvent {
@@ -6157,6 +6998,7 @@ async fn send_prompt_inner(
                     options: parsed.options,
                 };
                 let mut event_payload = serde_json::to_value(&event).unwrap_or(Value::Null);
+                let mut parent_session_id_for_wake: Option<String> = None;
                 if let Some(crate::teamwork::TeamworkSessionBinding::Worker {
                     run_id,
                     task_key,
@@ -6165,6 +7007,7 @@ async fn send_prompt_inner(
                     ..
                 }) = teamwork_bindings.lock().await.get(&session_id_perm).cloned()
                 {
+                    parent_session_id_for_wake = Some(parent_session_id.clone());
                     if let Some(obj) = event_payload.as_object_mut() {
                         obj.insert("parentSessionId".to_string(), Value::String(parent_session_id));
                         obj.insert("teamworkRunId".to_string(), Value::String(run_id));
@@ -6180,8 +7023,23 @@ async fn send_prompt_inner(
                         project_id: project_id_perm.clone(),
                         tool_name: tool_key,
                         event_payload: event_payload.clone(),
+                        created_at: Utc::now(),
                         tx,
                     },
+                );
+
+                let _ = crate::notifications::auto_wake_snoozed_session_on_permission(
+                    &db_pool,
+                    sink_perm.as_ref(),
+                    &session_id_perm,
+                    parent_session_id_for_wake.as_deref(),
+                )
+                .await;
+                crate::notifications::emit_inbox_updated(
+                    sink_perm.as_ref(),
+                    "permission_requested",
+                    project_id_perm.as_deref(),
+                    Some(&session_id_perm),
                 );
 
                 emit_console(
@@ -6197,12 +7055,37 @@ async fn send_prompt_inner(
                 }
 
                 let outcome = match rx.await {
-                    Ok(Some(option_id)) => serde_json::json!({
-                        "outcome": {
-                            "outcome": "selected",
-                            "optionId": option_id
+                    Ok(Some(option_id)) => {
+                        let is_rejected = reject_opt_id
+                            .as_deref()
+                            .map(|rej| rej == option_id)
+                            .unwrap_or(false);
+                        if !is_rejected {
+                            if let Some(tc) = tool_call_meta_for_tracker.as_ref() {
+                                let tc_id = tc
+                                    .get("toolCallId")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                let tc_kind = tc.get("kind").and_then(|v| v.as_str());
+                                let tc_name = tc.get("name").and_then(|v| v.as_str());
+                                let tc_title = tc
+                                    .get("title")
+                                    .and_then(|v| v.as_str())
+                                    .or(tc_name)
+                                    .unwrap_or("");
+                                let locs = crate::acp::protocol::extract_tool_locations(tc);
+                                if let Ok(mut tracker) = turn_mutation_tracker_perm.lock() {
+                                    tracker.record_tool_call(tc_id, tc_kind, tc_name, tc_title, &locs);
+                                }
+                            }
                         }
-                    }),
+                        serde_json::json!({
+                            "outcome": {
+                                "outcome": "selected",
+                                "optionId": option_id
+                            }
+                        })
+                    }
                     _ => serde_json::json!({
                         "outcome": {
                             "outcome": "cancelled"
@@ -6213,6 +7096,9 @@ async fn send_prompt_inner(
                 pending_perms.lock().await.remove(&request_id);
                 Ok(outcome)
             } else if method == "terminal/create" {
+                if let Ok(mut tracker) = turn_mutation_tracker_perm.lock() {
+                    tracker.record_broad_mutation();
+                }
                 let command = params
                     .get("command")
                     .and_then(|v| v.as_str())
@@ -6294,6 +7180,23 @@ async fn send_prompt_inner(
                     .await
                     .map_err(|e| (-32602, e))?;
                 Ok(serde_json::json!({}))
+            } else if method == "fs/write_text_file" {
+                if let Ok(mut tracker) = turn_mutation_tracker_perm.lock() {
+                    let path = params.get("path").and_then(|v| v.as_str());
+                    tracker.record_fs_write(path);
+                }
+                emit_acp_log(
+                    sink_perm.as_ref(),
+                    Some(&acp_logs_perm),
+                    AcpLogEvent {
+                        session_id: session_id_perm,
+                        timestamp: Utc::now().to_rfc3339(),
+                        direction: "error".to_string(),
+                        summary: format!("Unsupported client method: {}", method),
+                        raw: params.to_string(),
+                    },
+                );
+                Err((-32601, format!("Client method '{}' not supported", method)))
             } else {
                 emit_acp_log(
                     sink_perm.as_ref(),
@@ -6517,6 +7420,9 @@ async fn send_prompt_inner(
                             state,
                             output,
                         } => {
+                            if let Ok(mut tracker) = turn_mutation_tracker_cb.lock() {
+                                tracker.record_broad_mutation();
+                            }
                             if let Ok(mut list) = turn_subagents_cb.lock() {
                                 let subagent = apply_subagent_update(
                                     &mut list,
@@ -6581,6 +7487,24 @@ async fn send_prompt_inner(
                                         },
                                     );
                                 }
+                            }
+                        }
+                        SessionUpdate::ToolCall {
+                            tool_call_id,
+                            title,
+                            name,
+                            kind,
+                            locations,
+                            ..
+                        } => {
+                            if let Ok(mut tracker) = turn_mutation_tracker_cb.lock() {
+                                tracker.record_tool_call(
+                                    &tool_call_id,
+                                    kind.as_deref(),
+                                    name.as_deref(),
+                                    &title,
+                                    &locations,
+                                );
                             }
                         }
                         _ => {}
@@ -6699,7 +7623,17 @@ async fn send_prompt_inner(
                     kind,
                     command,
                     output,
+                    locations,
                 } => {
+                    if let Ok(mut tracker) = turn_mutation_tracker_cb.lock() {
+                        tracker.record_tool_call(
+                            &tool_call_id,
+                            kind.as_deref(),
+                            name.as_deref(),
+                            &title,
+                            &locations,
+                        );
+                    }
                     let mut effective_status = if status.trim().is_empty() {
                         "pending".to_string()
                     } else {
@@ -6924,6 +7858,9 @@ async fn send_prompt_inner(
                     state,
                     output,
                 } => {
+                    if let Ok(mut tracker) = turn_mutation_tracker_cb.lock() {
+                        tracker.record_broad_mutation();
+                    }
                     let subagent = if let Ok(mut list) = turn_subagents_cb.lock() {
                         let is_new = !list.iter().any(|s| s.session_id == session_id);
                         let sub = apply_subagent_update(
@@ -7171,6 +8108,9 @@ async fn send_prompt_inner(
         .stop_reason
         .unwrap_or_else(|| "end_turn".to_string());
 
+    let was_cancelled = stop_reason.eq_ignore_ascii_case("cancelled")
+        || stop_reason.eq_ignore_ascii_case("canceled");
+
     emit_console(
         sink.as_ref(),
         Some(&acp_manager.session_console_logs),
@@ -7180,7 +8120,7 @@ async fn send_prompt_inner(
         format!("Turn finished (stopReason: {})", stop_reason),
     );
 
-    if final_content.is_empty() && !compacted_this_turn {
+    if final_content.is_empty() && !compacted_this_turn && !was_cancelled {
         emit_event(
             sink.as_ref(),
             "prompt-update",
@@ -7346,7 +8286,7 @@ async fn send_prompt_inner(
         }
     }
 
-    let turn_terminal_status = if stop_reason.eq_ignore_ascii_case("cancelled") {
+    let turn_terminal_status = if was_cancelled {
         "cancelled"
     } else {
         "completed"
@@ -7357,6 +8297,30 @@ async fn send_prompt_inner(
         .unwrap_or_default();
     finalize_turn_tool_calls(&mut recorded_calls, turn_terminal_status);
     persist_turn_tool_calls(db, &session_id, &recorded_calls).await;
+    if recorded_calls
+        .iter()
+        .any(|c| is_ask_question_tool_call(c) && is_non_terminal_tool_or_subagent_status(&c.status))
+    {
+        let project_id: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT project_id FROM sessions WHERE id = ?",
+        )
+        .bind(&session_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .flatten();
+        crate::notifications::emit_inbox_updated(
+            sink.as_ref(),
+            "question_asked",
+            project_id.as_deref(),
+            Some(&session_id),
+        );
+        if let Some(ref pid) = project_id {
+            crate::activity::emit_project_activity_updated(db, acp_manager, sink.as_ref(), pid)
+                .await;
+        }
+    }
     let recorded_plan = turn_plan
         .lock()
         .map(|g| g.clone())
@@ -7390,7 +8354,7 @@ async fn send_prompt_inner(
         let should_try_auto_retain = mem_cfg.auto_retain
             && helix_memory_active
             && !is_slash
-            && !stop_reason.eq_ignore_ascii_case("cancelled")
+            && !was_cancelled
             && !is_teamwork_worker_session
             && crate::memory::is_substantive_turn(&original_content, &final_content)
             && mem_target
@@ -7468,8 +8432,14 @@ async fn send_prompt_inner(
     }
 
     if let Some(snapshot) = pre_snapshot.as_ref() {
-        let changes = compute_turn_file_changes(snapshot);
-        persist_turn_file_changes(db, &session_id, changes).await;
+        let scope = turn_mutation_tracker
+            .lock()
+            .map(|t| t.file_change_scope())
+            .unwrap_or(TurnFileChangeScope::FullWorkspace);
+        if scope != TurnFileChangeScope::None {
+            let changes = compute_turn_file_changes_scoped(snapshot, &scope);
+            persist_turn_file_changes(db, &session_id, changes).await;
+        }
     }
 
     if had_default_title {
@@ -7514,7 +8484,9 @@ async fn send_prompt_inner(
         },
     );
 
-    Ok(())
+    Ok(TurnCompletion {
+        cancelled: was_cancelled,
+    })
 }
 
 pub fn is_default_session_title(title: &str) -> bool {
@@ -8060,6 +9032,146 @@ pub async fn cancel_agent_auth(
     acp_manager.auth_manager.cancel_flow(&flow_id, sink).await
 }
 
+/// Directories that are skipped during recursive workspace scans (e.g. search /
+/// @-mention autocomplete) and displayed dimmed in the lazy folder tree so they
+/// are still accessible on demand without slowing down initial scans.
+pub const IGNORED_WORKSPACE_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    "dist",
+    ".next",
+    "build",
+    "__pycache__",
+    ".venv",
+    "vendor",
+    ".turbo",
+    ".cache",
+];
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDirectoryEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub is_ignored: bool,
+}
+
+fn sanitize_workspace_relative_dir(relative_path: Option<&str>) -> Result<std::path::PathBuf, String> {
+    let raw = relative_path
+        .map(str::trim)
+        .unwrap_or("")
+        .replace('\\', "/");
+    let trimmed = raw.trim_matches('/');
+    if trimmed.is_empty() {
+        return Ok(std::path::PathBuf::new());
+    }
+    if raw.starts_with('/') || (trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':') {
+        return Err("Path is outside the workspace directory".to_string());
+    }
+    let mut clean = std::path::PathBuf::new();
+    for comp in std::path::Path::new(trimmed).components() {
+        match comp {
+            std::path::Component::Normal(part) => clean.push(part),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => {
+                return Err("Path is outside the workspace directory".to_string());
+            }
+        }
+    }
+    Ok(clean)
+}
+
+/// Lists only the immediate children (depth 1) of `working_dir` or a relative
+/// subdirectory within it. Follows symlinked directories/files (marking them
+/// with `is_symlink: true` while skipping broken symlinks) without recursing,
+/// so symlink loops cannot occur and large subdirectories do not slow down
+/// listing. Ignored build/VCS directories are included with `is_ignored: true`
+/// so the UI can render them dimmed and expand them only on demand.
+pub fn list_workspace_directory_entries(
+    working_dir: &str,
+    relative_path: Option<&str>,
+) -> Result<Vec<WorkspaceDirectoryEntry>, String> {
+    let root = std::path::PathBuf::from(working_dir);
+    if !root.is_dir() {
+        return Err(format!("Workspace directory does not exist: {}", working_dir));
+    }
+
+    let clean_rel = sanitize_workspace_relative_dir(relative_path)?;
+    let target_dir = if clean_rel.as_os_str().is_empty() {
+        root.clone()
+    } else {
+        root.join(&clean_rel)
+    };
+
+    let target_meta = std::fs::metadata(&target_dir)
+        .map_err(|e| format!("Failed to read directory: {}", e))?;
+    if !target_meta.is_dir() {
+        return Err("Requested path is not a directory".to_string());
+    }
+
+    let read_dir = std::fs::read_dir(&target_dir)
+        .map_err(|e| format!("Failed to list directory: {}", e))?;
+
+    let rel_prefix = if clean_rel.as_os_str().is_empty() {
+        String::new()
+    } else {
+        clean_rel.to_string_lossy().replace('\\', "/")
+    };
+
+    let mut entries = Vec::new();
+    for entry in read_dir.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.is_empty() {
+            continue;
+        }
+        let Ok(raw_ft) = entry.file_type() else {
+            continue;
+        };
+        let is_symlink = raw_ft.is_symlink();
+        let (is_dir, is_file) = if is_symlink {
+            match std::fs::metadata(entry.path()) {
+                Ok(meta) => (meta.is_dir(), meta.is_file()),
+                Err(_) => continue, // Skip broken symlinks
+            }
+        } else {
+            (raw_ft.is_dir(), raw_ft.is_file())
+        };
+
+        if !is_dir && !is_file {
+            continue;
+        }
+
+        let entry_rel_path = if rel_prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{}/{}", rel_prefix, name)
+        };
+        let is_ignored = is_dir && IGNORED_WORKSPACE_DIRS.contains(&name.as_str());
+
+        entries.push(WorkspaceDirectoryEntry {
+            name,
+            path: entry_rel_path,
+            is_dir,
+            is_symlink,
+            is_ignored,
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    Ok(entries)
+}
+
 pub fn list_workspace_files(
     working_dir: &str,
     query_str: Option<&str>,
@@ -8079,8 +9191,6 @@ pub fn list_workspace_files(
         "__pycache__",
         ".venv",
     ];
-    const MAX_VISITED: usize = 2000;
-
     let root = std::path::PathBuf::from(working_dir);
     if !root.is_dir() {
         return Vec::new();
@@ -8089,20 +9199,25 @@ pub fn list_workspace_files(
     let needle = query_str
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
+    let max_visited: usize = if needle.is_some() { 10_000 } else { 2_000 };
 
-    let mut stack: Vec<std::path::PathBuf> = vec![root.clone()];
+    // Use breadth-first traversal so one large subfolder does not starve
+    // sibling top-level folders before hitting `limit` or `max_visited`.
+    let mut queue: std::collections::VecDeque<std::path::PathBuf> =
+        std::collections::VecDeque::from([root.clone()]);
     let mut results = Vec::new();
     let mut visited = 0usize;
 
-    while let Some(dir) = stack.pop() {
-        if results.len() >= limit || visited >= MAX_VISITED {
+    while let Some(dir) = queue.pop_front() {
+        if results.len() >= limit || visited >= max_visited {
             break;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
+        let mut subdirs = Vec::new();
         for entry in entries.flatten() {
-            if results.len() >= limit || visited >= MAX_VISITED {
+            if results.len() >= limit || visited >= max_visited {
                 break;
             }
             visited += 1;
@@ -8112,14 +9227,14 @@ pub fn list_workspace_files(
             };
             if file_type.is_dir() {
                 // file_type() does not follow symlinks, so symlinked directories
-                // are not traversed and traversal cannot loop.
+                // are not traversed recursively and traversal cannot loop.
                 let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                     continue;
                 };
                 if IGNORED_DIRS.contains(&name) {
                     continue;
                 }
-                stack.push(path);
+                subdirs.push(path);
             } else if file_type.is_file() {
                 // Only regular files are listed. Symlinks (to directories or
                 // broken) are intentionally excluded so they are not mistaken for
@@ -8136,6 +9251,8 @@ pub fn list_workspace_files(
                 }
             }
         }
+        subdirs.sort();
+        queue.extend(subdirs);
     }
 
     results.sort();
@@ -8145,6 +9262,56 @@ pub fn list_workspace_files(
 
 pub fn list_directory_workspace_files(dir: &str, query_str: Option<&str>) -> Vec<String> {
     list_workspace_files(dir, query_str, 200)
+}
+
+pub async fn list_session_workspace_directory(
+    db: &Db,
+    session_id: String,
+    relative_path: Option<String>,
+) -> Result<Vec<WorkspaceDirectoryEntry>, String> {
+    let session = fetch_session(db, &session_id).await?;
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let agent_config = match session.agent_connection_id.as_deref() {
+        Some(aid) => fetch_agent_connection(db, aid)
+            .await
+            .map(|a| a.config)
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
+    tokio::task::spawn_blocking(move || {
+        list_workspace_directory_entries(&cwd, relative_path.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Failed to list workspace directory: {}", e))?
+}
+
+pub async fn list_session_workspace_directory_with_manager(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    relative_path: Option<String>,
+) -> Result<Vec<WorkspaceDirectoryEntry>, String> {
+    let session = fetch_session(db, &session_id).await?;
+    if session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
+        return crate::worker::remote_session::list_remote_session_workspace_directory(
+            db,
+            acp_manager,
+            &session,
+            relative_path,
+        )
+        .await;
+    }
+    list_session_workspace_directory(db, session_id, relative_path).await
 }
 
 pub async fn list_session_workspace_files(
@@ -9244,6 +10411,13 @@ pub fn resolve_workspace_path_at(
     let root = std::fs::canonicalize(working_dir)
         .map_err(|e| format!("Failed to resolve workspace directory: {}", e))?;
     let req_p = std::path::PathBuf::from(&norm_req);
+    let is_lexical_workspace_child = !req_p.is_absolute()
+        && req_p.components().all(|c| {
+            matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        });
     let mut candidate = if req_p.is_absolute() {
         req_p
     } else {
@@ -9280,6 +10454,7 @@ pub fn resolve_workspace_path_at(
         .map_err(|e| format!("Failed to resolve '{}': {}", norm_req, e))?;
 
     if !canonical.starts_with(&root)
+        && !is_lexical_workspace_child
         && !is_allowed_external_image_path(&canonical)
         && !is_allowed_teamwork_artifact_path(&canonical)
         && !is_allowed_agent_artifact_path(&canonical)
@@ -10570,6 +11745,609 @@ pub fn compute_turn_file_changes(snapshot: &WorkspaceSnapshot) -> Vec<FileChange
     }
 
     results
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolMutationClass {
+    /// Pure read/search/think/question tool that cannot mutate workspace files.
+    ReadOnly,
+    /// File-scoped mutating tool (edit/write/delete/move/patch/create).
+    FileMutating,
+    /// Shell/terminal execution, subagent delegation, or unknown tool that may
+    /// mutate arbitrary files in the workspace.
+    BroadlyMutating,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnFileChangeScope {
+    /// Zero potentially mutating tool activity occurred during the turn.
+    None,
+    /// Only file-mutating tools ran and every one had extractable target paths.
+    ScopedPaths(Vec<String>),
+    /// Shell/terminal, subagent, unknown tool, or pathless file-mutating tool ran.
+    FullWorkspace,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TrackedTurnToolCall {
+    pub tool_call_id: String,
+    pub kind: Option<String>,
+    pub name: Option<String>,
+    pub title: String,
+    pub locations: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TurnMutationTracker {
+    tool_calls: Vec<TrackedTurnToolCall>,
+    fs_write_paths: Vec<String>,
+    had_broad_mutation: bool,
+}
+
+impl TurnMutationTracker {
+    pub fn record_tool_call(
+        &mut self,
+        tool_call_id: &str,
+        kind: Option<&str>,
+        name: Option<&str>,
+        title: &str,
+        locations: &[String],
+    ) {
+        if !tool_call_id.is_empty() {
+            if let Some(existing) = self
+                .tool_calls
+                .iter_mut()
+                .find(|c| c.tool_call_id == tool_call_id)
+            {
+                if let Some(k) = kind.map(str::trim).filter(|s| !s.is_empty()) {
+                    existing.kind = Some(k.to_string());
+                }
+                if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+                    existing.name = Some(n.to_string());
+                }
+                let trimmed_title = title.trim();
+                if (!trimmed_title.is_empty() && trimmed_title != "Tool call")
+                    || existing.title.is_empty()
+                {
+                    existing.title = title.to_string();
+                }
+                for loc in locations {
+                    let trimmed = loc.trim();
+                    if !trimmed.is_empty() && !existing.locations.iter().any(|p| p == trimmed) {
+                        existing.locations.push(trimmed.to_string());
+                    }
+                }
+                return;
+            }
+        }
+
+        let mut deduped = Vec::new();
+        for loc in locations {
+            let trimmed = loc.trim();
+            if !trimmed.is_empty() && !deduped.iter().any(|p| p == trimmed) {
+                deduped.push(trimmed.to_string());
+            }
+        }
+
+        self.tool_calls.push(TrackedTurnToolCall {
+            tool_call_id: tool_call_id.to_string(),
+            kind: kind
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+            name: name
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+            title: title.to_string(),
+            locations: deduped,
+        });
+    }
+
+    pub fn record_fs_write(&mut self, path: Option<&str>) {
+        if let Some(p) = path.map(str::trim).filter(|s| !s.is_empty()) {
+            if !self.fs_write_paths.iter().any(|existing| existing == p) {
+                self.fs_write_paths.push(p.to_string());
+            }
+        } else {
+            self.had_broad_mutation = true;
+        }
+    }
+
+    pub fn record_broad_mutation(&mut self) {
+        self.had_broad_mutation = true;
+    }
+
+    pub fn file_change_scope(&self) -> TurnFileChangeScope {
+        if self.had_broad_mutation {
+            return TurnFileChangeScope::FullWorkspace;
+        }
+
+        let mut touched_paths = self.fs_write_paths.clone();
+        let mut had_file_mutation = !self.fs_write_paths.is_empty();
+
+        for tc in &self.tool_calls {
+            match classify_tool_call_mutation(tc.kind.as_deref(), tc.name.as_deref(), &tc.title) {
+                ToolMutationClass::ReadOnly => {}
+                ToolMutationClass::BroadlyMutating => {
+                    return TurnFileChangeScope::FullWorkspace;
+                }
+                ToolMutationClass::FileMutating => {
+                    had_file_mutation = true;
+                    if tc.locations.is_empty() {
+                        return TurnFileChangeScope::FullWorkspace;
+                    }
+                    for loc in &tc.locations {
+                        if !touched_paths.iter().any(|p| p == loc) {
+                            touched_paths.push(loc.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        if !had_file_mutation {
+            TurnFileChangeScope::None
+        } else {
+            TurnFileChangeScope::ScopedPaths(touched_paths)
+        }
+    }
+}
+
+pub fn classify_tool_call_mutation(
+    kind: Option<&str>,
+    name: Option<&str>,
+    title: &str,
+) -> ToolMutationClass {
+    if let Some(k) = kind.map(|s| s.trim().to_ascii_lowercase()) {
+        match k.as_str() {
+            "read" | "search" | "fetch" | "think" | "switch_mode" => {
+                return ToolMutationClass::ReadOnly;
+            }
+            "edit" | "write" | "delete" | "move" | "create" | "patch" | "rename" => {
+                return ToolMutationClass::FileMutating;
+            }
+            "execute" | "terminal" | "shell" | "command" | "bash" => {
+                return ToolMutationClass::BroadlyMutating;
+            }
+            _ => {}
+        }
+    }
+
+    let name_trimmed = name.map(str::trim).filter(|s| !s.is_empty());
+    let from_title = name_trimmed.is_none();
+    let identifier = name_trimmed.unwrap_or_else(|| title.trim());
+    let low = identifier.to_ascii_lowercase();
+    if low.is_empty() || low == "tool call" || low == "tool" {
+        return ToolMutationClass::BroadlyMutating;
+    }
+
+    // 1. Shell / terminal / subagent / broadly-mutating tools
+    if matches!(
+        low.as_str(),
+        "execute"
+            | "exec"
+            | "shell"
+            | "bash"
+            | "sh"
+            | "zsh"
+            | "fish"
+            | "cmd"
+            | "powershell"
+            | "pwsh"
+            | "terminal"
+            | "run_command"
+            | "run_shell_command"
+            | "run_terminal_command"
+            | "run_terminal_cmd"
+            | "exec_command"
+            | "write_stdin"
+            | "command"
+            | "subagent"
+            | "invoke_subagent"
+            | "task"
+            | "delegate"
+            | "swarm"
+            | "worker_dispatch"
+    ) || low.starts_with("run_")
+        || low.starts_with("exec_")
+        || low.starts_with("terminal/")
+        || low.starts_with("bash ")
+        || low.starts_with("shell ")
+        || low.starts_with("run ")
+        || low.contains("run_command")
+        || low.contains("shell_command")
+        || low.contains("terminal_command")
+        || low.contains("powershell")
+    {
+        return ToolMutationClass::BroadlyMutating;
+    }
+
+    // 2. File-mutating tools
+    if matches!(
+        low.as_str(),
+        "edit"
+            | "write"
+            | "create"
+            | "delete"
+            | "remove"
+            | "move"
+            | "rename"
+            | "patch"
+            | "multiedit"
+            | "multi_edit"
+            | "str_replace"
+            | "str_replace_editor"
+            | "str_replace_based_edit_tool"
+            | "apply_patch"
+            | "apply_diff"
+            | "notebook_edit"
+            | "notebookedit"
+            | "fs/write_text_file"
+            | "write_text_file"
+            | "write_file"
+            | "write_to_file"
+            | "edit_file"
+            | "create_file"
+            | "create_text_file"
+            | "save_file"
+            | "delete_file"
+            | "remove_file"
+            | "rm_file"
+            | "move_file"
+            | "rename_file"
+            | "patch_file"
+            | "update_file"
+            | "modify_file"
+            | "insert_text"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+            | "write_file_content"
+    ) || low.contains("write_file")
+        || low.contains("write_to_file")
+        || low.contains("write_text_file")
+        || low.contains("edit_file")
+        || low.contains("create_file")
+        || low.contains("delete_file")
+        || low.contains("remove_file")
+        || low.contains("move_file")
+        || low.contains("rename_file")
+        || low.contains("patch_file")
+        || low.contains("apply_patch")
+        || low.contains("replace_file")
+        || low.contains("str_replace")
+        || low.contains("notebook_edit")
+        || (from_title
+            && (low.starts_with("edit ")
+                || low.starts_with("write ")
+                || low.starts_with("create ")
+                || low.starts_with("delete ")
+                || low.starts_with("remove ")
+                || low.starts_with("move ")
+                || low.starts_with("rename ")
+                || low.starts_with("patch ")
+                || low.starts_with("update ")))
+    {
+        return ToolMutationClass::FileMutating;
+    }
+
+    // 3. Read-only tools
+    if matches!(
+        low.as_str(),
+        "read"
+            | "search"
+            | "fetch"
+            | "think"
+            | "thought"
+            | "glob"
+            | "grep"
+            | "rg"
+            | "ripgrep"
+            | "ls"
+            | "dir"
+            | "tree"
+            | "cat"
+            | "find"
+            | "list"
+            | "view"
+            | "ask_question"
+            | "ask_user"
+            | "ask_user_question"
+            | "question"
+            | "request_user_input"
+            | "fs/read_text_file"
+            | "read_text_file"
+            | "web_search"
+            | "web_fetch"
+            | "search_web"
+            | "fetch_url"
+            | "todo_read"
+            | "todoread"
+            | "update_plan"
+            | "update_steps"
+            | "memory_recall"
+            | "memory_list"
+            | "pr_list"
+            | "pr_get"
+            | "pr_diff"
+            | "issue_list"
+            | "issue_get"
+            | "git_status"
+            | "git_diff"
+            | "git_log"
+            | "git_show"
+            | "git_branch"
+    ) || low.starts_with("read_")
+        || low.starts_with("read ")
+        || low.starts_with("list_")
+        || low.starts_with("list ")
+        || low.starts_with("find_")
+        || low.starts_with("find ")
+        || low.starts_with("search_")
+        || low.starts_with("search ")
+        || low.starts_with("grep")
+        || low.starts_with("glob")
+        || low.starts_with("get_")
+        || low.starts_with("view_")
+        || low.starts_with("view ")
+        || low.starts_with("fetch_")
+        || low.starts_with("fetch ")
+        || low.starts_with("think")
+        || low.starts_with("ask_")
+        || low.starts_with("ask ")
+        || low.contains("read_file")
+        || low.contains("read_text_file")
+        || low.contains("list_dir")
+        || low.contains("list_files")
+        || low.contains("find_files")
+        || low.contains("search_files")
+        || low.contains("search_code")
+        || low.contains("view_file")
+    {
+        return ToolMutationClass::ReadOnly;
+    }
+
+    // 4. Unknown tools default to BroadlyMutating so legitimate edits are never lost.
+    ToolMutationClass::BroadlyMutating
+}
+
+fn has_windows_drive_prefix(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
+fn is_absolute_normalized_path(s: &str) -> bool {
+    s.starts_with('/') || has_windows_drive_prefix(s)
+}
+
+fn normalize_lexical_path(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/");
+    if let Some(rest) = s.strip_prefix("file://") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3 && bytes[0] == b'/' && bytes[2] == b':' && bytes[1].is_ascii_alphabetic()
+        {
+            s = rest[1..].to_string();
+        } else {
+            s = rest.to_string();
+        }
+    }
+    if let Some(rest) = s.strip_prefix("//?/").or_else(|| s.strip_prefix("//./")) {
+        s = rest.to_string();
+    }
+
+    let (prefix, rest): (String, &str) = if has_windows_drive_prefix(&s) {
+        let drive = s[..2].to_ascii_uppercase();
+        let after = s[2..].trim_start_matches('/');
+        (format!("{}/", drive), after)
+    } else if let Some(after) = s.strip_prefix('/') {
+        ("/".to_string(), after)
+    } else {
+        (String::new(), s.as_str())
+    };
+
+    let is_abs = !prefix.is_empty();
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in rest.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if let Some(&top) = stack.last() {
+                if top != ".." {
+                    stack.pop();
+                    continue;
+                }
+            }
+            if !is_abs {
+                stack.push("..");
+            }
+        } else {
+            stack.push(seg);
+        }
+    }
+
+    if prefix.is_empty() {
+        stack.join("/")
+    } else if stack.is_empty() {
+        prefix
+    } else {
+        format!("{}{}", prefix, stack.join("/"))
+    }
+}
+
+fn strip_root_prefix(abs_norm: &str, root_norm: &str) -> Option<String> {
+    let root_trimmed = if root_norm.len() > 1 && !root_norm.ends_with(":/") {
+        root_norm.trim_end_matches('/')
+    } else {
+        root_norm
+    };
+    if root_trimmed.is_empty() {
+        return None;
+    }
+
+    let case_insensitive =
+        cfg!(windows) || (has_windows_drive_prefix(abs_norm) && has_windows_drive_prefix(root_trimmed));
+
+    let prefix_matches = if case_insensitive {
+        abs_norm
+            .to_ascii_lowercase()
+            .starts_with(&root_trimmed.to_ascii_lowercase())
+    } else {
+        abs_norm.starts_with(root_trimmed)
+    };
+
+    if !prefix_matches {
+        return None;
+    }
+
+    let remainder = &abs_norm[root_trimmed.len()..];
+    if remainder.is_empty() {
+        return None;
+    }
+    let rel = if root_trimmed.ends_with('/') {
+        remainder
+    } else if let Some(after_slash) = remainder.strip_prefix('/') {
+        after_slash
+    } else {
+        return None;
+    };
+
+    let rel = rel.trim_start_matches('/');
+    if rel.is_empty() {
+        None
+    } else {
+        Some(rel.to_string())
+    }
+}
+
+fn canonicalize_best_effort(raw: &str) -> Option<String> {
+    let p = std::path::Path::new(raw);
+    if let Ok(canon) = std::fs::canonicalize(p) {
+        return Some(normalize_lexical_path(&canon.to_string_lossy()));
+    }
+    let parent = p.parent()?;
+    let file_name = p.file_name()?;
+    let canon_parent = std::fs::canonicalize(parent).ok()?;
+    Some(normalize_lexical_path(
+        &canon_parent.join(file_name).to_string_lossy(),
+    ))
+}
+
+pub fn normalize_touched_paths_for_snapshot(
+    raw_paths: &[String],
+    snapshot: &WorkspaceSnapshot,
+) -> Vec<String> {
+    let repo_root_norm = normalize_lexical_path(&snapshot.repo_root);
+    let working_dir_norm = normalize_lexical_path(&snapshot.working_dir);
+    let repo_root_canon = std::fs::canonicalize(&snapshot.repo_root)
+        .ok()
+        .map(|p| normalize_lexical_path(&p.to_string_lossy()));
+
+    let mut out = Vec::new();
+    let mut push_unique = |rel: String| {
+        let cleaned = rel.trim_start_matches("./").trim_start_matches('/').to_string();
+        if cleaned.is_empty() || cleaned == ".." || cleaned.starts_with("../") {
+            return;
+        }
+        if !out.iter().any(|existing: &String| existing == &cleaned) {
+            out.push(cleaned);
+        }
+    };
+
+    for raw in raw_paths {
+        let raw_norm = normalize_lexical_path(raw);
+        if raw_norm.is_empty() {
+            continue;
+        }
+
+        if is_absolute_normalized_path(&raw_norm) {
+            if let Some(rel) = strip_root_prefix(&raw_norm, &repo_root_norm) {
+                push_unique(rel);
+                continue;
+            }
+            if let Some(ref root_canon) = repo_root_canon {
+                if let Some(raw_canon) = canonicalize_best_effort(raw) {
+                    if let Some(rel) = strip_root_prefix(&raw_canon, root_canon) {
+                        push_unique(rel);
+                        continue;
+                    }
+                }
+            }
+            // Absolute path outside repo_root: do not include.
+            continue;
+        }
+
+        // Relative path: resolve relative to working_dir first.
+        if !working_dir_norm.is_empty() {
+            let joined = format!("{}/{}", working_dir_norm.trim_end_matches('/'), raw_norm);
+            let resolved = normalize_lexical_path(&joined);
+            if let Some(rel) = strip_root_prefix(&resolved, &repo_root_norm) {
+                push_unique(rel);
+            } else if let Some(ref root_canon) = repo_root_canon {
+                if let Some(canon_resolved) = canonicalize_best_effort(&resolved) {
+                    if let Some(rel) = strip_root_prefix(&canon_resolved, root_canon) {
+                        push_unique(rel);
+                    }
+                }
+            }
+        }
+
+        // Also allow repo-root-relative paths (e.g., from git/apply_patch tools when working_dir != repo_root).
+        if !raw_norm.starts_with("..") {
+            push_unique(raw_norm);
+        }
+    }
+
+    out
+}
+
+fn path_matches_touched_set(entry_path: &str, normalized_touched: &[String]) -> bool {
+    let entry_norm = normalize_lexical_path(entry_path);
+    if entry_norm.is_empty() {
+        return false;
+    }
+    let entry_cmp = if cfg!(windows) {
+        entry_norm.to_ascii_lowercase()
+    } else {
+        entry_norm
+    };
+    for touched in normalized_touched {
+        let touched_cmp = if cfg!(windows) {
+            touched.to_ascii_lowercase()
+        } else {
+            touched.clone()
+        };
+        if entry_cmp == touched_cmp {
+            return true;
+        }
+        if entry_cmp.len() > touched_cmp.len()
+            && entry_cmp.starts_with(&touched_cmp)
+            && entry_cmp.as_bytes()[touched_cmp.len()] == b'/'
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn compute_turn_file_changes_scoped(
+    snapshot: &WorkspaceSnapshot,
+    scope: &TurnFileChangeScope,
+) -> Vec<FileChangeEntry> {
+    match scope {
+        TurnFileChangeScope::None => Vec::new(),
+        TurnFileChangeScope::FullWorkspace => compute_turn_file_changes(snapshot),
+        TurnFileChangeScope::ScopedPaths(raw_paths) => {
+            let normalized = normalize_touched_paths_for_snapshot(raw_paths, snapshot);
+            if normalized.is_empty() {
+                return Vec::new();
+            }
+            compute_turn_file_changes(snapshot)
+                .into_iter()
+                .filter(|entry| path_matches_touched_set(&entry.path, &normalized))
+                .collect()
+        }
+    }
 }
 
 pub fn get_directory_git_diff(dir: &str) -> Result<Vec<FileChangeEntry>, String> {
@@ -13819,7 +15597,8 @@ pub async fn resolve_app_control_mcp_descriptor(
     supports_mcp_http: bool,
 ) -> Option<Value> {
     let app_ctrl_cfg = crate::app_control::load_app_control_config(db).await;
-    if !app_ctrl_cfg.enabled {
+    let is_dispatcher = crate::connectors::is_dispatcher_session(db, session_id).await;
+    if !app_ctrl_cfg.enabled && !is_dispatcher {
         return None;
     }
 
@@ -13912,6 +15691,39 @@ pub async fn resolve_secrets_mcp_descriptor(
         Some(crate::mcp_proxy::build_internal_mcp_descriptor(
             "helix-secrets",
             &srv.url_for_context(project_id, Some(session_id)),
+            supports_mcp_http,
+        ))
+    } else {
+        None
+    }
+}
+
+pub async fn resolve_notifications_mcp_descriptor(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    project_id: Option<&str>,
+    session_id: &str,
+    sink: Option<&Arc<dyn EventSink>>,
+    supports_mcp_http: bool,
+) -> Option<Value> {
+    let mut nmcp_guard = acp_manager.notifications_mcp.lock().await;
+    if nmcp_guard.is_none() {
+        if let Ok(srv) = crate::notifications::mcp::NotificationsMcpServer::start(
+            db.clone(),
+            Arc::downgrade(acp_manager),
+            sink.cloned(),
+        )
+        .await
+        {
+            *nmcp_guard = Some(srv);
+        }
+    }
+    if let Some(ref srv) = *nmcp_guard {
+        srv.set_event_sink(sink.cloned()).await;
+        Some(crate::mcp_proxy::build_internal_mcp_descriptor_with_bearer(
+            "helix-notifications",
+            &srv.url_for_context(project_id, Some(session_id)),
+            Some(srv.bearer_token()),
             supports_mcp_http,
         ))
     } else {
@@ -14727,8 +16539,12 @@ pub async fn list_secrets(
     let metas = secret_store.list_secrets(db).await?;
     let agents = list_agent_connections(db).await.unwrap_or_default();
     let mcps = list_mcp_servers(db).await.unwrap_or_default();
+    let connectors = crate::connectors::list_connectors(db)
+        .await
+        .unwrap_or_default();
 
     let mut usage: HashMap<String, Vec<String>> = HashMap::new();
+    let mut usage_by_id: HashMap<String, Vec<String>> = HashMap::new();
     for agent in agents {
         for r in crate::secrets::extract_secret_refs(&agent.config) {
             usage
@@ -14745,13 +16561,36 @@ pub async fn list_secrets(
                 .push(format!("MCP: {}", mcp.name));
         }
     }
+    for conn in connectors {
+        if let Some(ref secret_ref) = conn.token_secret_id {
+            let trimmed = secret_ref.trim();
+            if !trimmed.is_empty() {
+                let label = format!("Connector: {}", conn.name);
+                usage_by_id
+                    .entry(trimmed.to_string())
+                    .or_default()
+                    .push(label.clone());
+                usage
+                    .entry(trimmed.to_ascii_lowercase())
+                    .or_default()
+                    .push(label);
+            }
+        }
+    }
 
     Ok(metas
         .into_iter()
         .map(|m| {
-            let used_by = usage
+            let mut used_by = usage
                 .remove(&m.name.to_ascii_lowercase())
                 .unwrap_or_default();
+            if let Some(id_refs) = usage_by_id.remove(&m.id) {
+                for r in id_refs {
+                    if !used_by.contains(&r) {
+                        used_by.push(r);
+                    }
+                }
+            }
             SecretSummary {
                 id: m.id,
                 name: m.name,
@@ -16059,6 +17898,32 @@ pub async fn list_issues(
         .map_err(|e| e.message)
 }
 
+pub async fn list_all_issues(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    filter: Option<crate::source_control::CrossProjectIssueFilter>,
+    force_refresh: Option<bool>,
+) -> Result<crate::source_control::CrossProjectIssuePage, String> {
+    acp_manager
+        .source_control
+        .list_all_issues_with_refresh(
+            db,
+            &acp_manager.secret_store,
+            &filter.unwrap_or_default(),
+            force_refresh.unwrap_or(false),
+        )
+        .await
+        .map_err(|e| e.message)
+}
+
+pub async fn list_sessions_for_issue(
+    db: &Db,
+    project_id: String,
+    issue_key: String,
+) -> Result<Vec<crate::models::Session>, String> {
+    crate::source_control::list_sessions_for_issue(db, &project_id, &issue_key).await
+}
+
 pub async fn get_issue(
     db: &Db,
     acp_manager: &AcpSessionManager,
@@ -16410,6 +18275,50 @@ pub async fn update_pr_filter_preset(
 
 pub async fn delete_pr_filter_preset(db: &Db, id: String) -> Result<(), String> {
     crate::db::delete_pr_filter_preset(db, &id).await
+}
+
+// Issue Filter View State & Saved Presets
+pub async fn get_issue_view_state(
+    db: &Db,
+    scope_key: String,
+) -> Result<Option<crate::models::IssueViewState>, String> {
+    crate::db::get_issue_view_state(db, &scope_key).await
+}
+
+pub async fn save_issue_view_state(
+    db: &Db,
+    scope_key: String,
+    filters: crate::models::IssueFilterState,
+    active_preset_id: Option<String>,
+) -> Result<crate::models::IssueViewState, String> {
+    crate::db::save_issue_view_state(db, &scope_key, filters, active_preset_id).await
+}
+
+pub async fn list_issue_filter_presets(
+    db: &Db,
+) -> Result<Vec<crate::models::IssueFilterPreset>, String> {
+    crate::db::list_issue_filter_presets(db).await
+}
+
+pub async fn create_issue_filter_preset(
+    db: &Db,
+    name: String,
+    filters: crate::models::IssueFilterState,
+) -> Result<crate::models::IssueFilterPreset, String> {
+    crate::db::create_issue_filter_preset(db, &name, filters).await
+}
+
+pub async fn update_issue_filter_preset(
+    db: &Db,
+    id: String,
+    name: String,
+    filters: crate::models::IssueFilterState,
+) -> Result<crate::models::IssueFilterPreset, String> {
+    crate::db::update_issue_filter_preset(db, &id, &name, filters).await
+}
+
+pub async fn delete_issue_filter_preset(db: &Db, id: String) -> Result<(), String> {
+    crate::db::delete_issue_filter_preset(db, &id).await
 }
 
 // Voice (Local STT)

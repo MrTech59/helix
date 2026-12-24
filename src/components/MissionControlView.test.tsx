@@ -1,0 +1,973 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import MissionControlView from "./MissionControlView";
+import { projectMonogram } from "./ProjectSidebar";
+import {
+  DISMISSED_ACTION_ITEMS_KEY,
+  saveDismissedActionItemIds,
+} from "./ActionNeededCard";
+import * as api from "../api";
+import type {
+  CrossProjectQueuedTask,
+  Project,
+  ProjectActivitySummary,
+  TaskDiffDetail,
+} from "../types";
+
+vi.mock("../api", () => ({
+  getProjectActivityRollup: vi.fn(),
+  listAllQueuedTasks: vi.fn(),
+  getGlobalTaskQueueState: vi.fn(),
+  pauseAllTaskQueues: vi.fn(),
+  resumeAllTaskQueues: vi.fn(),
+  respondPermission: vi.fn(),
+  resolvePermissionAction: vi.fn(),
+  listActionNeededItems: vi.fn(),
+  answerSessionQuestion: vi.fn(),
+  replyToNotification: vi.fn(),
+  dismissNotification: vi.fn(),
+  snoozeSession: vi.fn(),
+  retryTeamworkTask: vi.fn(),
+  resumeTeamworkRun: vi.fn(),
+  approveQueuedTask: vi.fn(),
+  cancelQueuedTask: vi.fn(),
+  retryQueuedTask: vi.fn(),
+  getQueuedTaskDiff: vi.fn(),
+  updateProjectTaskQueueConfig: vi.fn(),
+  processTaskQueueNow: vi.fn(),
+  createQueuedTask: vi.fn(),
+  onProjectActivityUpdated: vi.fn().mockResolvedValue(() => {}),
+  onGlobalTaskQueueStateUpdated: vi.fn().mockResolvedValue(() => {}),
+  onInboxUpdated: vi.fn().mockResolvedValue(() => {}),
+}));
+
+vi.mock("../backend", () => ({
+  backendListen: vi.fn().mockResolvedValue(() => {}),
+}));
+
+const sampleProjects: Project[] = [
+  {
+    id: "p-attn",
+    name: "Payments",
+    description: "Billing service",
+    instructions: "",
+    working_dir: "C:\\payments",
+    default_agent_connection_id: null,
+    default_config_options: "{}",
+    permission_policy: "ask",
+    lifecycle_status: "active",
+    pinned: true,
+    group_name: "Work",
+    sort_order: 0,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-03T00:00:00Z",
+  },
+  {
+    id: "p-busy",
+    name: "Search",
+    description: "Indexer",
+    instructions: "",
+    working_dir: "C:\\search",
+    default_agent_connection_id: null,
+    default_config_options: "{}",
+    permission_policy: "ask",
+    lifecycle_status: "active",
+    pinned: false,
+    group_name: "Work",
+    sort_order: 1,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-03T00:00:00Z",
+  },
+  {
+    id: "p-idle",
+    name: "Docs",
+    description: "Static docs",
+    instructions: "",
+    working_dir: "C:\\docs",
+    default_agent_connection_id: null,
+    default_config_options: "{}",
+    permission_policy: "ask",
+    lifecycle_status: "active",
+    pinned: false,
+    group_name: "Side",
+    sort_order: 2,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-02T00:00:00Z",
+  },
+  {
+    id: "p-paused",
+    name: "Legacy",
+    description: "Paused service",
+    instructions: "",
+    working_dir: "C:\\legacy",
+    default_agent_connection_id: null,
+    default_config_options: "{}",
+    permission_policy: "ask",
+    lifecycle_status: "paused",
+    pinned: false,
+    group_name: null,
+    sort_order: 3,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+];
+
+const sampleRollup: ProjectActivitySummary[] = [
+  {
+    projectId: "p-attn",
+    lifecycleStatus: "active",
+    pinned: true,
+    groupName: "Work",
+    sortOrder: 0,
+    accentColor: null,
+    runningSessionsCount: 1,
+    runningTasksCount: 0,
+    queuedTasksCount: 2,
+    needsReviewTasksCount: 1,
+    pendingPermissionsCount: 1,
+    needsAttentionCount: 2,
+    lastActivityAt: "2026-01-03T12:00:00Z",
+    autoStart: true,
+    maxConcurrency: 2,
+    healthState: "needs_you",
+    activeSessions: [
+      {
+        sessionId: "s-pay-1",
+        title: "Fix Stripe webhook",
+        isTeamwork: false,
+        hasPendingPermission: true,
+      },
+    ],
+    runningTasks: [],
+    needsReviewTasks: [
+      {
+        taskId: "t-rev-1",
+        title: "Add idempotency key",
+        status: "needs_review",
+        sessionId: "s-pay-2",
+        worktreeBranch: "task/idempotency",
+        prUrl: null,
+      },
+    ],
+    pendingPermissions: [
+      {
+        requestId: "req-1",
+        sessionId: "s-pay-1",
+        projectId: "p-attn",
+        toolName: "run_command",
+        eventPayload: {
+          options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+        },
+      },
+    ],
+  },
+  {
+    projectId: "p-busy",
+    lifecycleStatus: "active",
+    pinned: false,
+    groupName: "Work",
+    sortOrder: 1,
+    accentColor: null,
+    runningSessionsCount: 1,
+    runningTasksCount: 1,
+    queuedTasksCount: 1,
+    needsReviewTasksCount: 0,
+    pendingPermissionsCount: 0,
+    needsAttentionCount: 0,
+    lastActivityAt: "2026-01-03T11:00:00Z",
+    autoStart: false,
+    maxConcurrency: 1,
+    healthState: "busy",
+    activeSessions: [],
+    runningTasks: [
+      {
+        taskId: "t-run-1",
+        title: "Rebuild inverted index",
+        status: "running",
+        sessionId: "s-search-1",
+        worktreeBranch: null,
+        prUrl: null,
+      },
+    ],
+    needsReviewTasks: [],
+    pendingPermissions: [],
+  },
+  {
+    projectId: "p-idle",
+    lifecycleStatus: "active",
+    pinned: false,
+    groupName: "Side",
+    sortOrder: 2,
+    accentColor: null,
+    runningSessionsCount: 0,
+    runningTasksCount: 0,
+    queuedTasksCount: 0,
+    needsReviewTasksCount: 0,
+    pendingPermissionsCount: 0,
+    needsAttentionCount: 0,
+    lastActivityAt: "2026-01-02T09:00:00Z",
+    autoStart: true,
+    maxConcurrency: 1,
+    healthState: "idle",
+    activeSessions: [],
+    runningTasks: [],
+    needsReviewTasks: [],
+    pendingPermissions: [],
+  },
+  {
+    projectId: "p-paused",
+    lifecycleStatus: "paused",
+    pinned: false,
+    groupName: null,
+    sortOrder: 3,
+    accentColor: null,
+    runningSessionsCount: 0,
+    runningTasksCount: 0,
+    queuedTasksCount: 0,
+    needsReviewTasksCount: 0,
+    pendingPermissionsCount: 0,
+    needsAttentionCount: 0,
+    lastActivityAt: "2026-01-01T00:00:00Z",
+    autoStart: true,
+    maxConcurrency: 1,
+    healthState: "paused",
+    activeSessions: [],
+    runningTasks: [],
+    needsReviewTasks: [],
+    pendingPermissions: [],
+  },
+];
+
+const sampleTasks: CrossProjectQueuedTask[] = [
+  {
+    id: "t-rev-1",
+    projectId: "p-attn",
+    projectName: "Payments",
+    projectLifecycleStatus: "active",
+    projectAccentColor: null,
+    title: "Add idempotency key",
+    description: "",
+    prompt: "Add idempotency keys to webhook handler",
+    status: "needs_review",
+    priority: 1,
+    position: 0,
+    executionMode: "prompt",
+    configOptionsJson: "{}",
+    useWorktree: true,
+    worktreeBranch: "task/idempotency",
+    sessionId: "s-pay-2",
+    attemptCount: 1,
+    maxRetries: 1,
+    createdAt: "2026-01-03T10:00:00Z",
+    updatedAt: "2026-01-03T11:30:00Z",
+  },
+  {
+    id: "t-run-1",
+    projectId: "p-busy",
+    projectName: "Search",
+    projectLifecycleStatus: "active",
+    projectAccentColor: null,
+    title: "Rebuild inverted index",
+    description: "",
+    prompt: "Rebuild index",
+    status: "running",
+    priority: 0,
+    position: 1,
+    executionMode: "prompt",
+    configOptionsJson: "{}",
+    useWorktree: false,
+    sessionId: "s-search-1",
+    attemptCount: 1,
+    maxRetries: 1,
+    createdAt: "2026-01-03T10:00:00Z",
+    updatedAt: "2026-01-03T11:00:00Z",
+  },
+];
+
+const sampleDiff: TaskDiffDetail = {
+  taskId: "t-rev-1",
+  branch: "task/idempotency",
+  worktreePath: "C:\\payments\\.wt",
+  summary: {
+    filesChanged: 1,
+    insertions: 12,
+    deletions: 2,
+    branch: "task/idempotency",
+  },
+  files: [
+    {
+      path: "src/webhook.ts",
+      status: "modified",
+      insertions: 12,
+      deletions: 2,
+      patch: "+const key = req.headers['idempotency-key'];",
+    },
+  ],
+};
+
+describe("MissionControlView", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.removeItem("helix_mc_view_mode");
+    localStorage.removeItem(DISMISSED_ACTION_ITEMS_KEY);
+    vi.mocked(api.getProjectActivityRollup).mockResolvedValue(sampleRollup);
+    vi.mocked(api.listAllQueuedTasks).mockResolvedValue(sampleTasks);
+    vi.mocked(api.getGlobalTaskQueueState).mockResolvedValue({
+      globalPaused: false,
+    });
+    vi.mocked(api.pauseAllTaskQueues).mockResolvedValue({ globalPaused: true });
+    vi.mocked(api.resumeAllTaskQueues).mockResolvedValue({
+      globalPaused: false,
+    });
+    vi.mocked(api.respondPermission).mockResolvedValue(undefined);
+    vi.mocked(api.resolvePermissionAction).mockResolvedValue(undefined);
+    vi.mocked(api.listActionNeededItems).mockResolvedValue(null as never);
+    vi.mocked(api.approveQueuedTask).mockResolvedValue(sampleTasks[0]);
+    vi.mocked(api.getQueuedTaskDiff).mockResolvedValue(sampleDiff);
+    vi.mocked(api.updateProjectTaskQueueConfig).mockResolvedValue({
+      projectId: "p-busy",
+      maxConcurrency: 1,
+      autoStart: true,
+      defaultUseWorktree: true,
+      updatedAt: "2026-01-03T12:00:00Z",
+    });
+    vi.mocked(api.processTaskQueueNow).mockResolvedValue([]);
+    vi.mocked(api.createQueuedTask).mockResolvedValue(sampleTasks[1]);
+  });
+
+  it("renders Needs You strip, groups projects by health state, and supports Quick Approve, Auto-run toggle, Quick Enqueue, and Table view", async () => {
+    const user = userEvent.setup();
+    const onOpenProject = vi.fn();
+    const onOpenSession = vi.fn();
+    const onCreateSession = vi.fn();
+
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={onOpenProject}
+        onOpenSession={onOpenSession}
+        onCreateSession={onCreateSession}
+      />,
+    );
+
+    // Wait for Needs You strip to render
+    const needsYou = await screen.findByTestId("mc-needs-you-strip");
+    expect(within(needsYou).getByText("run_command")).toBeInTheDocument();
+    expect(within(needsYou).getByText("Add idempotency key")).toBeInTheDocument();
+
+    // Quick approve pending permission (via shared ActionNeededCard)
+    const permCard = screen.getByTestId("mc-needs-you-perm-req-1");
+    await user.click(within(permCard).getByRole("button", { name: /Quick Approve/i }));
+    expect(api.resolvePermissionAction).toHaveBeenCalledWith("req-1", "allow_once");
+
+    // Jump to active session from Needs You
+    await user.click(within(permCard).getByRole("button", { name: "Jump" }));
+    expect(onOpenSession).toHaveBeenCalledWith("s-pay-1", "p-attn");
+
+    // Projects are grouped into Needs Attention -> Busy -> Idle -> Paused / Archived
+    expect(screen.getByTestId("mc-section-needs-attention")).toHaveTextContent("Payments");
+    expect(screen.getByTestId("mc-section-busy")).toHaveTextContent("Search");
+    expect(screen.getByTestId("mc-section-idle")).toHaveTextContent("Docs");
+    expect(screen.getByTestId("mc-section-paused-archived")).toHaveTextContent("Legacy");
+    expect(screen.getByTestId("mc-project-card-p-busy")).toHaveAttribute(
+      "data-mc-card-density",
+      "rich",
+    );
+    expect(screen.getByTestId("mc-project-card-p-idle")).toHaveAttribute(
+      "data-mc-card-density",
+      "compact",
+    );
+
+    // Toggle Auto-run on Search project (visible because queuedTasksCount > 0)
+    await user.click(
+      screen.getByRole("switch", { name: "Auto-run queue for Search" }),
+    );
+    expect(api.updateProjectTaskQueueConfig).toHaveBeenCalledWith("p-busy", {
+      autoStart: true,
+    });
+
+    // Quick enqueue input is hidden on compact idle cards until "+" is clicked
+    expect(screen.queryByLabelText("Quick enqueue for Docs")).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Quick queue task in Docs" }),
+    );
+    const enqueueInput = screen.getByLabelText("Quick enqueue for Docs");
+    await user.type(enqueueInput, "Update API reference docs");
+    await user.click(screen.getByRole("button", { name: "Enqueue task in Docs" }));
+    expect(api.createQueuedTask).toHaveBeenCalledWith({
+      projectId: "p-idle",
+      title: "Update API reference docs",
+      prompt: "Update API reference docs",
+    });
+
+    // Toggle Cards -> Table view
+    await user.click(screen.getByRole("button", { name: "Table view" }));
+    expect(screen.getByTestId("mc-project-row-p-attn")).toBeInTheDocument();
+    expect(localStorage.getItem("helix_mc_view_mode")).toBe("table");
+  });
+
+  it("renders cross-project Task Queue tab with global pause/resume and inline needs_review diff approval", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("mc-needs-you-strip");
+
+    // Switch to Task Queue sub-tab
+    await user.click(screen.getByRole("tab", { name: /Task Queue/i }));
+    expect(screen.getByTestId("mc-task-queue-tab")).toBeInTheDocument();
+    expect(screen.getByTestId("mc-task-item-t-rev-1")).toHaveTextContent(
+      "Add idempotency key",
+    );
+    expect(screen.getByTestId("mc-task-item-t-run-1")).toHaveTextContent(
+      "Rebuild inverted index",
+    );
+
+    // Pause all queues globally
+    vi.mocked(api.getGlobalTaskQueueState).mockResolvedValue({
+      globalPaused: true,
+    });
+    await user.click(screen.getByRole("button", { name: /Pause All Queues/i }));
+    expect(api.pauseAllTaskQueues).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(screen.getByTestId("mc-global-paused-badge")).toBeInTheDocument();
+    });
+
+    // Inline diff review on needs_review task
+    const revRow = screen.getByTestId("mc-task-item-t-rev-1");
+    await user.click(within(revRow).getByRole("button", { name: /Review Diff/i }));
+    expect(api.getQueuedTaskDiff).toHaveBeenCalledWith("t-rev-1");
+    expect(await screen.findByText("src/webhook.ts")).toBeInTheDocument();
+
+    // Approve needs_review task
+    await user.click(within(revRow).getByRole("button", { name: /^Approve$/i }));
+    expect(api.approveQueuedTask).toHaveBeenCalledWith("t-rev-1", false);
+  });
+
+  it("exposes Issues / PRs in the card overflow menu on idle project cards and calls onOpenProjectIssues", async () => {
+    const user = userEvent.setup();
+    const onOpenProjectIssues = vi.fn();
+
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+        onOpenProjectIssues={onOpenProjectIssues}
+      />,
+    );
+
+    const idleCard = await screen.findByTestId("mc-project-card-p-idle");
+    await user.click(
+      within(idleCard).getByRole("button", { name: "More actions for Docs" }),
+    );
+    const issuesMenuItem = within(idleCard).getByRole("menuitem", {
+      name: /Issues \/ PRs/i,
+    });
+    await user.click(issuesMenuItem);
+    expect(onOpenProjectIssues).toHaveBeenCalledWith("p-idle");
+  });
+
+  it("renders initialActionNeededItems immediately before listActionNeededItems resolves", () => {
+    vi.mocked(api.listActionNeededItems).mockReturnValue(new Promise(() => {}));
+
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        initialActionNeededItems={[
+          {
+            id: "question:s-pay-1:m-1",
+            kind: "pending_question",
+            projectId: "p-attn",
+            projectName: "Payments",
+            projectAccentColor: null,
+            sessionId: "s-pay-1",
+            sessionTitle: "Fix Stripe webhook",
+            title: "Cached question title",
+            subtitle: "Waiting for your answer",
+            createdAt: "2026-01-03T11:55:00Z",
+            payload: { sessionId: "s-pay-1", messageId: "m-1", questions: {} },
+          },
+        ]}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    const needsYou = screen.getByTestId("mc-needs-you-strip");
+    expect(within(needsYou).getByText("Cached question title")).toBeInTheDocument();
+  });
+
+  it("surfaces RPC errors in loadData without wiping previously loaded state", async () => {
+    const user = userEvent.setup();
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("mc-needs-you-strip");
+    expect(screen.getByTestId("mc-section-needs-attention")).toHaveTextContent(
+      "Payments",
+    );
+
+    // Subsequent refresh fails on rollup RPC -> error alert appears, existing cards remain
+    vi.mocked(api.getProjectActivityRollup).mockRejectedValueOnce(
+      new Error("Backend unreachable"),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Refresh Mission Control" }),
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Backend unreachable",
+    );
+    expect(screen.getByTestId("mc-section-needs-attention")).toHaveTextContent(
+      "Payments",
+    );
+  });
+
+  it("disables Refresh button during subsequent manual refreshes and protects against out-of-order responses", async () => {
+    const user = userEvent.setup();
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("mc-needs-you-strip");
+
+    let resolveNext!: (v: ProjectActivitySummary[]) => void;
+    vi.mocked(api.getProjectActivityRollup).mockReturnValueOnce(
+      new Promise<ProjectActivitySummary[]>((r) => {
+        resolveNext = r;
+      }),
+    );
+
+    const refreshBtn = screen.getByRole("button", {
+      name: "Refresh Mission Control",
+    });
+    await user.click(refreshBtn);
+    expect(refreshBtn).toBeDisabled();
+
+    await act(async () => {
+      resolveNext(sampleRollup);
+    });
+    await waitFor(() => {
+      expect(refreshBtn).not.toBeDisabled();
+    });
+  });
+
+  it("syncs Needs You and rollup on inbox:updated and hides strip when last item is dismissed externally", async () => {
+    let inboxHandler: (() => void) | null = null;
+    vi.mocked(api.onInboxUpdated).mockImplementation(async (cb) => {
+      inboxHandler = () =>
+        cb({ reason: "updated", projectId: "p-attn", sessionId: null });
+      return () => {};
+    });
+
+    const onActionNeededChange = vi.fn();
+    vi.mocked(api.listActionNeededItems).mockResolvedValue([
+      {
+        id: "perm:req-1",
+        kind: "pending_permission",
+        projectId: "p-attn",
+        projectName: "Payments",
+        projectAccentColor: null,
+        sessionId: "s-pay-1",
+        sessionTitle: "Fix Stripe webhook",
+        title: "run_command",
+        subtitle: "Tool permission requested",
+        createdAt: "2026-01-03T12:00:00Z",
+        payload: {
+          requestId: "req-1",
+          sessionId: "s-pay-1",
+          toolName: "run_command",
+        },
+      },
+    ]);
+
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onActionNeededChange={onActionNeededChange}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("mc-needs-you-strip");
+    expect(onActionNeededChange).toHaveBeenCalled();
+
+    // External dismissal hides the last Needs You item and collapses the strip
+    await act(async () => {
+      saveDismissedActionItemIds(new Set(["perm:req-1"]));
+    });
+    expect(
+      screen.queryByTestId("mc-needs-you-strip"),
+    ).not.toBeInTheDocument();
+
+    // inbox:updated refreshes both actionNeeded and rollup
+    vi.mocked(api.listActionNeededItems).mockResolvedValueOnce([]);
+    await act(async () => {
+      inboxHandler?.();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(api.getProjectActivityRollup).toHaveBeenCalledTimes(2);
+    expect(onActionNeededChange).toHaveBeenLastCalledWith([]);
+  });
+
+  it("opens directly to filtered Task Queue when initialTab and initialTaskProjectFilter are provided", async () => {
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        initialTab="task_queue"
+        initialTaskStatusFilter="needs_review"
+        initialTaskProjectFilter="p-attn"
+        navigationNonce={1}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByTestId("mc-task-queue-tab")).toBeInTheDocument();
+    expect(screen.getByTestId("mc-task-item-t-rev-1")).toBeInTheDocument();
+    expect(screen.queryByTestId("mc-task-item-t-run-1")).not.toBeInTheDocument();
+  });
+
+  it("renders clickable question & teamwork rows on project cards and moves project to Idle when all items are dismissed", async () => {
+    const onOpenSession = vi.fn();
+    vi.mocked(api.getProjectActivityRollup).mockResolvedValue([
+      {
+        projectId: "p-attn",
+        lifecycleStatus: "active",
+        pinned: false,
+        groupName: null,
+        sortOrder: 0,
+        accentColor: null,
+        runningSessionsCount: 0,
+        runningTasksCount: 0,
+        queuedTasksCount: 0,
+        needsReviewTasksCount: 0,
+        pendingPermissionsCount: 0,
+        pendingQuestionsCount: 1,
+        blockedTeamworkCount: 1,
+        actionNotificationsCount: 0,
+        needsAttentionCount: 2,
+        lastActivityAt: "2026-01-03T12:00:00Z",
+        autoStart: false,
+        maxConcurrency: 1,
+        healthState: "needs_you",
+        activeSessions: [],
+        runningTasks: [],
+        needsReviewTasks: [],
+        pendingPermissions: [],
+      },
+    ]);
+    vi.mocked(api.listActionNeededItems).mockResolvedValue([
+      {
+        id: "question:s-q1:m-1",
+        kind: "pending_question",
+        projectId: "p-attn",
+        projectName: "Payments",
+        projectAccentColor: null,
+        sessionId: "s-q1",
+        sessionTitle: "Grill Me Session",
+        title: "Which transport?",
+        subtitle: "Waiting for your answer",
+        createdAt: "2026-01-03T12:00:00Z",
+        payload: { sessionId: "s-q1", messageId: "m-1", questions: {} },
+      },
+      {
+        id: "teamwork:run:r-1",
+        kind: "teamwork_blocked",
+        projectId: "p-attn",
+        projectName: "Payments",
+        projectAccentColor: null,
+        sessionId: "s-tw1",
+        sessionTitle: "Teamwork Planning",
+        title: "Teamwork failed",
+        subtitle: "Planner produced no tasks",
+        createdAt: "2026-01-02T12:00:00Z",
+        payload: { runId: "r-1", sessionId: "s-tw1", runStatus: "failed" },
+      },
+    ]);
+
+    render(
+      <MissionControlView
+        projects={[sampleProjects[0]]}
+        onOpenProject={vi.fn()}
+        onOpenSession={onOpenSession}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    const questionBtn = await screen.findByTestId(
+      "mc-card-attention-p-attn-pending_question",
+    );
+    const teamworkBtn = screen.getByTestId(
+      "mc-card-attention-p-attn-teamwork_blocked",
+    );
+    expect(screen.getByTestId("mc-section-needs-attention")).toHaveTextContent(
+      "Payments",
+    );
+    expect(screen.getByTestId("mc-project-card-p-attn")).toHaveAttribute(
+      "data-mc-card-density",
+      "rich",
+    );
+
+    fireEvent.click(questionBtn);
+    expect(onOpenSession).toHaveBeenCalledWith("s-q1", "p-attn");
+
+    fireEvent.click(teamworkBtn);
+    expect(onOpenSession).toHaveBeenCalledWith("s-tw1", "p-attn");
+
+    // Dismiss both items -> Needs You strip disappears AND project transitions to Idle compact tile
+    await act(async () => {
+      saveDismissedActionItemIds(
+        new Set(["question:s-q1:m-1", "teamwork:run:r-1"]),
+      );
+    });
+
+    expect(
+      screen.queryByTestId("mc-needs-you-strip"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("mc-section-idle")).toHaveTextContent("Payments");
+    expect(screen.getByTestId("mc-project-card-p-attn")).toHaveAttribute(
+      "data-mc-card-density",
+      "compact",
+    );
+    expect(
+      screen.queryByTestId("mc-card-attention-p-attn-pending_question"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows active Teamwork runs under Busy (not Needs Attention) and nests child subtask sessions under their parent in Cards and Table views", async () => {
+    const user = userEvent.setup();
+    const onOpenSession = vi.fn();
+
+    const teamworkRollup: ProjectActivitySummary[] = [
+      {
+        projectId: "p-busy",
+        lifecycleStatus: "active",
+        pinned: false,
+        groupName: "Work",
+        sortOrder: 0,
+        accentColor: null,
+        runningSessionsCount: 3,
+        runningTasksCount: 0,
+        queuedTasksCount: 0,
+        needsReviewTasksCount: 0,
+        pendingPermissionsCount: 0,
+        pendingQuestionsCount: 0,
+        blockedTeamworkCount: 0,
+        actionNotificationsCount: 0,
+        needsAttentionCount: 0,
+        lastActivityAt: "2026-01-03T12:00:00Z",
+        autoStart: true,
+        maxConcurrency: 2,
+        healthState: "busy",
+        activeSessions: [
+          {
+            sessionId: "s-tw-parent",
+            title: "Ship Mission Control improvements",
+            isTeamwork: true,
+            hasPendingPermission: false,
+            parentSessionId: null,
+            teamworkRunId: "run-44",
+            teamworkRunStatus: "running",
+            teamworkTaskKey: null,
+            teamworkRole: null,
+            teamworkTaskStatus: null,
+          },
+          {
+            sessionId: "s-tw-child-1",
+            title: "Fix backend rollup",
+            isTeamwork: true,
+            hasPendingPermission: false,
+            parentSessionId: "s-tw-parent",
+            teamworkRunId: "run-44",
+            teamworkRunStatus: "running",
+            teamworkTaskKey: "T1",
+            teamworkRole: "backend_engineer",
+            teamworkTaskStatus: "in_progress",
+          },
+          {
+            sessionId: "s-tw-child-2",
+            title: "Update Mission Control UI",
+            isTeamwork: true,
+            hasPendingPermission: false,
+            parentSessionId: "s-tw-parent",
+            teamworkRunId: "run-44",
+            teamworkRunStatus: "running",
+            teamworkTaskKey: "T2",
+            teamworkRole: "frontend_engineer",
+            teamworkTaskStatus: "in_progress",
+          },
+        ],
+        runningTasks: [],
+        needsReviewTasks: [],
+        pendingPermissions: [],
+      },
+    ];
+
+    vi.mocked(api.getProjectActivityRollup).mockResolvedValue(teamworkRollup);
+    vi.mocked(api.listAllQueuedTasks).mockResolvedValue([]);
+    vi.mocked(api.listActionNeededItems).mockResolvedValue([]);
+
+    render(
+      <MissionControlView
+        projects={[sampleProjects[1]]}
+        onOpenProject={vi.fn()}
+        onOpenSession={onOpenSession}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    // Project is classified under Busy, NOT Needs Attention / Needs You
+    const busySection = await screen.findByTestId("mc-section-busy");
+    expect(within(busySection).getByText("Search")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("mc-section-needs-attention"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mc-needs-you-strip")).not.toBeInTheDocument();
+    expect(screen.getByTestId("mc-section-busy")).toHaveTextContent("Search");
+    expect(screen.getByTestId("mc-project-card-p-busy")).toHaveAttribute(
+      "data-mc-card-density",
+      "rich",
+    );
+    expect(screen.queryByTestId("mc-status-pill-p-busy")).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("mc-teamwork-status-s-tw-parent"),
+    ).toHaveTextContent("Running");
+
+    // Child subtasks are nested inside the parent Teamwork session group, not flat siblings
+    const parentGroup = screen.getByTestId("mc-session-group-s-tw-parent");
+    expect(
+      screen.queryByTestId("mc-session-group-s-tw-child-1"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("mc-session-group-s-tw-child-2"),
+    ).not.toBeInTheDocument();
+
+    const nestedChildren = within(parentGroup).getByTestId(
+      "mc-session-children-s-tw-parent",
+    );
+    const child1Btn = within(nestedChildren).getByTestId(
+      "mc-subtask-session-s-tw-child-1",
+    );
+    const child2Btn = within(nestedChildren).getByTestId(
+      "mc-subtask-session-s-tw-child-2",
+    );
+    expect(child1Btn).toHaveTextContent("T1");
+    expect(child1Btn).toHaveTextContent("Fix backend rollup");
+    expect(child2Btn).toHaveTextContent("T2");
+    expect(child2Btn).toHaveTextContent("Update Mission Control UI");
+
+    // Clicking parent and nested child opens the respective sessions
+    await user.click(
+      within(parentGroup).getByTestId("mc-active-session-s-tw-parent"),
+    );
+    expect(onOpenSession).toHaveBeenCalledWith("s-tw-parent", "p-busy");
+
+    await user.click(child1Btn);
+    expect(onOpenSession).toHaveBeenCalledWith("s-tw-child-1", "p-busy");
+
+    // Table view also visually nests subtasks under their parent Teamwork session
+    await user.click(screen.getByRole("button", { name: "Table view" }));
+    const tableRow = screen.getByTestId("mc-project-row-p-busy");
+    expect(
+      within(tableRow).getByTestId("mc-table-session-s-tw-parent"),
+    ).toHaveTextContent("Ship Mission Control improvements");
+    const tableChildren = within(tableRow).getByTestId(
+      "mc-table-session-children-s-tw-parent",
+    );
+    const tableChild2 = within(tableChildren).getByTestId(
+      "mc-table-subtask-s-tw-child-2",
+    );
+    expect(tableChild2).toHaveTextContent("T2");
+    expect(tableChild2).toHaveTextContent("Update Mission Control UI");
+    await user.click(tableChild2);
+    expect(onOpenSession).toHaveBeenCalledWith("s-tw-child-2", "p-busy");
+  });
+
+  it("sorts idle cards by recency, disambiguates hyphenated monograms, and polishes Table view columns", async () => {
+    const user = userEvent.setup();
+
+    expect(projectMonogram("helix-acp").initials).toBe("HA");
+    expect(projectMonogram("Health").initials).toBe("HE");
+    expect(projectMonogram("SKYWARD SALVAGE").initials).toBe("SS");
+
+    const idleProjects: Project[] = [
+      {
+        ...sampleProjects[2],
+        id: "p-older",
+        name: "SKYWARD SALVAGE",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        ...sampleProjects[2],
+        id: "p-recent",
+        name: "Health",
+        updated_at: "2026-01-05T12:00:00Z",
+      },
+    ];
+    vi.mocked(api.getProjectActivityRollup).mockResolvedValue([
+      {
+        ...sampleRollup[2],
+        projectId: "p-older",
+        lastActivityAt: "2026-01-01T00:00:00Z",
+        queuedTasksCount: 0,
+        autoStart: false,
+      },
+      {
+        ...sampleRollup[2],
+        projectId: "p-recent",
+        lastActivityAt: "2026-01-05T12:00:00Z",
+        queuedTasksCount: 0,
+        autoStart: false,
+      },
+    ]);
+
+    render(
+      <MissionControlView
+        projects={idleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    const idleSection = await screen.findByTestId("mc-section-idle");
+    const cards = within(idleSection).getAllByTestId(/^mc-project-card-/);
+    expect(cards[0]).toHaveAttribute("data-testid", "mc-project-card-p-recent");
+    expect(cards[1]).toHaveAttribute("data-testid", "mc-project-card-p-older");
+
+    // Table view replaces redundant Status with Last Active and disables Start Queue when 0 queued
+    await user.click(screen.getByRole("button", { name: "Table view" }));
+    expect(screen.getByText("Last Active")).toBeInTheDocument();
+    expect(screen.queryByText("Status")).not.toBeInTheDocument();
+    const recentRow = screen.getByTestId("mc-project-row-p-recent");
+    expect(
+      within(recentRow).getByRole("button", { name: /Start Queue/i }),
+    ).toBeDisabled();
+  });
+});

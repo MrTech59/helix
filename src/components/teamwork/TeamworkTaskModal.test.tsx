@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import TeamworkTaskModal, {
   isTaskRunning,
   taskStatusPillClass,
@@ -186,5 +186,158 @@ describe("TeamworkTaskModal", () => {
     expect(screen.getByTestId("worktree-merged-badge")).toHaveTextContent(
       "Merged",
     );
+  });
+
+  it("shows Resolving... loading state, inline error on failure, and re-enables for retry", async () => {
+    let rejectFirst!: (err: Error) => void;
+    let resolveSecond!: () => void;
+    const onMerge = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    const conflictedTask: TeamworkTask = {
+      ...task,
+      status: "completed",
+      use_worktree: true,
+      worktree_branch: "helix-tw-run1-t1",
+      worktree_merged: false,
+      worktree_merge_error: "Conflict in src/api.ts",
+    };
+
+    const { rerender } = render(
+      <TeamworkTaskModal
+        task={conflictedTask}
+        allTasks={[conflictedTask]}
+        notes={[]}
+        taskStats={null}
+        runConfigJson="{}"
+        agents={[]}
+        onMergeWorktree={onMerge}
+        onClose={vi.fn()}
+        onViewOutput={vi.fn()}
+      />,
+    );
+
+    const resolveBtns = screen.getAllByRole("button", {
+      name: /resolve \/ merge/i,
+    });
+    fireEvent.click(resolveBtns[0]);
+
+    const resolvingBtns = screen.getAllByRole("button", {
+      name: /resolving\.\.\./i,
+    });
+    expect(resolvingBtns).toHaveLength(2);
+    for (const btn of resolvingBtns) {
+      expect(btn).toBeDisabled();
+      expect(btn.querySelector(".animate-spin")).toBeTruthy();
+    }
+
+    fireEvent.click(resolvingBtns[0]);
+    expect(onMerge).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      rejectFirst(new Error("Could not resolve conflict automatically"));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("worktree-merge-error")).toHaveTextContent(
+        "Could not resolve conflict automatically",
+      );
+    });
+
+    const retriedBtns = screen.getAllByRole("button", {
+      name: /resolve \/ merge/i,
+    });
+    expect(retriedBtns[0]).not.toBeDisabled();
+
+    // Retry and succeed
+    fireEvent.click(retriedBtns[0]);
+    expect(onMerge).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      resolveSecond();
+    });
+
+    rerender(
+      <TeamworkTaskModal
+        task={{
+          ...conflictedTask,
+          worktree_merged: true,
+          worktree_merge_error: null,
+        }}
+        allTasks={[conflictedTask]}
+        notes={[]}
+        taskStats={null}
+        runConfigJson="{}"
+        agents={[]}
+        onMergeWorktree={onMerge}
+        onClose={vi.fn()}
+        onViewOutput={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId("worktree-merge-error")).toBeNull();
+    expect(screen.getByTestId("worktree-merged-badge")).toHaveTextContent(
+      "Merged",
+    );
+  });
+
+  it("shows Merging... loading state and inline error when clean Merge Branch fails", async () => {
+    let rejectMerge!: (err: Error) => void;
+    const onMerge = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectMerge = reject;
+        }),
+    );
+
+    const cleanTask: TeamworkTask = {
+      ...task,
+      status: "completed",
+      use_worktree: true,
+      worktree_branch: "helix-tw-run1-t1",
+      worktree_merged: false,
+      worktree_merge_error: null,
+    };
+
+    render(
+      <TeamworkTaskModal
+        task={cleanTask}
+        allTasks={[cleanTask]}
+        notes={[]}
+        taskStats={null}
+        runConfigJson="{}"
+        agents={[]}
+        onMergeWorktree={onMerge}
+        onClose={vi.fn()}
+        onViewOutput={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /merge branch/i }));
+    const mergingBtn = screen.getByRole("button", { name: /merging\.\.\./i });
+    expect(mergingBtn).toBeDisabled();
+    expect(mergingBtn.querySelector(".animate-spin")).toBeTruthy();
+
+    await act(async () => {
+      rejectMerge(new Error("Uncommitted changes in main repo"));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("worktree-merge-error")).toHaveTextContent(
+        "Uncommitted changes in main repo",
+      );
+    });
+    expect(
+      screen.getByRole("button", { name: /merge branch/i }),
+    ).not.toBeDisabled();
   });
 });

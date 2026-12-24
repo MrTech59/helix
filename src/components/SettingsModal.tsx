@@ -17,6 +17,7 @@ import {
   Mic,
   Palette,
   RotateCcw,
+  Send,
   Server,
   Settings,
   Sparkles,
@@ -68,10 +69,14 @@ import {
   type ServerUpdateConfig,
 } from "../api";
 import {
+  areWorkspaceShortcutsEqual,
   DEFAULT_SETTINGS,
+  DEFAULT_WORKSPACE_SHORTCUTS,
+  formatKeyboardEventAsShortcut,
   type AppSettings,
   type ContextTransferDefault,
   type SoundAlertPreset,
+  type WorkspaceShortcutId,
 } from "../settings";
 import { playSoundAlert } from "../utils/soundAlerts";
 import {
@@ -111,6 +116,7 @@ import SourceControlSettingsPanel from "./sourceControl/SourceControlSettingsPan
 import StorageSettingsPanel from "./StorageSettingsPanel";
 import WorkerNodesPanel from "./WorkerNodesPanel";
 import AutomationsPanel from "./AutomationsPanel";
+import ConnectorsSettingsPanel from "./ConnectorsSettingsPanel";
 import WorktreeSettingsPanel from "./WorktreeSettingsPanel";
 
 const DEFAULT_HINDSIGHT_TIMEOUTS: HindsightTimeouts = {
@@ -147,6 +153,7 @@ export type SettingsTab =
   | "skills"
   | "voice"
   | "agents"
+  | "connectors"
   | "worker_nodes"
   | "secrets"
   | "source_control"
@@ -241,11 +248,41 @@ function ToggleRow({
 const SHORTCUTS: Array<{ keys: string; description: string; desktopOnly?: boolean }> = [
   { keys: "Ctrl+K", description: "Open command palette / search" },
   { keys: "Ctrl+,", description: "Open Settings" },
+  { keys: "Ctrl+Shift+A", description: "Jump to next attention item" },
+  { keys: "Ctrl+N", description: "New quick chat" },
+  { keys: "Ctrl+Shift+N", description: "New Agent Teamwork session" },
   { keys: "Enter", description: "Send message" },
   { keys: "Shift+Enter", description: "Insert new line in message" },
   { keys: "/", description: "Trigger slash command picker" },
   { keys: "@", description: "Mention workspace files" },
   { keys: "Ctrl+Shift+D", description: "Start / stop voice dictation", desktopOnly: true },
+];
+
+const WORKSPACE_SHORTCUT_ITEMS: Array<{
+  id: WorkspaceShortcutId;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: "missionControl",
+    label: "Mission Control",
+    description: "Open the multi-project command center and task queue",
+  },
+  {
+    id: "inbox",
+    label: "Inbox",
+    description: "Open Action Needed & Notifications inbox",
+  },
+  {
+    id: "pullRequests",
+    label: "Pull Requests",
+    description: "Open the cross-project Pull Requests inbox",
+  },
+  {
+    id: "issues",
+    label: "Issues & Work Items",
+    description: "Open the cross-project Issues & Work Items inbox",
+  },
 ];
 
 export default function SettingsModal({
@@ -352,6 +389,8 @@ export default function SettingsModal({
         ? "Skills are stored as SKILL.md files on disk"
         : activeTab === "worker_nodes"
           ? "Worker nodes are saved automatically"
+          : activeTab === "connectors"
+            ? "Connector settings are saved automatically"
           : activeTab === "secrets"
             ? "Vault secrets are managed independently"
           : activeTab === "memory" || activeTab === "browser" || activeTab === "storage"
@@ -363,16 +402,64 @@ export default function SettingsModal({
   const [confirmingResetTab, setConfirmingResetTab] = useState<
     "chat" | "appearance" | null
   >(null);
+  const [recordingShortcutId, setRecordingShortcutId] =
+    useState<WorkspaceShortcutId | null>(null);
   const appearanceAtDefaults = (
     Object.keys(DEFAULT_APPEARANCE) as Array<keyof AppearanceSettings>
   ).every((key) => appearance[key] === DEFAULT_APPEARANCE[key]);
   const chatSettingsAtDefaults = (
     Object.keys(DEFAULT_SETTINGS) as Array<keyof AppSettings>
-  ).every((key) => settings[key] === DEFAULT_SETTINGS[key]);
+  ).every((key) =>
+    key === "workspaceShortcuts"
+      ? areWorkspaceShortcutsEqual(
+          settings.workspaceShortcuts,
+          DEFAULT_SETTINGS.workspaceShortcuts,
+        )
+      : settings[key] === DEFAULT_SETTINGS[key],
+  );
+  const workspaceShortcutsAtDefaults = areWorkspaceShortcutsEqual(
+    settings.workspaceShortcuts,
+    DEFAULT_WORKSPACE_SHORTCUTS,
+  );
 
   useEffect(() => {
     setConfirmingResetTab(null);
+    setRecordingShortcutId(null);
   }, [activeTab]);
+
+  useEffect(() => {
+    if (!recordingShortcutId) return;
+    const handleRecordKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        setRecordingShortcutId(null);
+        return;
+      }
+      if (e.key === "Backspace" || e.key === "Delete") {
+        onUpdateSettings({
+          workspaceShortcuts: {
+            ...settings.workspaceShortcuts,
+            [recordingShortcutId]: "",
+          },
+        });
+        setRecordingShortcutId(null);
+        return;
+      }
+      const combo = formatKeyboardEventAsShortcut(e);
+      if (!combo) return;
+      onUpdateSettings({
+        workspaceShortcuts: {
+          ...settings.workspaceShortcuts,
+          [recordingShortcutId]: combo,
+        },
+      });
+      setRecordingShortcutId(null);
+    };
+    window.addEventListener("keydown", handleRecordKeyDown, true);
+    return () =>
+      window.removeEventListener("keydown", handleRecordKeyDown, true);
+  }, [recordingShortcutId, settings.workspaceShortcuts, onUpdateSettings]);
 
   const loadMemorySecrets = useCallback(async () => {
     try {
@@ -641,6 +728,7 @@ export default function SettingsModal({
     { id: "skills", label: "Skills", icon: Sparkles },
     ...(isDesktopApp ? [{ id: "voice" as const, label: "Voice", icon: Mic }] : []),
     { id: "agents", label: "ACP Agents", icon: Bot },
+    { id: "connectors", label: "Connectors", icon: Send },
     { id: "worker_nodes", label: "Worker Nodes", icon: Server },
     { id: "secrets", label: "Secrets", icon: KeyRound },
     { id: "source_control", label: "Source Control", icon: GitBranch },
@@ -682,7 +770,7 @@ export default function SettingsModal({
           <nav
             role="tablist"
             aria-label="Settings sections"
-            className="w-full sm:w-44 shrink-0 border-b sm:border-b-0 sm:border-r border-border bg-muted/20 p-2 flex sm:flex-col gap-1 overflow-x-auto no-scrollbar sm:overflow-visible whitespace-nowrap"
+            className="w-full sm:w-44 shrink-0 border-b sm:border-b-0 sm:border-r border-border bg-muted/20 p-2 flex sm:flex-col gap-1 overflow-x-auto max-sm:no-scrollbar sm:overflow-y-auto sm:overflow-x-hidden sm:min-h-0 whitespace-nowrap"
           >
             {tabs.map((tab) => {
               const Icon = tab.icon;
@@ -716,6 +804,7 @@ export default function SettingsModal({
               />
             )}
             {activeTab === "worker_nodes" && <WorkerNodesPanel />}
+            {activeTab === "connectors" && <ConnectorsSettingsPanel />}
             {activeTab === "secrets" && <SecretsPanel />}
             {activeTab === "source_control" && <SourceControlSettingsPanel />}
             {activeTab === "worktrees" && (
@@ -818,6 +907,56 @@ export default function SettingsModal({
                     onUpdateSettings({ worktreeCheckpointsEnabled: v })
                   }
                 />
+                </div>
+
+                <div className="pt-3 space-y-2 border-t border-border/60">
+                  <div>
+                    <h3 className="text-sm font-semibold">
+                      Sidebar Navigation
+                    </h3>
+                    <p className="text-xs text-muted-foreground">
+                      Choose which workspace views appear at the top of the sidebar. Hidden views remain accessible via keyboard shortcuts or Ctrl+K.
+                    </p>
+                  </div>
+
+                  <div className="divide-y divide-border/60">
+                    <ToggleRow
+                      id="setting-show-sidebar-mission-control"
+                      label="Show Mission Control"
+                      description={`Show Mission Control in the sidebar${settings.workspaceShortcuts.missionControl ? ` (${settings.workspaceShortcuts.missionControl})` : ""}.`}
+                      checked={settings.showSidebarMissionControl}
+                      onChange={(v) =>
+                        onUpdateSettings({ showSidebarMissionControl: v })
+                      }
+                    />
+                    <ToggleRow
+                      id="setting-show-sidebar-inbox"
+                      label="Show Inbox"
+                      description={`Show the Action Needed & Notifications inbox in the sidebar${settings.workspaceShortcuts.inbox ? ` (${settings.workspaceShortcuts.inbox})` : ""}.`}
+                      checked={settings.showSidebarInbox}
+                      onChange={(v) =>
+                        onUpdateSettings({ showSidebarInbox: v })
+                      }
+                    />
+                    <ToggleRow
+                      id="setting-show-sidebar-pull-requests"
+                      label="Show Pull Requests"
+                      description={`Show the Pull Requests inbox in the sidebar${settings.workspaceShortcuts.pullRequests ? ` (${settings.workspaceShortcuts.pullRequests})` : ""}.`}
+                      checked={settings.showSidebarPullRequests}
+                      onChange={(v) =>
+                        onUpdateSettings({ showSidebarPullRequests: v })
+                      }
+                    />
+                    <ToggleRow
+                      id="setting-show-sidebar-issues"
+                      label="Show Issues & Work Items"
+                      description={`Show the Issues & Work Items inbox in the sidebar${settings.workspaceShortcuts.issues ? ` (${settings.workspaceShortcuts.issues})` : ""}.`}
+                      checked={settings.showSidebarIssues}
+                      onChange={(v) =>
+                        onUpdateSettings({ showSidebarIssues: v })
+                      }
+                    />
+                  </div>
                 </div>
 
                 <div className="pt-3 space-y-2 border-t border-border/60">
@@ -2001,25 +2140,142 @@ export default function SettingsModal({
             )}
 
             {activeTab === "shortcuts" && (
-              <div className="space-y-2.5">
-                <div className="mb-1">
-                  <h3 className="text-sm font-semibold">Keyboard Shortcuts</h3>
-                  <p className="text-xs text-muted-foreground">
-                    Quick navigation and editing shortcuts.
-                  </p>
-                </div>
-                <div className="border-t border-border/60 divide-y divide-border/60">
-                  {SHORTCUTS.filter((item) => !item.desktopOnly || isDesktopApp).map((item) => (
-                    <div
-                      key={item.keys}
-                      className="flex items-center justify-between gap-3 py-2.5 text-xs"
+              <div className="space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold">
+                      Workspace Navigation Shortcuts
+                    </h3>
+                    <p className="text-xs text-muted-foreground">
+                      Click any shortcut to record a new key combination (Esc to cancel, Backspace to clear). Works even when hidden from the sidebar.
+                    </p>
+                  </div>
+                  {!workspaceShortcutsAtDefaults && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        setRecordingShortcutId(null);
+                        onUpdateSettings({
+                          workspaceShortcuts: { ...DEFAULT_WORKSPACE_SHORTCUTS },
+                        });
+                      }}
                     >
-                      <span className="text-foreground">{item.description}</span>
-                      <kbd className="px-2 py-0.5 rounded border border-border bg-muted font-mono text-[11px] text-muted-foreground shrink-0">
-                        {item.keys}
-                      </kbd>
-                    </div>
-                  ))}
+                      <RotateCcw className="h-3 w-3" />
+                      Reset shortcuts
+                    </Button>
+                  )}
+                </div>
+
+                <div className="border-t border-border/60 divide-y divide-border/60">
+                  {WORKSPACE_SHORTCUT_ITEMS.map((item) => {
+                    const current = settings.workspaceShortcuts[item.id];
+                    const defaultVal = DEFAULT_WORKSPACE_SHORTCUTS[item.id];
+                    const isRecording = recordingShortcutId === item.id;
+                    const isModified = current !== defaultVal;
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between gap-3 py-2.5 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium text-foreground">
+                            {item.label}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {item.description}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            aria-label={`Configure ${item.label} shortcut`}
+                            data-shortcut-recorder-active={
+                              isRecording ? "true" : undefined
+                            }
+                            onClick={() =>
+                              setRecordingShortcutId(
+                                isRecording ? null : item.id,
+                              )
+                            }
+                            className={cn(
+                              "px-2.5 py-1 rounded border font-mono text-[11px] transition-colors cursor-pointer min-w-[108px] text-center",
+                              isRecording
+                                ? "border-primary bg-primary/15 text-primary animate-pulse"
+                                : current
+                                  ? "border-border bg-muted text-foreground hover:border-primary/60"
+                                  : "border-dashed border-border bg-transparent text-muted-foreground hover:border-primary/60",
+                            )}
+                          >
+                            {isRecording
+                              ? "Press keys…"
+                              : current || "Not set"}
+                          </button>
+                          {current && !isRecording && (
+                            <button
+                              type="button"
+                              aria-label={`Clear ${item.label} shortcut`}
+                              title="Clear shortcut"
+                              onClick={() =>
+                                onUpdateSettings({
+                                  workspaceShortcuts: {
+                                    ...settings.workspaceShortcuts,
+                                    [item.id]: "",
+                                  },
+                                })
+                              }
+                              className="h-6 w-6 rounded inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent cursor-pointer"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          )}
+                          {isModified && !isRecording && (
+                            <button
+                              type="button"
+                              aria-label={`Reset ${item.label} shortcut`}
+                              title={`Reset to ${defaultVal}`}
+                              onClick={() =>
+                                onUpdateSettings({
+                                  workspaceShortcuts: {
+                                    ...settings.workspaceShortcuts,
+                                    [item.id]: defaultVal,
+                                  },
+                                })
+                              }
+                              className="h-6 w-6 rounded inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent cursor-pointer"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="pt-2 space-y-2 border-t border-border/60">
+                  <div>
+                    <h3 className="text-sm font-semibold">
+                      General &amp; Chat Shortcuts
+                    </h3>
+                    <p className="text-xs text-muted-foreground">
+                      Built-in quick navigation and editing shortcuts.
+                    </p>
+                  </div>
+                  <div className="border-t border-border/60 divide-y divide-border/60">
+                    {SHORTCUTS.filter((item) => !item.desktopOnly || isDesktopApp).map((item) => (
+                      <div
+                        key={item.keys}
+                        className="flex items-center justify-between gap-3 py-2.5 text-xs"
+                      >
+                        <span className="text-foreground">{item.description}</span>
+                        <kbd className="px-2 py-0.5 rounded border border-border bg-muted font-mono text-[11px] text-muted-foreground shrink-0">
+                          {item.keys}
+                        </kbd>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}

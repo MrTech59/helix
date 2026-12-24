@@ -2,6 +2,7 @@ pub use helix_core::{acp, models};
 pub mod commands;
 pub mod db;
 pub mod media_protocol;
+pub mod migration;
 pub mod native_browser;
 pub mod project_sync_commands;
 pub mod remote_server;
@@ -261,6 +262,27 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let (pool, acp_manager) = tauri::async_runtime::block_on(async move {
+                let app_dir = handle
+                    .path()
+                    .app_data_dir()
+                    .expect("failed to resolve app data directory");
+                let db_filename = db::db_filename_for_build(cfg!(debug_assertions));
+                if let Err(e) = migration::migrate_legacy_app_data_dir(&app_dir, db_filename) {
+                    eprintln!(
+                        "[helix] Warning: failed to migrate legacy app data directory: {}",
+                        e
+                    );
+                }
+                #[cfg(target_os = "macos")]
+                if let Ok(home_dir) = handle.path().home_dir() {
+                    if migration::cleanup_legacy_macos_launch_agent_in(&home_dir) {
+                        #[cfg(not(debug_assertions))]
+                        {
+                            use tauri_plugin_autostart::ManagerExt;
+                            let _ = handle.autolaunch().enable();
+                        }
+                    }
+                }
                 let pool = db::init_db(&handle).await.expect("failed to init db");
                 if let Err(e) =
                     helix_core::teamwork::engine::reconcile_interrupted_teamwork_runs(&pool, None)
@@ -271,10 +293,6 @@ pub fn run() {
                         e
                     );
                 }
-                let app_dir = handle
-                    .path()
-                    .app_data_dir()
-                    .expect("failed to resolve app data directory");
                 let secret_store = helix_core::secrets::SecretStore::init(Some(&app_dir))
                     .expect("failed to initialize secret store");
                 let acp_manager = Arc::new(
@@ -305,6 +323,37 @@ pub fn run() {
                     acp_manager.clone(),
                     Some(shared_event_sink.clone()),
                 );
+                helix_core::notifications::spawn_snooze_wake_watcher(
+                    pool.clone(),
+                    acp_manager.clone(),
+                    Some(shared_event_sink.clone()),
+                );
+                {
+                    let conn_pool = pool.clone();
+                    let conn_acp = acp_manager.clone();
+                    let conn_secrets = acp_manager.secret_store.clone();
+                    let conn_sink = shared_event_sink.clone();
+                    helix_core::connectors::register_builtin_connectors(
+                        conn_pool.clone(),
+                        &conn_acp,
+                        Some(conn_sink.clone()),
+                    )
+                    .await;
+                    conn_acp
+                        .connector_manager
+                        .start_event_listener(
+                            conn_pool.clone(),
+                            event_hub.subscribe(),
+                            Some(conn_sink.clone()),
+                        )
+                        .await;
+                    let conn_mgr = conn_acp.connector_manager.clone();
+                    tokio::spawn(async move {
+                        conn_mgr
+                            .start_enabled_connectors(&conn_pool, conn_secrets, Some(conn_sink))
+                            .await;
+                    });
+                }
 
                 let embedded_server = remote_server::EmbeddedServerManager::default();
                 let cfg = remote_server::load_config(&pool).await;
@@ -414,6 +463,11 @@ pub fn run() {
             commands::list_projects,
             commands::get_project,
             commands::update_project,
+            commands::update_project_metadata,
+            commands::set_project_lifecycle_status,
+            commands::set_project_pinned,
+            commands::set_project_group,
+            commands::reorder_projects,
             commands::delete_project,
             commands::create_skill,
             commands::list_skills_for_project,
@@ -607,6 +661,7 @@ pub fn run() {
             commands::delete_permission_rule,
             commands::cancel_prompt,
             commands::list_session_workspace_files,
+            commands::list_session_workspace_directory,
             commands::list_session_remote_directory,
             commands::read_session_workspace_file,
             commands::reveal_session_workspace_file,
@@ -615,6 +670,11 @@ pub fn run() {
             commands::download_session_workspace_file,
             commands::send_prompt,
             commands::get_session_live_state,
+            commands::get_pending_messages,
+            commands::enqueue_pending_message,
+            commands::remove_pending_message,
+            commands::send_pending_message_now,
+            commands::set_pending_queue_paused,
             commands::list_active_sessions,
             commands::get_autostart_enabled,
             commands::set_autostart_enabled,
@@ -674,6 +734,8 @@ pub fn run() {
             commands::revert_diff_file,
             commands::revert_diff_hunk,
             commands::list_issues,
+            commands::list_all_issues,
+            commands::list_sessions_for_issue,
             commands::get_issue,
             commands::create_issue,
             commands::comment_issue,
@@ -692,6 +754,12 @@ pub fn run() {
             commands::create_pr_filter_preset,
             commands::update_pr_filter_preset,
             commands::delete_pr_filter_preset,
+            commands::get_issue_view_state,
+            commands::save_issue_view_state,
+            commands::list_issue_filter_presets,
+            commands::create_issue_filter_preset,
+            commands::update_issue_filter_preset,
+            commands::delete_issue_filter_preset,
             commands::voice_get_status,
             commands::voice_download_model,
             commands::voice_cancel_download,
@@ -747,6 +815,10 @@ pub fn run() {
             commands::list_automation_runs,
             commands::trigger_automation_now,
             commands::preview_cron_schedule,
+            commands::rotate_automation_webhook_secret,
+            commands::test_automation_webhook,
+            commands::list_webhook_deliveries,
+            commands::get_webhook_delivery,
             commands::get_project_task_queue_config,
             commands::update_project_task_queue_config,
             commands::list_queued_tasks,
@@ -761,6 +833,37 @@ pub fn run() {
             commands::approve_queued_task,
             commands::link_queued_task_pr,
             commands::process_task_queue_now,
+            commands::get_project_activity_rollup,
+            commands::get_project_activity_summary,
+            commands::list_all_queued_tasks,
+            commands::get_global_task_queue_state,
+            commands::pause_all_task_queues,
+            commands::resume_all_task_queues,
+            commands::set_global_task_queue_paused,
+            commands::get_inbox_summary,
+            commands::list_action_needed_items,
+            commands::resolve_permission_action,
+            commands::answer_session_question,
+            commands::reply_to_notification,
+            commands::list_notifications,
+            commands::create_notification,
+            commands::mark_notification_read,
+            commands::mark_all_notifications_read,
+            commands::dismiss_notification,
+            commands::dismiss_all_notifications,
+            commands::snooze_session,
+            commands::unsnooze_session,
+            commands::list_messaging_connectors,
+            commands::create_messaging_connector,
+            commands::update_messaging_connector,
+            commands::delete_messaging_connector,
+            commands::test_messaging_connector,
+            commands::start_connector_pairing,
+            commands::list_connector_allowed_senders,
+            commands::add_connector_allowed_sender,
+            commands::remove_connector_allowed_sender,
+            commands::list_connector_events,
+            commands::list_connector_statuses,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -250,6 +250,12 @@ describe("api Tauri invoke wrappers", () => {
       query: "App",
     });
 
+    await api.listSessionWorkspaceDirectory("s1", "src");
+    expect(mockedInvoke).toHaveBeenCalledWith("list_session_workspace_directory", {
+      sessionId: "s1",
+      path: "src",
+    });
+
     await api.listSessionRemoteDirectory("s1", "/home/justim");
     expect(mockedInvoke).toHaveBeenCalledWith("list_session_remote_directory", {
       sessionId: "s1",
@@ -1105,6 +1111,16 @@ describe("api Tauri invoke wrappers", () => {
       soundAlertVolume: 0.75,
       desktopNotificationsEnabled: true,
       experimentalProjectWorkerSync: false,
+      showSidebarMissionControl: true,
+      showSidebarInbox: true,
+      showSidebarPullRequests: true,
+      showSidebarIssues: true,
+      workspaceShortcuts: {
+        missionControl: "Ctrl+Shift+M",
+        inbox: "Ctrl+Shift+I",
+        pullRequests: "Ctrl+Shift+P",
+        issues: "Ctrl+Shift+U",
+      },
     };
     await api.updateUiSettings(sampleSettings);
     expect(mockedInvoke).toHaveBeenCalledWith("update_ui_settings", {
@@ -1338,6 +1354,228 @@ describe("api Tauri invoke wrappers", () => {
     await api.getSessionGitDiff("s1");
     expect(mockedInvoke).toHaveBeenCalledWith("get_session_git_diff", {
       sessionId: "s1",
+    });
+  });
+
+  it("uses camelCase keys for Phase 1 Mission Control & project metadata commands", async () => {
+    await api.updateProjectMetadata("p1", {
+      lifecycleStatus: "paused",
+      pinned: true,
+      groupName: "Work",
+      sortOrder: 2,
+      accentColor: "#3b82f6",
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("update_project_metadata", {
+      id: "p1",
+      input: {
+        lifecycleStatus: "paused",
+        pinned: true,
+        groupName: "Work",
+        sortOrder: 2,
+        accentColor: "#3b82f6",
+      },
+    });
+
+    await api.setProjectLifecycleStatus("p1", "archived");
+    expect(mockedInvoke).toHaveBeenCalledWith("set_project_lifecycle_status", {
+      id: "p1",
+      lifecycleStatus: "archived",
+    });
+
+    await api.setProjectPinned("p1", true);
+    expect(mockedInvoke).toHaveBeenCalledWith("set_project_pinned", {
+      id: "p1",
+      pinned: true,
+    });
+
+    await api.setProjectGroup("p1", "Infra");
+    expect(mockedInvoke).toHaveBeenCalledWith("set_project_group", {
+      id: "p1",
+      groupName: "Infra",
+    });
+
+    await api.reorderProjects(["p2", "p1"]);
+    expect(mockedInvoke).toHaveBeenCalledWith("reorder_projects", {
+      projectIds: ["p2", "p1"],
+    });
+
+    await api.getProjectActivityRollup();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_project_activity_rollup");
+
+    await api.getProjectActivitySummary("p1");
+    expect(mockedInvoke).toHaveBeenCalledWith("get_project_activity_summary", {
+      projectId: "p1",
+    });
+
+    await api.listAllQueuedTasks({
+      statuses: ["needs_review", "running"],
+      projectId: "p1",
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("list_all_queued_tasks", {
+      statuses: ["needs_review", "running"],
+      projectId: "p1",
+    });
+
+    await api.getGlobalTaskQueueState();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_global_task_queue_state");
+
+    await api.pauseAllTaskQueues();
+    expect(mockedInvoke).toHaveBeenCalledWith("pause_all_task_queues");
+
+    await api.resumeAllTaskQueues();
+    expect(mockedInvoke).toHaveBeenCalledWith("resume_all_task_queues");
+
+    await api.setGlobalTaskQueuePaused(true);
+    expect(mockedInvoke).toHaveBeenCalledWith("set_global_task_queue_paused", {
+      paused: true,
+    });
+  });
+
+  it("wraps Phase 2 Unified Inbox, Notifications, and Session Snooze RPCs", async () => {
+    mockedInvoke.mockResolvedValue({} as never);
+
+    await api.getInboxSummary();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_inbox_summary");
+
+    await api.listActionNeededItems("p1");
+    expect(mockedInvoke).toHaveBeenCalledWith("list_action_needed_items", {
+      projectId: "p1",
+    });
+
+    await api.resolvePermissionAction("req-1", "allow_session");
+    expect(mockedInvoke).toHaveBeenCalledWith("resolve_permission_action", {
+      requestId: "req-1",
+      decision: "allow_session",
+    });
+
+    await api.answerSessionQuestion("s1", "Yes, proceed");
+    expect(mockedInvoke).toHaveBeenCalledWith("answer_session_question", {
+      sessionId: "s1",
+      answer: "Yes, proceed",
+    });
+
+    await api.replyToNotification("n1", "Approved");
+    expect(mockedInvoke).toHaveBeenCalledWith("reply_to_notification", {
+      notificationId: "n1",
+      message: "Approved",
+    });
+
+    await api.listNotifications({ unreadOnly: true, projectId: "p1" });
+    expect(mockedInvoke).toHaveBeenCalledWith("list_notifications", {
+      filter: { unreadOnly: true, projectId: "p1" },
+    });
+
+    await api.markNotificationRead("n1");
+    expect(mockedInvoke).toHaveBeenCalledWith("mark_notification_read", {
+      id: "n1",
+    });
+
+    await api.markAllNotificationsRead("p1");
+    expect(mockedInvoke).toHaveBeenCalledWith("mark_all_notifications_read", {
+      projectId: "p1",
+    });
+
+    await api.dismissNotification("n1");
+    expect(mockedInvoke).toHaveBeenCalledWith("dismiss_notification", {
+      id: "n1",
+    });
+
+    await api.dismissAllNotifications();
+    expect(mockedInvoke).toHaveBeenCalledWith("dismiss_all_notifications", {});
+
+    await api.snoozeSession("s1", "2026-12-24T09:00:00Z");
+    expect(mockedInvoke).toHaveBeenCalledWith("snooze_session", {
+      sessionId: "s1",
+      snoozedUntil: "2026-12-24T09:00:00Z",
+    });
+
+    await api.unsnoozeSession("s1");
+    expect(mockedInvoke).toHaveBeenCalledWith("unsnooze_session", {
+      sessionId: "s1",
+    });
+  });
+
+  it("wraps Phase 4 Webhook Automation RPCs", async () => {
+    mockedInvoke.mockResolvedValue({} as never);
+
+    await api.rotateAutomationWebhookSecret("auto-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("rotate_automation_webhook_secret", {
+      id: "auto-1",
+      customSecret: null,
+    });
+
+    await api.rotateAutomationWebhookSecret("auto-1", "custom-sec-123");
+    expect(mockedInvoke).toHaveBeenCalledWith("rotate_automation_webhook_secret", {
+      id: "auto-1",
+      customSecret: "custom-sec-123",
+    });
+
+    const testInput = {
+      automationId: "auto-1",
+      provider: "github" as const,
+      eventType: "pull_request",
+      payloadJson: '{"action":"opened"}',
+      eventFilterJson: '{"eventTypes":["pull_request"]}',
+      promptTemplate: "Review {{event.title}}",
+      projectId: "proj-1",
+    };
+    await api.testAutomationWebhook(testInput);
+    expect(mockedInvoke).toHaveBeenCalledWith("test_automation_webhook", {
+      input: testInput,
+    });
+
+    await api.listWebhookDeliveries("auto-1", 25);
+    expect(mockedInvoke).toHaveBeenCalledWith("list_webhook_deliveries", {
+      automationId: "auto-1",
+      limit: 25,
+    });
+
+    await api.getWebhookDelivery("del-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("get_webhook_delivery", {
+      id: "del-1",
+    });
+  });
+
+  it("uses camelCase keys for pending message queue RPCs", async () => {
+    const emptyState = { items: [], paused: false, priorityId: null };
+    mockedInvoke.mockResolvedValue(emptyState as never);
+
+    await api.getPendingMessages("s1");
+    expect(mockedInvoke).toHaveBeenCalledWith("get_pending_messages", {
+      sessionId: "s1",
+    });
+
+    const input = {
+      text: "Follow up",
+      persistedUserContent: "Follow up",
+      promptText: "Follow up",
+      attachments: [],
+      quotedSnippets: [],
+      browserComments: [],
+      diffComments: [],
+    };
+    await api.enqueuePendingMessage("s1", input);
+    expect(mockedInvoke).toHaveBeenCalledWith("enqueue_pending_message", {
+      sessionId: "s1",
+      input,
+    });
+
+    await api.removePendingMessage("s1", "pending-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("remove_pending_message", {
+      sessionId: "s1",
+      messageId: "pending-1",
+    });
+
+    await api.sendPendingMessageNow("s1", "pending-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("send_pending_message_now", {
+      sessionId: "s1",
+      messageId: "pending-1",
+    });
+
+    await api.setPendingQueuePaused("s1", true);
+    expect(mockedInvoke).toHaveBeenCalledWith("set_pending_queue_paused", {
+      sessionId: "s1",
+      paused: true,
     });
   });
 });

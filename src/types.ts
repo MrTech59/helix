@@ -18,6 +18,276 @@ export interface PermissionRule {
   created_at: string;
 }
 
+export type ProjectLifecycleStatus = "active" | "paused" | "archived";
+
+export type ProjectHealthState =
+  | "needs_you"
+  | "busy"
+  | "queued_paused"
+  | "idle"
+  | "paused"
+  | "archived";
+
+export interface UpdateProjectMetadataInput {
+  lifecycleStatus?: ProjectLifecycleStatus;
+  pinned?: boolean;
+  groupName?: string | null;
+  sortOrder?: number;
+  accentColor?: string | null;
+}
+
+export interface ProjectActivitySessionRef {
+  sessionId: string;
+  title: string;
+  isTeamwork: boolean;
+  hasPendingPermission: boolean;
+  parentSessionId?: string | null;
+  teamworkRunId?: string | null;
+  teamworkRunStatus?: string | null;
+  teamworkTaskKey?: string | null;
+  teamworkRole?: string | null;
+  teamworkTaskStatus?: string | null;
+}
+
+export interface ProjectActivityTaskRef {
+  taskId: string;
+  title: string;
+  status: string;
+  sessionId: string | null;
+  worktreeBranch: string | null;
+  prUrl: string | null;
+}
+
+export interface ProjectActivityPermissionRef {
+  requestId: string;
+  sessionId: string;
+  projectId: string | null;
+  toolName: string;
+  eventPayload: PermissionRequestEvent | Record<string, unknown>;
+}
+
+export interface ProjectActivitySummary {
+  projectId: string;
+  lifecycleStatus: ProjectLifecycleStatus;
+  pinned: boolean;
+  groupName: string | null;
+  sortOrder: number;
+  accentColor: string | null;
+  runningSessionsCount: number;
+  runningTasksCount: number;
+  queuedTasksCount: number;
+  needsReviewTasksCount: number;
+  pendingPermissionsCount: number;
+  pendingQuestionsCount?: number;
+  blockedTeamworkCount?: number;
+  actionNotificationsCount?: number;
+  needsAttentionCount: number;
+  lastActivityAt: string;
+  autoStart: boolean;
+  maxConcurrency: number;
+  healthState: ProjectHealthState;
+  activeSessions: ProjectActivitySessionRef[];
+  runningTasks: ProjectActivityTaskRef[];
+  needsReviewTasks: ProjectActivityTaskRef[];
+  pendingPermissions: ProjectActivityPermissionRef[];
+}
+
+export interface CrossProjectQueuedTask extends QueuedTask {
+  projectName: string;
+  projectLifecycleStatus: ProjectLifecycleStatus | string;
+  projectAccentColor: string | null;
+}
+
+export interface GlobalTaskQueueState {
+  globalPaused: boolean;
+}
+
+export type NotificationUrgency = "info" | "action_needed";
+
+export interface Notification {
+  id: string;
+  projectId: string | null;
+  sessionId: string | null;
+  kind: string;
+  urgency: NotificationUrgency;
+  title: string;
+  body: string;
+  actionPayloadJson: string | null;
+  readAt: string | null;
+  dismissedAt: string | null;
+  createdAt: string;
+}
+
+export interface ListNotificationsFilter {
+  unreadOnly?: boolean;
+  includeDismissed?: boolean;
+  includeSnoozed?: boolean;
+  urgency?: NotificationUrgency;
+  projectId?: string;
+  sessionId?: string;
+  limit?: number;
+}
+
+export interface CreateNotificationInput {
+  projectId?: string | null;
+  sessionId?: string | null;
+  kind?: string;
+  urgency?: NotificationUrgency;
+  title: string;
+  body?: string;
+  actionPayloadJson?: string | null;
+}
+
+export type ActionNeededKind =
+  | "pending_permission"
+  | "pending_question"
+  | "teamwork_blocked"
+  | "task_needs_review"
+  | "agent_notification";
+
+export interface PendingPermissionActionPayload {
+  requestId: string;
+  sessionId: string;
+  parentSessionId?: string | null;
+  toolName: string;
+  eventPayload?: PermissionRequestEvent | Record<string, unknown> | null;
+}
+
+export type PendingQuestionEntry =
+  | string
+  | {
+      question?: string;
+      header?: string;
+      options?: Array<string | { label?: string; value?: string; description?: string }>;
+      multiSelect?: boolean;
+    };
+
+export interface PendingQuestionActionPayload {
+  sessionId: string;
+  messageId: string;
+  questions:
+    | PendingQuestionEntry[]
+    | {
+        questions?: PendingQuestionEntry[];
+        question?: string;
+        header?: string;
+        options?: Array<string | { label?: string; value?: string; description?: string }>;
+        multiSelect?: boolean;
+      };
+}
+
+export interface TeamworkBlockedActionPayload {
+  runId: string;
+  taskId: string | null;
+  taskKey?: string | null;
+  role?: string | null;
+  taskStatus: string;
+  runStatus: string;
+  sessionId: string;
+  workerSessionId?: string | null;
+  worktreeMergeError?: string | null;
+  resultSummary?: string | null;
+  reworkFeedback?: string | null;
+  runError?: string | null;
+  canRetry: boolean;
+  canResume: boolean;
+}
+
+export interface TaskNeedsReviewActionPayload {
+  taskId: string;
+  title: string;
+  status: string;
+  sessionId?: string | null;
+  worktreeBranch?: string | null;
+  prUrl?: string | null;
+  diffSummaryJson?: string | null;
+  summary?: string | null;
+}
+
+export interface AgentNotificationActionPayload {
+  notificationId: string;
+  kind: string;
+  urgency: NotificationUrgency;
+  title: string;
+  body: string;
+  actionPayloadJson?: string | null;
+  readAt?: string | null;
+}
+
+export interface ActionNeededItem {
+  id: string;
+  kind: ActionNeededKind;
+  projectId: string | null;
+  projectName: string | null;
+  projectAccentColor: string | null;
+  sessionId: string | null;
+  sessionTitle: string | null;
+  originConnectorId?: string | null;
+  originPlatform?: string | null;
+  title: string;
+  subtitle: string | null;
+  createdAt: string;
+  payload:
+    | PendingPermissionActionPayload
+    | PendingQuestionActionPayload
+    | TeamworkBlockedActionPayload
+    | TaskNeedsReviewActionPayload
+    | AgentNotificationActionPayload
+    | Record<string, unknown>;
+}
+
+export interface SnoozedSessionRef {
+  sessionId: string;
+  projectId: string | null;
+  projectName: string | null;
+  title: string;
+  snoozedUntil: string;
+  originConnectorId?: string | null;
+  originPlatform?: string | null;
+}
+
+export interface InboxSummary {
+  actionNeededCount: number;
+  unreadNotificationsCount: number;
+  totalBadgeCount: number;
+  snoozedSessionsCount: number;
+  actionNeeded: ActionNeededItem[];
+  snoozedSessions: SnoozedSessionRef[];
+}
+
+export type PermissionDecision =
+  | "allow_once"
+  | "allow_session"
+  | "allow_session_all"
+  | "deny";
+
+export interface AnswerSessionQuestionResult {
+  sessionId: string;
+  messageId: string;
+  answered: boolean;
+}
+
+export interface ReplyToNotificationResult {
+  notification: Notification;
+  sessionId: string;
+  messageId: string;
+}
+
+export interface InboxUpdatedEvent {
+  reason: string;
+  projectId: string | null;
+  sessionId: string | null;
+}
+
+export type SessionWakeReason = "manual" | "timer_due" | "blocking_permission";
+
+export interface SessionSnoozeUpdatedEvent {
+  sessionId: string;
+  projectId: string | null;
+  snoozedUntil: string | null;
+  wakeReason: SessionWakeReason | null;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -32,6 +302,11 @@ export interface Project {
   memory_provider?: string | null;
   memory_bank_id?: string | null;
   enabled_mcp_server_ids?: string;
+  lifecycle_status?: ProjectLifecycleStatus;
+  pinned?: boolean;
+  group_name?: string | null;
+  sort_order?: number;
+  accent_color?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -63,6 +338,11 @@ export interface Session {
   remote_working_dir?: string | null;
   remote_sync_mode?: RemoteSyncMode | string | null;
   remote_agent_connection_id?: string | null;
+  snoozed_until?: string | null;
+  origin_connector_id?: string | null;
+  origin_platform?: string | null;
+  originConnectorId?: string | null;
+  originPlatform?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -874,6 +1154,14 @@ export interface WorkspaceFileContent {
   mimeType?: string;
 }
 
+export interface WorkspaceDirectoryEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  isSymlink: boolean;
+  isIgnored: boolean;
+}
+
 export interface SessionRemoteDirectoryEntry {
   name: string;
   path: string;
@@ -957,6 +1245,8 @@ export interface TeamworkRun {
   remote_run_id?: string | null;
   remote_session_id?: string | null;
   execution_mode?: "local" | "remote_native" | "remote_fallback" | string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -996,6 +1286,8 @@ export interface TeamworkTask {
   target_node_id?: string | null;
   remote_task_id?: string | null;
   resolved_os?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1144,6 +1436,7 @@ export interface SessionLiveState {
 export interface ActiveSessionsSummary {
   promptSessionIds: string[];
   teamworkSessionIds: string[];
+  taskSessionIds?: string[];
   pendingPermissionSessionIds?: string[];
 }
 
@@ -1635,6 +1928,9 @@ export interface IssueSummary {
   commentCount: number;
   createdAt: string;
   updatedAt: string;
+  isAssignedToViewer?: boolean | null;
+  isAuthoredByViewer?: boolean | null;
+  linkedSessionCount?: number | null;
 }
 
 export interface IssueComment {
@@ -1667,6 +1963,113 @@ export interface IssuePage {
   items: IssueSummary[];
   hasMore: boolean;
   capabilities: IssueCapabilities;
+}
+
+export interface CrossProjectIssueFilter {
+  state?: "open" | "closed" | "all";
+  involvement?: "all" | "assigned" | "authored";
+  search?: string;
+  labels?: string[];
+  provider?: SourceControlProviderKind | "all";
+  projectIds?: string[];
+  limitPerProject?: number;
+  page?: number;
+}
+
+export interface CrossProjectIssueItem {
+  projectId: string;
+  projectName: string;
+  repoPath: string;
+  issueScope: string;
+  host: string;
+  issue: IssueSummary;
+  linkedSessionCount: number;
+}
+
+export interface CrossProjectIssueError {
+  projectId: string;
+  projectName: string;
+  provider: SourceControlProviderKind | string;
+  issueScope: string;
+  message: string;
+}
+
+export interface CrossProjectLinkedIssueProject {
+  projectId: string;
+  projectName: string;
+  provider: SourceControlProviderKind | string;
+  host: string;
+  repoPath: string;
+  issueScope: string;
+  issueCount: number;
+  hasMore: boolean;
+  capabilities: IssueCapabilities | null;
+}
+
+export interface CrossProjectIssuePage {
+  items: CrossProjectIssueItem[];
+  errors: CrossProjectIssueError[];
+  configuredProjectCount: number;
+  page: number;
+  hasMore: boolean;
+  linkedProjects: CrossProjectLinkedIssueProject[];
+  unlinkedProjects: CrossProjectUnlinkedProject[];
+}
+
+export type IssueFilterQueue =
+  | "all_open"
+  | "assigned_to_me"
+  | "unassigned"
+  | "in_progress"
+  | "closed"
+  | "all";
+
+export type IssueFilterStateValue = "open" | "in_progress" | "closed" | "all";
+export type IssueFilterProviderValue = "all" | SourceControlProviderKind;
+export type IssueFilterSortMode =
+  | "triage"
+  | "updated"
+  | "newest"
+  | "oldest"
+  | "most_discussed";
+export type IssueFilterGroupMode =
+  | "triage"
+  | "flat"
+  | "project"
+  | "state"
+  | "assignee"
+  | "provider"
+  | "type";
+export type IssueFilterDensity = "comfortable" | "compact";
+
+export interface IssueFilterState {
+  queue: IssueFilterQueue;
+  stateFilter: IssueFilterStateValue;
+  projectFilter: string;
+  providerFilter: IssueFilterProviderValue;
+  assigneeFilter: string;
+  authorFilter: string;
+  labelFilter: string;
+  typeFilter: string;
+  search: string;
+  sortMode: IssueFilterSortMode;
+  groupMode: IssueFilterGroupMode;
+  density: IssueFilterDensity;
+}
+
+export interface IssueFilterPreset {
+  id: string;
+  name: string;
+  filters: IssueFilterState;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IssueViewState {
+  scopeKey: string;
+  filters: IssueFilterState;
+  activePresetId: string | null;
+  updatedAt: string;
 }
 
 export interface CreateIssueInput {
@@ -2298,10 +2701,50 @@ export interface AutoRetentionConfig {
   lastRunAt?: string | null;
 }
 
-// Scheduled / Cron Automations
-export type AutomationExecutionMode = "prompt" | "teamwork";
-export type AutomationRunTrigger = "schedule" | "manual";
+// Scheduled & Webhook / Event-Driven Automations
+export type AutomationExecutionMode = "prompt" | "teamwork" | "enqueue_task";
+export type AutomationTriggerType =
+  | "schedule"
+  | "webhook"
+  | "source_control_event";
+export type AutomationRunTrigger =
+  | "schedule"
+  | "manual"
+  | "webhook"
+  | "source_control_event";
 export type AutomationRunStatus = "running" | "completed" | "failed" | "cancelled";
+export type WebhookProvider = "generic" | "github" | "gitlab" | "azure_devops";
+export type WebhookFieldRuleOperator =
+  | "equals"
+  | "not_equals"
+  | "contains"
+  | "starts_with"
+  | "exists"
+  | "in";
+export type WebhookDeliveryStatus =
+  | "accepted"
+  | "filtered"
+  | "duplicate"
+  | "skipped_disabled"
+  | "skipped_project_paused"
+  | "rejected_signature"
+  | "rejected_rate_limited"
+  | "rejected_payload"
+  | "failed";
+
+export interface WebhookFieldRule {
+  path: string;
+  operator: WebhookFieldRuleOperator | string;
+  value?: string | null;
+}
+
+export interface WebhookEventFilter {
+  eventTypes?: string[];
+  actions?: string[];
+  branches?: string[];
+  labels?: string[];
+  rules?: WebhookFieldRule[];
+}
 
 export interface Automation {
   id: string;
@@ -2322,6 +2765,13 @@ export interface Automation {
   permissionPolicy: string;
   notifyOnCompletion: boolean;
   notifyOnFailure: boolean;
+  triggerType?: AutomationTriggerType | string;
+  webhookTriggerId?: string | null;
+  webhookProvider?: WebhookProvider | string;
+  hasWebhookSecret?: boolean;
+  webhookSecretPreview?: string | null;
+  eventFilterJson?: string;
+  rateLimitPerMinute?: number;
   lastRunAt?: string | null;
   nextRunAt?: string | null;
   lastStatus?: AutomationRunStatus | string | null;
@@ -2337,6 +2787,8 @@ export interface AutomationRun {
   sessionId?: string | null;
   teamworkRunId?: string | null;
   remoteTaskId?: string | null;
+  queuedTaskId?: string | null;
+  webhookDeliveryId?: string | null;
   resolvedPrompt: string;
   outputSummary?: string | null;
   error?: string | null;
@@ -2362,7 +2814,7 @@ export interface CreateAutomationInput {
   configOptionsJson?: string;
   teamPresetId?: string | null;
   promptTemplate: string;
-  cronExpression: string;
+  cronExpression?: string;
   timezone?: string;
   enabled?: boolean;
   targetNodeId?: string | null;
@@ -2370,6 +2822,11 @@ export interface CreateAutomationInput {
   permissionPolicy?: string;
   notifyOnCompletion?: boolean;
   notifyOnFailure?: boolean;
+  triggerType?: AutomationTriggerType;
+  webhookProvider?: WebhookProvider;
+  webhookSecret?: string | null;
+  eventFilterJson?: string;
+  rateLimitPerMinute?: number;
 }
 
 export interface UpdateAutomationInput {
@@ -2390,6 +2847,63 @@ export interface UpdateAutomationInput {
   permissionPolicy?: string;
   notifyOnCompletion?: boolean;
   notifyOnFailure?: boolean;
+  triggerType?: AutomationTriggerType;
+  webhookProvider?: WebhookProvider;
+  webhookSecret?: string | null;
+  eventFilterJson?: string;
+  rateLimitPerMinute?: number;
+}
+
+export interface WebhookDelivery {
+  id: string;
+  automationId: string;
+  triggerId: string;
+  deliveryId?: string | null;
+  eventType?: string | null;
+  provider: WebhookProvider | string;
+  status: WebhookDeliveryStatus | string;
+  httpStatus: number;
+  reason?: string | null;
+  requestHeadersJson: string;
+  payloadPreview: string;
+  resolvedPrompt?: string | null;
+  automationRunId?: string | null;
+  sessionId?: string | null;
+  queuedTaskId?: string | null;
+  teamworkRunId?: string | null;
+  receivedAt: string;
+  processedAt?: string | null;
+}
+
+export interface RotateWebhookSecretResult {
+  automation: Automation;
+  secret: string;
+}
+
+export interface TestWebhookInput {
+  automationId?: string | null;
+  provider?: WebhookProvider | string | null;
+  eventType?: string | null;
+  headers?: Record<string, string>;
+  payloadJson: string;
+  eventFilterJson?: string | null;
+  promptTemplate?: string | null;
+  automationName?: string | null;
+  projectId?: string | null;
+  timezone?: string | null;
+}
+
+export interface TestWebhookResult {
+  validPayload: boolean;
+  detectedEventType: string;
+  matchedFilter: boolean;
+  filterReason?: string | null;
+  projectLifecycleStatus?: string | null;
+  wouldSkipPausedProject: boolean;
+  renderedPrompt: string;
+  extractedVariables: Record<string, string>;
+  missingVariables: string[];
+  error?: string | null;
 }
 
 // Project-Level Unattended Task Queue
@@ -2445,6 +2959,8 @@ export interface QueuedTask {
   sourceIssueKey?: string | null;
   sourceIssueUrl?: string | null;
   sourceIssueTitle?: string | null;
+  originConnectorId?: string | null;
+  originPlatform?: string | null;
   claimedBy?: string | null;
   claimedAt?: string | null;
   attemptCount: number;
@@ -2476,6 +2992,8 @@ export interface CreateQueuedTaskInput {
   sourceIssueKey?: string | null;
   sourceIssueUrl?: string | null;
   sourceIssueTitle?: string | null;
+  originConnectorId?: string | null;
+  originPlatform?: string | null;
 }
 
 export interface UpdateQueuedTaskInput {
@@ -2640,4 +3158,123 @@ export interface CheckpointRestoreResult {
   checkpoint: WorktreeCheckpoint;
   restoredFilesCount: number;
   headReset: boolean;
+}
+
+// ── Messaging Connectors Framework & Telegram Bot (Issue #40) ──
+
+export type ConnectorPlatform = "telegram" | string;
+
+export type ConnectorPermissionPolicy =
+  | "interactive"
+  | "safe"
+  | "allow-all"
+  | "deny-all";
+
+export type ConnectorMode = "dispatcher" | "direct";
+
+export type ConnectorRuntimeState =
+  | "stopped"
+  | "starting"
+  | "connected"
+  | "reconnecting"
+  | "error";
+
+export interface MessagingConnectorRecord {
+  id: string;
+  platform: ConnectorPlatform;
+  name: string;
+  enabled: boolean;
+  tokenSecretId: string | null;
+  defaultProjectId: string | null;
+  defaultAgentConnectionId: string | null;
+  permissionPolicy: ConnectorPermissionPolicy | string;
+  forwardAllNotifications: boolean;
+  mirrorDesktopUpdates: boolean;
+  configJson: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateMessagingConnectorInput {
+  platform: ConnectorPlatform;
+  name: string;
+  enabled?: boolean;
+  tokenSecretId?: string | null;
+  defaultProjectId?: string | null;
+  defaultAgentConnectionId?: string | null;
+  permissionPolicy?: ConnectorPermissionPolicy | string;
+  forwardAllNotifications?: boolean;
+  mirrorDesktopUpdates?: boolean;
+  configJson?: string;
+}
+
+export interface UpdateMessagingConnectorInput {
+  name?: string;
+  enabled?: boolean;
+  tokenSecretId?: string | null;
+  defaultProjectId?: string | null;
+  defaultAgentConnectionId?: string | null;
+  permissionPolicy?: ConnectorPermissionPolicy | string;
+  forwardAllNotifications?: boolean;
+  mirrorDesktopUpdates?: boolean;
+  configJson?: string;
+}
+
+export interface ConnectorAllowedSender {
+  id: string;
+  connectorId: string;
+  platformUserId: string;
+  platformUsername: string | null;
+  displayName: string | null;
+  role: "user" | "admin" | string;
+  pairedAt: string;
+  lastSeenAt: string | null;
+}
+
+export interface AddConnectorAllowedSenderInput {
+  platformUserId: string;
+  platformUsername?: string | null;
+  displayName?: string | null;
+  role?: "user" | "admin" | string;
+}
+
+export interface ConnectorPairingCode {
+  id: string;
+  connectorId: string;
+  code: string;
+  expiresAt: string;
+  consumedAt: string | null;
+  consumedByPlatformUserId: string | null;
+  createdAt: string;
+}
+
+export interface ConnectorEvent {
+  id: string;
+  connectorId: string;
+  eventType: string;
+  level: "info" | "warn" | "error" | string;
+  summary: string;
+  payloadJson: string;
+  createdAt: string;
+}
+
+export interface ConnectorStatus {
+  connectorId: string;
+  platform: ConnectorPlatform;
+  name: string;
+  enabled: boolean;
+  state: ConnectorRuntimeState;
+  botUsername: string | null;
+  lastError: string | null;
+  connectedAt: string | null;
+  updatedAt: string;
+}
+
+export interface ConnectorTestResult {
+  ok: boolean;
+  platform: ConnectorPlatform;
+  botId: string | null;
+  botUsername: string | null;
+  displayName: string | null;
+  message: string;
 }

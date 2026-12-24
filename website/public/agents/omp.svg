@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <title>Oh My Pi (OMP)</title>
+  <rect x="2" y="2" width="20" height="20" rx="5" fill="#1e0c16" stroke="#f43f5e" stroke-width="1.6"/>
+  <path d="M6.5 8.5H17.5" stroke="#fb7185" stroke-width="2" stroke-linecap="round"/>
+  <path d="M9.5 8.5V14.5C9.5 15.8 8.7 16.8 7.6 17" stroke="#f43f5e" stroke-width="2" stroke-linecap="round"/>
+  <path d="M14.5 8.5V14.8C14.5 16 15.3 16.7 16.5 16.5" stroke="#fda4af" stroke-width="2" stroke-linecap="round"/>
+</svg>

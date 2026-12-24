@@ -817,6 +817,8 @@ async fn manager_caches_reads_supports_force_refresh_swr_and_write_invalidation(
         pr_diff_stale: Duration::from_secs(60),
         issue_list_fresh: Duration::from_secs(60),
         issue_list_stale: Duration::from_secs(60),
+        cross_project_issue_list_fresh: Duration::from_secs(60),
+        cross_project_issue_list_stale: Duration::from_secs(60),
         issue_detail_fresh: Duration::from_secs(60),
         issue_detail_stale: Duration::from_secs(60),
     });

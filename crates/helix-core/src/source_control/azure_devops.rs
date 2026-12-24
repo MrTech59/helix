@@ -42,7 +42,31 @@ struct AdoViewerIdentity {
 
 impl AdoViewerIdentity {
     fn matches_actor(&self, actor_val: Option<&Value>) -> bool {
-        let Some(obj) = actor_val.and_then(Value::as_object) else {
+        let Some(val) = actor_val else {
+            return false;
+        };
+        if let Some(raw) = val.as_str() {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return false;
+            }
+            if let Some(u) = self.unique_name.as_deref().filter(|s| !s.is_empty()) {
+                if trimmed.eq_ignore_ascii_case(u)
+                    || trimmed
+                        .to_ascii_lowercase()
+                        .contains(&format!("<{}>", u.to_ascii_lowercase()))
+                {
+                    return true;
+                }
+            }
+            if let Some(d) = self.display_name.as_deref().filter(|s| !s.is_empty()) {
+                if trimmed.eq_ignore_ascii_case(d) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        let Some(obj) = val.as_object() else {
             return false;
         };
         if let Some(id) = obj.get("id").and_then(Value::as_str) {
@@ -848,6 +872,7 @@ fn parse_ado_work_item_summary(
     item: &Value,
     org_base: &str,
     project: &str,
+    viewer: Option<&AdoViewerIdentity>,
 ) -> Option<IssueSummary> {
     let id = item.get("id")?.as_u64()?;
     let fields = item.get("fields")?;
@@ -865,10 +890,14 @@ fn parse_ado_work_item_summary(
         .get("System.WorkItemType")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let author = parse_ado_actor(fields.get("System.CreatedBy"));
-    let assignees = parse_ado_actor(fields.get("System.AssignedTo"))
+    let created_by_val = fields.get("System.CreatedBy");
+    let assigned_to_val = fields.get("System.AssignedTo");
+    let author = parse_ado_actor(created_by_val);
+    let assignees = parse_ado_actor(assigned_to_val)
         .into_iter()
         .collect();
+    let is_authored_by_viewer = viewer.map(|v| v.matches_actor(created_by_val));
+    let is_assigned_to_viewer = viewer.map(|v| v.matches_actor(assigned_to_val));
     let labels = fields
         .get("System.Tags")
         .and_then(Value::as_str)
@@ -911,6 +940,9 @@ fn parse_ado_work_item_summary(
         assignees,
         labels,
         comment_count,
+        is_assigned_to_viewer,
+        is_authored_by_viewer,
+        linked_session_count: None,
         created_at,
         updated_at,
     })
@@ -2328,6 +2360,9 @@ impl IssueTracker for AzureDevOpsClient {
             })?;
         let org_base = self.org_base(&default_org_base);
         let limit = filter.limit.unwrap_or(30).clamp(1, 200);
+        let page = filter.page.unwrap_or(1).max(1);
+        let skip = (page - 1).saturating_mul(limit);
+        let top = page.saturating_mul(limit).clamp(1, 200);
 
         let mut clauses = vec![format!("[System.TeamProject] = '{}'", wiql_escape(&project))];
         match filter.state.as_deref().unwrap_or("open") {
@@ -2378,18 +2413,21 @@ impl IssueTracker for AzureDevOpsClient {
             "{}/{}/_apis/wit/wiql?$top={}&api-version={}",
             org_base,
             url_encode_segment(&project),
-            limit,
+            top,
             API_VERSION
         );
-        let wiql_val = self
-            .send_json(
+        let (wiql_res, viewer_res) = tokio::join!(
+            self.send_json(
                 self.request(reqwest::Method::POST, &wiql_url, cred)
                     .json(&json!({ "query": wiql })),
                 "query work items (WIQL)",
-            )
-            .await?;
+            ),
+            self.current_user_identity(&org_base, cred),
+        );
+        let wiql_val = wiql_res?;
+        let viewer = viewer_res.ok();
 
-        let ids: Vec<u64> = wiql_val
+        let all_ids: Vec<u64> = wiql_val
             .get("workItems")
             .and_then(Value::as_array)
             .map(|arr| {
@@ -2399,6 +2437,8 @@ impl IssueTracker for AzureDevOpsClient {
             })
             .unwrap_or_default();
 
+        let ids: Vec<u64> = all_ids.into_iter().skip(skip).take(limit).collect();
+
         if ids.is_empty() {
             return Ok(IssuePage {
                 items: Vec::new(),
@@ -2407,7 +2447,7 @@ impl IssueTracker for AzureDevOpsClient {
             });
         }
 
-        let has_more = ids.len() >= limit;
+        let has_more = ids.len() >= limit && skip.saturating_add(ids.len()) < 200;
         let batch_url = format!("{}/_apis/wit/workitemsbatch?api-version={}", org_base, API_VERSION);
         let batch_payload = json!({
             "ids": ids,
@@ -2435,7 +2475,19 @@ impl IssueTracker for AzureDevOpsClient {
         let mut items = Vec::new();
         if let Some(arr) = batch_val.get("value").and_then(Value::as_array) {
             for wi in arr {
-                if let Some(summary) = parse_ado_work_item_summary(wi, &org_base, &project) {
+                if let Some(mut summary) =
+                    parse_ado_work_item_summary(wi, &org_base, &project, viewer.as_ref())
+                {
+                    if filter.involvement.as_deref() == Some("assigned")
+                        && summary.is_assigned_to_viewer.is_none()
+                    {
+                        summary.is_assigned_to_viewer = Some(true);
+                    }
+                    if filter.involvement.as_deref() == Some("authored")
+                        && summary.is_authored_by_viewer.is_none()
+                    {
+                        summary.is_authored_by_viewer = Some(true);
+                    }
                     items.push(summary);
                 }
             }
@@ -2474,7 +2526,7 @@ impl IssueTracker for AzureDevOpsClient {
             org_base, proj_enc, id_str
         );
 
-        let (wi_res, comments_res) = tokio::join!(
+        let (wi_res, comments_res, viewer_res) = tokio::join!(
             self.send_json(
                 self.request(reqwest::Method::GET, &wi_url, cred),
                 "get work item"
@@ -2482,13 +2534,16 @@ impl IssueTracker for AzureDevOpsClient {
             self.send_json(
                 self.request(reqwest::Method::GET, &comments_url, cred),
                 "list work item comments"
-            )
+            ),
+            self.current_user_identity(&org_base, cred),
         );
 
         let wi_val = wi_res?;
-        let summary = parse_ado_work_item_summary(&wi_val, &org_base, &project).ok_or_else(|| {
-            SourceControlError::internal("Azure DevOps work item payload missing fields")
-        })?;
+        let viewer = viewer_res.ok();
+        let summary = parse_ado_work_item_summary(&wi_val, &org_base, &project, viewer.as_ref())
+            .ok_or_else(|| {
+                SourceControlError::internal("Azure DevOps work item payload missing fields")
+            })?;
         let body = wi_val
             .pointer("/fields/System.Description")
             .and_then(Value::as_str)
@@ -2695,9 +2750,12 @@ impl IssueTracker for AzureDevOpsClient {
             )
             .await?;
 
-        parse_ado_work_item_summary(&val, &org_base, &project).ok_or_else(|| {
-            SourceControlError::internal("Azure DevOps create work item response missing fields")
-        })
+        let mut summary = parse_ado_work_item_summary(&val, &org_base, &project, None)
+            .ok_or_else(|| {
+                SourceControlError::internal("Azure DevOps create work item response missing fields")
+            })?;
+        summary.is_authored_by_viewer = Some(true);
+        Ok(summary)
     }
 
     async fn comment_on_issue(

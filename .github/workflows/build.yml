@@ -22,21 +22,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-15-intel
-            target: aarch64-apple-darwin
-            args: --target aarch64-apple-darwin
-            artifact_suffix: macos-arm64
-          - platform: macos-15-intel
-            target: x86_64-apple-darwin
-            args: --target x86_64-apple-darwin
-            artifact_suffix: macos-x64
           - platform: ubuntu-24.04
-            target: ''
-            args: ''
             artifact_suffix: linux-x64
           - platform: windows-latest
-            target: ''
-            args: ''
             artifact_suffix: windows-x64
 
     runs-on: ${{ matrix.platform }}
@@ -53,8 +41,6 @@ jobs:
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -81,28 +67,6 @@ jobs:
           # Cargo [profile.release] still strips the Rust binary.
           echo "NO_STRIP=true" >> "$GITHUB_ENV"
 
-      - name: Configure optional Apple signing environment
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          _APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          _APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          _APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          _APPLE_ID: ${{ secrets.APPLE_ID }}
-          _APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          _APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          for var in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
-            src="_${var}"
-            if [ -n "${!src}" ]; then
-              {
-                echo "${var}<<__HELIX_EOF__"
-                printf '%s\n' "${!src}"
-                echo "__HELIX_EOF__"
-              } >> "$GITHUB_ENV"
-            fi
-          done
-
       - name: Prepare Windows ort-sys build directories
         if: runner.os == 'Windows'
         shell: pwsh
@@ -125,7 +89,6 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          args: ${{ matrix.args }}
           tagName: ${{ (github.event_name == 'push' || inputs.publish_release != false) && (startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v__VERSION__') || '' }}
           releaseName: ${{ (github.event_name == 'push' || inputs.publish_release != false) && format('Helix {0}', startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v__VERSION__') || '' }}
           releaseBody: |
@@ -140,11 +103,9 @@ jobs:
       - name: Build standalone helix-server binary
         shell: bash
         run: |
-          if [ -n "${{ matrix.target }}" ]; then
-            cargo build --release -p helix-server --target "${{ matrix.target }}"
-          else
-            cargo build --release -p helix-server
-          fi
+          # Include -p helix-acp-harness so Cargo uses the same unified feature
+          # set as `tauri build` and reuses compiled helix-core/helix-server rlibs.
+          cargo build --release -p helix-acp-harness -p helix-server --bin helix-server
 
       - name: Package standalone helix-server archive (Unix)
         if: runner.os != 'Windows'
@@ -154,12 +115,7 @@ jobs:
           ARCHIVE="${STAGE}.tar.gz"
           rm -rf "$STAGE" "$ARCHIVE"
           mkdir -p "$STAGE"
-          if [ -n "${{ matrix.target }}" ]; then
-            BIN="target/${{ matrix.target }}/release/helix-server"
-          else
-            BIN="target/release/helix-server"
-          fi
-          cp "$BIN" "$STAGE/helix-server"
+          cp "target/release/helix-server" "$STAGE/helix-server"
           chmod +x "$STAGE/helix-server"
           cp -r dist "$STAGE/dist"
           tar -czf "$ARCHIVE" "$STAGE"
@@ -202,7 +158,6 @@ jobs:
             target/**/release/bundle/**/*.tar.gz
             target/**/release/bundle/**/*.sig
             target/**/release/bundle/**/*.zip
-            target/**/release/bundle/**/*.dmg
             target/**/release/bundle/**/*.msi
             target/**/release/bundle/**/*.exe
             helix-server-*.tar.gz
@@ -210,12 +165,159 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  # Kept separate from `build` so GitHub-hosted macOS runner capacity issues
+  # do not block publishing the release. Both macOS targets run sequentially on
+  # a single runner to halve concurrent macOS runner demand. If this job fails,
+  # re-run failed jobs later to attach the macOS assets to the existing release.
+  build-macos:
+    name: Build (macos)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos
+
+      - name: Configure optional Apple signing environment
+        shell: bash
+        env:
+          _APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          _APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          _APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          _APPLE_ID: ${{ secrets.APPLE_ID }}
+          _APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          _APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # Match Tauri's default minimumSystemVersion so standalone helix-server
+          # reuses native/C/Rust build artifacts compiled during `tauri build`.
+          echo "MACOSX_DEPLOYMENT_TARGET=10.13" >> "$GITHUB_ENV"
+          for var in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            src="_${var}"
+            if [ -n "${!src}" ]; then
+              {
+                echo "${var}<<__HELIX_EOF__"
+                printf '%s\n' "${!src}"
+                echo "__HELIX_EOF__"
+              } >> "$GITHUB_ENV"
+            fi
+          done
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build and publish Tauri release (macos-arm64)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          args: --target aarch64-apple-darwin
+          tagName: ${{ (github.event_name == 'push' || inputs.publish_release != false) && (startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v__VERSION__') || '' }}
+          releaseName: ${{ (github.event_name == 'push' || inputs.publish_release != false) && format('Helix {0}', startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v__VERSION__') || '' }}
+          releaseBody: |
+            See the assets below to download and install Helix (desktop installers and standalone headless `helix-server` archives). Existing desktop installations will auto-update.
+
+            > **Note (Unsigned Releases):**
+            > - **macOS:** If Gatekeeper warns that Helix cannot be verified or is damaged, run `xattr -cr /Applications/Helix.app` (or allow it under **System Settings → Privacy & Security → Open Anyway**).
+            > - **Windows:** If Windows Defender SmartScreen prompts on first run, click **More info → Run anyway**.
+          releaseDraft: true
+          prerelease: false
+
+      - name: Build and publish Tauri release (macos-x64)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          args: --target x86_64-apple-darwin
+          tagName: ${{ (github.event_name == 'push' || inputs.publish_release != false) && (startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v__VERSION__') || '' }}
+          releaseName: ${{ (github.event_name == 'push' || inputs.publish_release != false) && format('Helix {0}', startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v__VERSION__') || '' }}
+          releaseBody: |
+            See the assets below to download and install Helix (desktop installers and standalone headless `helix-server` archives). Existing desktop installations will auto-update.
+
+            > **Note (Unsigned Releases):**
+            > - **macOS:** If Gatekeeper warns that Helix cannot be verified or is damaged, run `xattr -cr /Applications/Helix.app` (or allow it under **System Settings → Privacy & Security → Open Anyway**).
+            > - **Windows:** If Windows Defender SmartScreen prompts on first run, click **More info → Run anyway**.
+          releaseDraft: true
+          prerelease: false
+
+      - name: Build and package standalone helix-server archives
+        shell: bash
+        run: |
+          # Include -p helix-acp-harness so Cargo uses the same unified feature
+          # set as `tauri build` and reuses compiled helix-core/helix-server rlibs.
+          for pair in "aarch64-apple-darwin:macos-arm64" "x86_64-apple-darwin:macos-x64"; do
+            TARGET="${pair%%:*}"
+            SUFFIX="${pair##*:}"
+            cargo build --release -p helix-acp-harness -p helix-server --bin helix-server --target "$TARGET"
+            STAGE="helix-server-${SUFFIX}"
+            ARCHIVE="${STAGE}.tar.gz"
+            rm -rf "$STAGE" "$ARCHIVE"
+            mkdir -p "$STAGE"
+            cp "target/${TARGET}/release/helix-server" "$STAGE/helix-server"
+            chmod +x "$STAGE/helix-server"
+            cp -r dist "$STAGE/dist"
+            tar -czf "$ARCHIVE" "$STAGE"
+          done
+
+      - name: Upload helix-server archives to GitHub Release
+        if: github.event_name == 'push' || inputs.publish_release != false
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          fi
+          gh release upload "$TAG" helix-server-macos-arm64.tar.gz helix-server-macos-x64.tar.gz --clobber
+
+      - name: Upload bundle artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: helix-bundle-macos
+          path: |
+            target/**/release/bundle/**/*.tar.gz
+            target/**/release/bundle/**/*.sig
+            target/**/release/bundle/**/*.dmg
+            helix-server-macos-*.tar.gz
+          if-no-files-found: warn
+          retention-days: 7
+
   publish:
     name: Publish GitHub Release
-    needs: build
-    if: github.event_name == 'push' || inputs.publish_release != false
+    needs: [build, build-macos]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (github.event_name == 'push' || inputs.publish_release != false) }}
     runs-on: ubuntu-latest
     steps:
+      - name: Note missing macOS builds
+        if: needs.build-macos.result != 'success'
+        run: |
+          echo "::warning::Publishing release without all macOS builds (build-macos result: ${{ needs.build-macos.result }}). Re-run failed jobs once macOS runners are available to attach missing assets."
+          {
+            echo "### Partial macOS build"
+            echo "Published release while \`build-macos\` ended with \`${{ needs.build-macos.result }}\`."
+            echo "Re-run failed jobs on this workflow run once macOS runners are available to upload the remaining macOS assets and refresh \`helix-server-latest.json\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Checkout repository
         uses: actions/checkout@v4
 

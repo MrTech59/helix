@@ -400,7 +400,7 @@ fn count_diff_lines(diff: &str) -> (usize, usize) {
     (added, removed)
 }
 
-fn parse_gitlab_issue_summary(val: &Value) -> IssueSummary {
+fn parse_gitlab_issue_summary(val: &Value, viewer_login: Option<&str>) -> IssueSummary {
     let iid = val.get("iid").and_then(Value::as_u64).unwrap_or(0);
     let key = iid.to_string();
     let raw_state = val
@@ -412,7 +412,8 @@ fn parse_gitlab_issue_summary(val: &Value) -> IssueSummary {
     } else {
         ("open".to_string(), "open".to_string())
     };
-    let assignees = val
+    let author = parse_gitlab_actor(val.get("author"));
+    let assignees: Vec<PullRequestActor> = val
         .get("assignees")
         .and_then(Value::as_array)
         .map(|arr| {
@@ -421,6 +422,17 @@ fn parse_gitlab_issue_summary(val: &Value) -> IssueSummary {
                 .collect()
         })
         .unwrap_or_default();
+    let is_authored_by_viewer = viewer_login.map(|viewer| {
+        author
+            .as_ref()
+            .map(|a| a.login.eq_ignore_ascii_case(viewer))
+            .unwrap_or(false)
+    });
+    let is_assigned_to_viewer = viewer_login.map(|viewer| {
+        assignees
+            .iter()
+            .any(|a| a.login.eq_ignore_ascii_case(viewer))
+    });
     let created_at = val
         .get("created_at")
         .and_then(Value::as_str)
@@ -452,13 +464,16 @@ fn parse_gitlab_issue_summary(val: &Value) -> IssueSummary {
             .get("issue_type")
             .and_then(Value::as_str)
             .map(str::to_string),
-        author: parse_gitlab_actor(val.get("author")),
+        author,
         assignees,
         labels: parse_gitlab_labels(val.get("labels")),
         comment_count: val
             .get("user_notes_count")
             .and_then(Value::as_u64)
             .unwrap_or(0) as usize,
+        is_assigned_to_viewer,
+        is_authored_by_viewer,
+        linked_session_count: None,
         created_at,
         updated_at,
     }
@@ -1362,11 +1377,20 @@ impl IssueTracker for GitLabClient {
         let req = self
             .request(reqwest::Method::GET, &url, cred)
             .query(&query_params);
-        let (val, next_page, _) = self.send_json_with_headers(req, "GET issues").await?;
+        let (list_res, viewer_res) = tokio::join!(
+            self.send_json_with_headers(req, "GET issues"),
+            self.probe_viewer(&scope.host, cred),
+        );
+        let (val, next_page, _) = list_res?;
+        let viewer_login = viewer_res.ok();
 
         let items: Vec<IssueSummary> = val
             .as_array()
-            .map(|arr| arr.iter().map(parse_gitlab_issue_summary).collect())
+            .map(|arr| {
+                arr.iter()
+                    .map(|item| parse_gitlab_issue_summary(item, viewer_login.as_deref()))
+                    .collect()
+            })
             .unwrap_or_default();
 
         Ok(IssuePage {
@@ -1386,14 +1410,17 @@ impl IssueTracker for GitLabClient {
         let iid = key.trim().trim_start_matches('#');
         let base = self.api_base(&scope.host);
         let issue_url = format!("{}/projects/{}/issues/{}", base, proj, url_encode_segment(iid));
-        let val = self
-            .send_json(
+        let (issue_res, viewer_res) = tokio::join!(
+            self.send_json(
                 self.request(reqwest::Method::GET, &issue_url, cred),
                 "GET issue",
-            )
-            .await?;
+            ),
+            self.probe_viewer(&scope.host, cred),
+        );
+        let val = issue_res?;
+        let viewer_login = viewer_res.ok();
 
-        let summary = parse_gitlab_issue_summary(&val);
+        let summary = parse_gitlab_issue_summary(&val, viewer_login.as_deref());
         let body = val
             .get("description")
             .and_then(Value::as_str)
@@ -1525,7 +1552,9 @@ impl IssueTracker for GitLabClient {
                 "POST issue",
             )
             .await?;
-        Ok(parse_gitlab_issue_summary(&val))
+        let mut summary = parse_gitlab_issue_summary(&val, None);
+        summary.is_authored_by_viewer = Some(true);
+        Ok(summary)
     }
 
     async fn comment_on_issue(

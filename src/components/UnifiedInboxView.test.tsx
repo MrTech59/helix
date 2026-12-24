@@ -1,0 +1,868 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import UnifiedInboxView from "./UnifiedInboxView";
+import {
+  DISMISSED_ACTION_ITEMS_KEY,
+  saveDismissedActionItemIds,
+} from "./ActionNeededCard";
+import * as api from "../api";
+import type {
+  ActionNeededItem,
+  InboxSummary,
+  Notification,
+  Project,
+} from "../types";
+
+vi.mock("../api", () => ({
+  getInboxSummary: vi.fn(),
+  listMessagesForSession: vi.fn().mockResolvedValue([]),
+  listNotifications: vi.fn(),
+  resolvePermissionAction: vi.fn(),
+  respondPermission: vi.fn(),
+  answerSessionQuestion: vi.fn(),
+  replyToNotification: vi.fn(),
+  retryTeamworkTask: vi.fn(),
+  resumeTeamworkRun: vi.fn(),
+  approveQueuedTask: vi.fn(),
+  markNotificationRead: vi.fn(),
+  markAllNotificationsRead: vi.fn(),
+  dismissNotification: vi.fn(),
+  dismissAllNotifications: vi.fn(),
+  snoozeSession: vi.fn(),
+  unsnoozeSession: vi.fn(),
+  onInboxUpdated: vi.fn().mockResolvedValue(() => {}),
+  onNotificationCreated: vi.fn().mockResolvedValue(() => {}),
+  onNotificationUpdated: vi.fn().mockResolvedValue(() => {}),
+  onSessionSnoozeUpdated: vi.fn().mockResolvedValue(() => {}),
+}));
+
+const sampleProjects: Project[] = [
+  {
+    id: "p1",
+    name: "Payments",
+    description: "",
+    instructions: "",
+    working_dir: "C:\\payments",
+    default_agent_connection_id: null,
+    default_config_options: "{}",
+    permission_policy: "ask",
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+];
+
+const sampleActionItems: ActionNeededItem[] = [
+  {
+    id: "perm:req-1",
+    kind: "pending_permission",
+    projectId: "p1",
+    projectName: "Payments",
+    projectAccentColor: null,
+    sessionId: "s-perm",
+    sessionTitle: "Fix Stripe webhook",
+    title: "run_command",
+    subtitle: "Tool permission requested",
+    createdAt: "2026-01-03T12:00:00Z",
+    payload: {
+      requestId: "req-1",
+      sessionId: "s-perm",
+      toolName: "run_command",
+      eventPayload: { rawInput: { command: "npm test" } },
+    },
+  },
+  {
+    id: "question:s-q:m-1",
+    kind: "pending_question",
+    projectId: "p1",
+    projectName: "Payments",
+    projectAccentColor: null,
+    sessionId: "s-q",
+    sessionTitle: "Refactor checkout",
+    title: "Agent asked a question",
+    subtitle: null,
+    createdAt: "2026-01-03T11:55:00Z",
+    payload: {
+      sessionId: "s-q",
+      messageId: "m-1",
+      questions: [
+        {
+          question: "Which currency format should we use?",
+          options: [{ label: "Cents (integer)", value: "Use cents integer" }],
+        },
+      ],
+    },
+  },
+  {
+    id: "teamwork:tw-task-1",
+    kind: "teamwork_blocked",
+    projectId: "p1",
+    projectName: "Payments",
+    projectAccentColor: null,
+    sessionId: "s-tw",
+    sessionTitle: "Teamwork Run",
+    title: "Implement webhook retries",
+    subtitle: "Merge conflict",
+    createdAt: "2026-01-03T11:50:00Z",
+    payload: {
+      runId: "run-1",
+      taskId: "tw-task-1",
+      taskKey: "T2",
+      role: "backend_engineer",
+      taskStatus: "failed",
+      runStatus: "paused",
+      sessionId: "s-tw",
+      workerSessionId: "s-worker-2",
+      worktreeMergeError: "Conflict in src/webhook.rs",
+      canRetry: true,
+      canResume: true,
+    },
+  },
+  {
+    id: "task_review:qt-1",
+    kind: "task_needs_review",
+    projectId: "p1",
+    projectName: "Payments",
+    projectAccentColor: null,
+    sessionId: "s-rev",
+    sessionTitle: "Add idempotency",
+    title: "Add idempotency key",
+    subtitle: "Needs review",
+    createdAt: "2026-01-03T11:45:00Z",
+    payload: {
+      taskId: "qt-1",
+      title: "Add idempotency key",
+      status: "needs_review",
+      sessionId: "s-rev",
+      worktreeBranch: "task/idempotency",
+    },
+  },
+  {
+    id: "notif:n-act-1",
+    kind: "agent_notification",
+    projectId: "p1",
+    projectName: "Payments",
+    projectAccentColor: null,
+    sessionId: "s-notif",
+    sessionTitle: "Deploy check",
+    title: "Need staging credentials",
+    subtitle: null,
+    createdAt: "2026-01-03T11:40:00Z",
+    payload: {
+      notificationId: "n-act-1",
+      kind: "agent_notify",
+      urgency: "action_needed",
+      title: "Need staging credentials",
+      body: "Please confirm the staging key before continuing.",
+    },
+  },
+];
+
+const sampleSummary: InboxSummary = {
+  actionNeededCount: sampleActionItems.length,
+  unreadNotificationsCount: 2,
+  totalBadgeCount: 6,
+  snoozedSessionsCount: 1,
+  actionNeeded: sampleActionItems,
+  snoozedSessions: [
+    {
+      sessionId: "s-snoozed",
+      projectId: "p1",
+      projectName: "Payments",
+      title: "Later cleanup",
+      snoozedUntil: "2026-12-24T09:00:00Z",
+    },
+  ],
+};
+
+const sampleNotifications: Notification[] = [
+  {
+    id: "n-act-1",
+    projectId: "p1",
+    sessionId: "s-notif",
+    kind: "agent_notify",
+    urgency: "action_needed",
+    title: "Need staging credentials",
+    body: "Please confirm the staging key before continuing.",
+    actionPayloadJson: null,
+    readAt: null,
+    dismissedAt: null,
+    createdAt: "2026-01-03T11:40:00Z",
+  },
+  {
+    id: "n-info-1",
+    projectId: "p1",
+    sessionId: null,
+    kind: "automation",
+    urgency: "info",
+    title: "Nightly build succeeded",
+    body: "All 142 tests passed.",
+    actionPayloadJson: null,
+    readAt: null,
+    dismissedAt: null,
+    createdAt: "2026-01-03T10:00:00Z",
+  },
+];
+
+describe("UnifiedInboxView", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.removeItem(DISMISSED_ACTION_ITEMS_KEY);
+    vi.mocked(api.getInboxSummary).mockResolvedValue(sampleSummary);
+    vi.mocked(api.listNotifications).mockResolvedValue(sampleNotifications);
+    vi.mocked(api.resolvePermissionAction).mockResolvedValue(undefined);
+    vi.mocked(api.answerSessionQuestion).mockResolvedValue({
+      sessionId: "s-q",
+      messageId: "m-2",
+      answered: true,
+    });
+    vi.mocked(api.retryTeamworkTask).mockResolvedValue({} as never);
+    vi.mocked(api.resumeTeamworkRun).mockResolvedValue({} as never);
+    vi.mocked(api.approveQueuedTask).mockResolvedValue({} as never);
+    vi.mocked(api.replyToNotification).mockResolvedValue({
+      notification: sampleNotifications[0],
+      sessionId: "s-notif",
+      messageId: "m-3",
+    });
+    vi.mocked(api.dismissNotification).mockResolvedValue(sampleNotifications[0]);
+    vi.mocked(api.markNotificationRead).mockResolvedValue({
+      ...sampleNotifications[1],
+      readAt: "2026-01-03T12:05:00Z",
+    });
+    vi.mocked(api.markAllNotificationsRead).mockResolvedValue(2);
+    vi.mocked(api.dismissAllNotifications).mockResolvedValue(2);
+    vi.mocked(api.unsnoozeSession).mockResolvedValue({} as never);
+  });
+
+  it("renders all 5 Action Needed card kinds and resolves them inline", async () => {
+    const user = userEvent.setup();
+    const onOpenSession = vi.fn();
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={onOpenSession}
+      />,
+    );
+
+    const list = await screen.findByTestId("inbox-action-list");
+    expect(within(list).getByText("run_command")).toBeInTheDocument();
+    expect(within(list).getByText("npm test")).toBeInTheDocument();
+    expect(
+      within(list).getByText("Which currency format should we use?"),
+    ).toBeInTheDocument();
+    expect(
+      within(list).getByText("Conflict in src/webhook.rs"),
+    ).toBeInTheDocument();
+    expect(within(list).getByText("Add idempotency key")).toBeInTheDocument();
+    expect(
+      within(list).getByText("Need staging credentials"),
+    ).toBeInTheDocument();
+
+    // 1. Permission Allow Once
+    const permCard = screen.getByTestId("action-needed-card-perm:req-1");
+    await user.click(
+      within(permCard).getByRole("button", { name: /Allow Once/i }),
+    );
+    expect(api.resolvePermissionAction).toHaveBeenCalledWith(
+      "req-1",
+      "allow_once",
+    );
+
+    // 2. Question inline option click
+    const qCard = screen.getByTestId("action-needed-card-question:s-q:m-1");
+    await user.click(
+      within(qCard).getByRole("button", { name: "Cents (integer)" }),
+    );
+    expect(api.answerSessionQuestion).toHaveBeenCalledWith(
+      "s-q",
+      "Use cents integer",
+    );
+
+    // 3. Teamwork blocked retry & jump
+    const twCard = screen.getByTestId("action-needed-card-teamwork:tw-task-1");
+    await user.click(within(twCard).getByRole("button", { name: /Retry/i }));
+    expect(api.retryTeamworkTask).toHaveBeenCalledWith("tw-task-1");
+    await user.click(within(twCard).getByRole("button", { name: /Jump/i }));
+    expect(onOpenSession).toHaveBeenCalledWith("s-worker-2", "p1");
+
+    // 4. Task needs review approve & merge
+    const revCard = screen.getByTestId("action-needed-card-task_review:qt-1");
+    await user.click(
+      within(revCard).getByRole("button", { name: /Approve & Merge/i }),
+    );
+    expect(api.approveQueuedTask).toHaveBeenCalledWith("qt-1", true);
+
+    // 5. Agent notification inline reply
+    const notifCard = screen.getByTestId("action-needed-card-notif:n-act-1");
+    await user.type(
+      within(notifCard).getByLabelText("Reply to Need staging credentials"),
+      "Use staging-v2",
+    );
+    await user.click(within(notifCard).getByRole("button", { name: /Reply/i }));
+    expect(api.replyToNotification).toHaveBeenCalledWith(
+      "n-act-1",
+      "Use staging-v2",
+    );
+  });
+
+  it("supports keyboard navigation (ArrowDown, Enter, A quick approve)", async () => {
+    const onOpenSession = vi.fn();
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={onOpenSession}
+      />,
+    );
+
+    await screen.findByTestId("inbox-action-list");
+
+    // First item selected by default: pressing 'a' quick-approves req-1
+    fireEvent.keyDown(window, { key: "a" });
+    expect(api.resolvePermissionAction).toHaveBeenCalledWith(
+      "req-1",
+      "allow_once",
+    );
+
+    // ArrowDown moves selection to second item (pending_question s-q), Enter jumps
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(onOpenSession).toHaveBeenCalledWith("s-q", "p1");
+  });
+
+  it("renders Notifications tab actions and Snoozed sessions drawer", async () => {
+    const user = userEvent.setup();
+    const onOpenSession = vi.fn();
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={onOpenSession}
+      />,
+    );
+
+    await screen.findByTestId("inbox-action-list");
+
+    // Expand Snoozed section & unsnooze
+    const snoozedSection = screen.getByTestId("inbox-snoozed-section");
+    await user.click(
+      within(snoozedSection).getByRole("button", { name: /Snoozed Sessions/i }),
+    );
+    await user.click(
+      within(snoozedSection).getByRole("button", { name: "Unsnooze" }),
+    );
+    expect(api.unsnoozeSession).toHaveBeenCalledWith("s-snoozed");
+
+    // Switch to Notifications tab
+    await user.click(screen.getByRole("tab", { name: /Notifications/i }));
+    const notifList = await screen.findByTestId("inbox-notifications-list");
+    expect(
+      within(notifList).getByText("Nightly build succeeded"),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Mark all read/i }));
+    expect(api.markAllNotificationsRead).toHaveBeenCalledWith(null);
+
+    await user.click(screen.getByRole("button", { name: /Dismiss all/i }));
+    expect(api.dismissAllNotifications).toHaveBeenCalledWith(null);
+  });
+
+  it("refreshes in real time when inbox:updated event fires", async () => {
+    let inboxHandler: ((e: { reason: string; projectId: string | null; sessionId: string | null }) => void) | null = null;
+    vi.mocked(api.onInboxUpdated).mockImplementation(async (cb) => {
+      inboxHandler = cb;
+      return () => {};
+    });
+
+    const onInboxSummaryChange = vi.fn();
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+        onInboxSummaryChange={onInboxSummaryChange}
+      />,
+    );
+
+    await screen.findByTestId("inbox-action-list");
+    expect(onInboxSummaryChange).toHaveBeenCalledWith(sampleSummary);
+
+    vi.mocked(api.getInboxSummary).mockResolvedValueOnce({
+      ...sampleSummary,
+      actionNeededCount: 0,
+      totalBadgeCount: 0,
+      actionNeeded: [],
+    });
+
+    await act(async () => {
+      inboxHandler?.({ reason: "permission_resolved", projectId: "p1", sessionId: "s-perm" });
+    });
+
+    expect(await screen.findByTestId("inbox-action-empty")).toBeInTheDocument();
+  });
+
+  it("shows loading state instead of 'All caught up' while fetching, and hydrates immediately from initialSummary", () => {
+    vi.mocked(api.getInboxSummary).mockReturnValue(new Promise(() => {}));
+    vi.mocked(api.listNotifications).mockReturnValue(new Promise(() => {}));
+
+    const { unmount } = render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("inbox-action-loading")).toBeInTheDocument();
+    expect(screen.queryByTestId("inbox-action-empty")).not.toBeInTheDocument();
+    unmount();
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        initialSummary={sampleSummary}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("inbox-action-list")).toBeInTheDocument();
+    expect(screen.getByTestId("inbox-tab-action-count")).toHaveTextContent("5");
+  });
+
+  it("offers a Notifications tab shortcut when Action Needed is empty but unread notifications remain", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      actionNeededCount: 0,
+      unreadNotificationsCount: 2,
+      totalBadgeCount: 2,
+      snoozedSessionsCount: 0,
+      actionNeeded: [],
+      snoozedSessions: [],
+    });
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const empty = await screen.findByTestId("inbox-action-empty");
+    const notifBtn = within(empty).getByRole("button", {
+      name: /View 2 unread notifications/i,
+    });
+    await user.click(notifBtn);
+    expect(await screen.findByTestId("inbox-notifications-list")).toBeInTheDocument();
+  });
+
+  it("shows filtered-empty state with Clear filters button instead of 'All caught up' when filters hide items", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("inbox-action-list");
+
+    const searchInput = screen.getByLabelText("Filter inbox");
+    await user.type(searchInput, "nonexistent-needle");
+
+    const filteredEmpty = screen.getByTestId("inbox-action-filtered-empty");
+    expect(within(filteredEmpty).getByText("No matching items")).toBeInTheDocument();
+    expect(screen.queryByTestId("inbox-action-empty")).not.toBeInTheDocument();
+
+    await user.click(
+      within(filteredEmpty).getByRole("button", { name: "Clear filters" }),
+    );
+    expect(screen.getByTestId("inbox-action-list")).toBeInTheDocument();
+  });
+
+  it("shows Notifications loading state while initial fetch is pending instead of flashing empty", async () => {
+    vi.mocked(api.getInboxSummary).mockReturnValue(new Promise(() => {}));
+    vi.mocked(api.listNotifications).mockReturnValue(new Promise(() => {}));
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        initialTab="notifications"
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("inbox-notifications-loading")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("inbox-notifications-empty"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("disables Refresh button while a subsequent manual refresh is in-flight", async () => {
+    const user = userEvent.setup();
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("inbox-action-list");
+
+    let resolveNext!: (v: InboxSummary) => void;
+    vi.mocked(api.getInboxSummary).mockReturnValueOnce(
+      new Promise<InboxSummary>((r) => {
+        resolveNext = r;
+      }),
+    );
+
+    const refreshBtn = screen.getByRole("button", { name: "Refresh Inbox" });
+    expect(refreshBtn).not.toBeDisabled();
+
+    await user.click(refreshBtn);
+    expect(refreshBtn).toBeDisabled();
+
+    await act(async () => {
+      resolveNext(sampleSummary);
+    });
+    await waitFor(() => {
+      expect(refreshBtn).not.toBeDisabled();
+    });
+  });
+
+  it("ignores out-of-order async loadInbox responses and coalesces back-to-back event bursts", async () => {
+    let inboxHandler: (() => void) | null = null;
+    let notifCreatedHandler: (() => void) | null = null;
+    let notifUpdatedHandler: (() => void) | null = null;
+    vi.mocked(api.onInboxUpdated).mockImplementation(async (cb) => {
+      inboxHandler = () =>
+        cb({ reason: "test", projectId: null, sessionId: null });
+      return () => {};
+    });
+    vi.mocked(api.onNotificationCreated).mockImplementation(async (cb) => {
+      notifCreatedHandler = () => cb(sampleNotifications[0]);
+      return () => {};
+    });
+    vi.mocked(api.onNotificationUpdated).mockImplementation(async (cb) => {
+      notifUpdatedHandler = () => cb(sampleNotifications[0]);
+      return () => {};
+    });
+
+    let resolveFirst!: (v: InboxSummary) => void;
+    let resolveSecond!: (v: InboxSummary) => void;
+    vi.mocked(api.getInboxSummary)
+      .mockReturnValueOnce(
+        new Promise<InboxSummary>((r) => {
+          resolveFirst = r;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise<InboxSummary>((r) => {
+          resolveSecond = r;
+        }),
+      );
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    // Trigger a newer refresh before the first resolves (via coalesced burst)
+    await act(async () => {
+      inboxHandler?.();
+      notifCreatedHandler?.();
+      notifUpdatedHandler?.();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    // Only 2 total calls (initial + 1 coalesced burst, NOT 4)
+    expect(api.getInboxSummary).toHaveBeenCalledTimes(2);
+
+    // Resolve newer (2nd) request with empty summary first
+    await act(async () => {
+      resolveSecond({
+        ...sampleSummary,
+        actionNeededCount: 0,
+        totalBadgeCount: 0,
+        actionNeeded: [],
+      });
+    });
+    expect(await screen.findByTestId("inbox-action-empty")).toBeInTheDocument();
+
+    // Now resolve stale (1st) request with 5 items -> must be ignored
+    await act(async () => {
+      resolveFirst(sampleSummary);
+    });
+    expect(screen.getByTestId("inbox-action-empty")).toBeInTheDocument();
+  });
+
+  it("handles keyboard shortcut edge cases: focused buttons, resume-only teamwork, modal suppression, and double-press guard", async () => {
+    const onOpenSession = vi.fn();
+    let resolvePerm!: () => void;
+    vi.mocked(api.resolvePermissionAction).mockReturnValueOnce(
+      new Promise<void>((r) => {
+        resolvePerm = r;
+      }),
+    );
+
+    const resumeOnlyItem: ActionNeededItem = {
+      id: "teamwork:run:run-9",
+      kind: "teamwork_blocked",
+      projectId: "p1",
+      projectName: "Payments",
+      projectAccentColor: null,
+      sessionId: "s-tw-9",
+      sessionTitle: "Run 9",
+      title: "Planner failed",
+      subtitle: null,
+      createdAt: "2026-01-03T11:50:00Z",
+      payload: {
+        runId: "run-9",
+        taskId: null,
+        taskKey: null,
+        role: null,
+        taskStatus: "failed",
+        runStatus: "failed",
+        sessionId: "s-tw-9",
+        canRetry: false,
+        canResume: true,
+      },
+    };
+
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      ...sampleSummary,
+      actionNeededCount: 2,
+      actionNeeded: [sampleActionItems[0], resumeOnlyItem],
+    });
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={onOpenSession}
+      />,
+    );
+
+    await screen.findByTestId("inbox-action-list");
+
+    // Enter on a focused button must NOT hijack and call onOpenSession
+    const refreshBtn = screen.getByRole("button", { name: "Refresh Inbox" });
+    refreshBtn.focus();
+    fireEvent.keyDown(refreshBtn, { key: "Enter" });
+    expect(onOpenSession).not.toHaveBeenCalled();
+
+    // Rapid double-press 'a' while permission RPC is in-flight only fires once
+    fireEvent.keyDown(window, { key: "a" });
+    fireEvent.keyDown(window, { key: "a" });
+    expect(api.resolvePermissionAction).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolvePerm();
+    });
+
+    // Move to resume-only teamwork item and press 'a' -> calls resumeTeamworkRun, not retryTeamworkTask
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "a" });
+    });
+    expect(api.resumeTeamworkRun).toHaveBeenCalledWith("run-9");
+    expect(api.retryTeamworkTask).not.toHaveBeenCalled();
+
+    // When a modal dialog is open, shortcuts are suppressed
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.appendChild(dialog);
+    try {
+      fireEvent.keyDown(window, { key: "Enter" });
+      expect(onOpenSession).not.toHaveBeenCalled();
+    } finally {
+      dialog.remove();
+    }
+  });
+
+  it("refreshes summary on Refresh and syncs external dismissedActionIds", async () => {
+    const user = userEvent.setup();
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("inbox-action-list");
+    expect(screen.queryByTestId("inbox-context-preview")).not.toBeInTheDocument();
+
+    // Clicking Refresh re-fetches inbox summary
+    const callsBefore = vi.mocked(api.getInboxSummary).mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "Refresh Inbox" }));
+    await waitFor(() => {
+      expect(vi.mocked(api.getInboxSummary).mock.calls.length).toBeGreaterThan(
+        callsBefore,
+      );
+    });
+
+    // External dismissal syncs immediately via subscribeDismissedActionItemIds
+    await act(async () => {
+      saveDismissedActionItemIds(new Set(["perm:req-1"]));
+    });
+    expect(
+      screen.queryByTestId("action-needed-card-perm:req-1"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("inbox-tab-action-count")).toHaveTextContent("4");
+  });
+
+  it("disables Mark all read when all notifications are already read", async () => {
+    vi.mocked(api.listNotifications).mockResolvedValue([
+      { ...sampleNotifications[0], readAt: "2026-01-03T12:00:00Z" },
+    ]);
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        initialTab="notifications"
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("inbox-notifications-list");
+    expect(
+      screen.getByRole("button", { name: /Mark all read/i }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: /Dismiss all/i }),
+    ).not.toBeDisabled();
+  });
+
+  it("handles multi-question vs single-question payloads cleanly in the single-column Inbox", async () => {
+    const user = userEvent.setup();
+    const onOpenSession = vi.fn();
+
+    const multiQuestionItem: ActionNeededItem = {
+      id: "question:s-quiz:m-10",
+      kind: "pending_question",
+      projectId: "p1",
+      projectName: "Quick Chat",
+      projectAccentColor: null,
+      sessionId: "s-quiz",
+      sessionTitle: "General Knowledge Quiz Questions",
+      title: "1. Geography: What is the capital city of Australia?",
+      subtitle: "Waiting for your answer",
+      createdAt: "2026-01-03T12:00:00Z",
+      payload: {
+        sessionId: "s-quiz",
+        messageId: "m-10",
+        questions: {
+          questions: [
+            {
+              question: "1. Geography: What is the capital city of Australia?",
+              options: ["Sydney", "Melbourne", "Canberra", "Brisbane"],
+            },
+            {
+              question: "2. Chemistry: What is the chemical symbol for gold?",
+              options: ["Ag", "Au", "Gd", "Go"],
+            },
+            {
+              question: "3. History: In what year did the Berlin Wall fall?",
+              options: ["1985", "1987", "1989", "1991"],
+            },
+          ],
+        },
+      },
+    };
+
+    const singleQuestionItem: ActionNeededItem = {
+      id: "question:s-single:m-11",
+      kind: "pending_question",
+      projectId: "p1",
+      projectName: "Helix",
+      projectAccentColor: null,
+      sessionId: "s-single",
+      sessionTitle: "Transport Decision",
+      title: "Which transport endpoint should worker sessions use?",
+      subtitle: "Waiting for your answer",
+      createdAt: "2026-01-03T11:55:00Z",
+      payload: {
+        sessionId: "s-single",
+        messageId: "m-11",
+        questions: {
+          questions: [
+            {
+              question: "Which transport endpoint should worker sessions use?",
+              options: [
+                {
+                  label: "(Recommended) Dedicated /api/worker/sessions/*",
+                  value: "dedicated",
+                },
+                {
+                  label: "Reuse /api/sessions/* with worker flag",
+                  value: "reuse",
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      ...sampleSummary,
+      actionNeededCount: 2,
+      actionNeeded: [multiQuestionItem, singleQuestionItem],
+    });
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={onOpenSession}
+      />,
+    );
+
+    await screen.findByTestId("inbox-action-list");
+    expect(screen.queryByTestId("inbox-context-preview")).not.toBeInTheDocument();
+
+    // Multi-question card: trims leading "1. " prefix, wraps title to 2 lines, shows quiet summary + Answer in chat, no mixed chips or inline input
+    const multiCard = screen.getByTestId("action-needed-card-question:s-quiz:m-10");
+    const multiTitle = within(multiCard).getByText(
+      "Geography: What is the capital city of Australia?",
+    );
+    expect(multiTitle.className).toContain("line-clamp-2");
+    expect(multiTitle.className).not.toContain("truncate");
+
+    expect(
+      within(multiCard).getByText("3 questions waiting for answers"),
+    ).toBeInTheDocument();
+    expect(
+      within(multiCard).queryByTestId("question-option-chips-question:s-quiz:m-10"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(multiCard).queryByPlaceholderText("Type your answer..."),
+    ).not.toBeInTheDocument();
+    // Keyboard hint omits "Reply" when a multi-question card is selected
+    const hints = screen.getByTestId("inbox-keyboard-hints");
+    expect(within(hints).queryByText("Reply")).not.toBeInTheDocument();
+
+    await user.click(
+      within(multiCard).getByRole("button", { name: /Answer in chat/i }),
+    );
+    expect(onOpenSession).toHaveBeenCalledWith("s-quiz", "p1");
+
+    // Single-question card: keeps inline option chips + text input
+    const singleCard = screen.getByTestId(
+      "action-needed-card-question:s-single:m-11",
+    );
+    expect(
+      within(singleCard).getByPlaceholderText("Type your answer..."),
+    ).toBeInTheDocument();
+    const chips = within(singleCard).getByTestId(
+      "question-option-chips-question:s-single:m-11",
+    );
+    await user.click(
+      within(chips).getByRole("button", {
+        name: /\(Recommended\) Dedicated/i,
+      }),
+    );
+    expect(api.answerSessionQuestion).toHaveBeenCalledWith(
+      "s-single",
+      "dedicated",
+    );
+  });
+});

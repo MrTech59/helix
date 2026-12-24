@@ -1,0 +1,1451 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  AlertTriangle,
+  Archive,
+  ArrowUpRight,
+  BellRing,
+  Check,
+  Clock,
+  FileDiff,
+  GitBranch,
+  GitMerge,
+  HelpCircle,
+  Loader2,
+  Play,
+  RotateCcw,
+  Send,
+  ShieldAlert,
+  Users,
+  X,
+} from "lucide-react";
+import {
+  answerSessionQuestion,
+  approveQueuedTask,
+  dismissNotification,
+  replyToNotification,
+  resolvePermissionAction,
+  respondPermission,
+  resumeTeamworkRun,
+  retryTeamworkTask,
+  snoozeSession,
+} from "../api";
+import type {
+  ActionNeededItem,
+  AgentNotificationActionPayload,
+  PendingPermissionActionPayload,
+  PendingQuestionActionPayload,
+  PermissionDecision,
+  PermissionRequestEvent,
+  Project,
+  ProjectActivitySummary,
+  ProjectHealthState,
+  TaskNeedsReviewActionPayload,
+  TeamworkBlockedActionPayload,
+} from "../types";
+import { cn } from "../lib/utils";
+import { computeSnoozePresetIso, formatRelativeTime } from "./ProjectSidebar";
+import OriginPlatformBadge, { getOriginPlatform } from "./OriginPlatformBadge";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+
+export const DISMISSED_ACTION_ITEMS_KEY = "helix_dismissed_action_items";
+export const DISMISSED_ACTION_ITEMS_EVENT =
+  "helix-dismissed-action-items-changed";
+
+export function loadDismissedActionItemIds(): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const raw = window.localStorage.getItem(DISMISSED_ACTION_ITEMS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((v): v is string => typeof v === "string"));
+  } catch {
+    return new Set();
+  }
+}
+
+export function saveDismissedActionItemIds(ids: Set<string>): void {
+  if (typeof window === "undefined") return;
+  try {
+    const trimmed = Array.from(ids).slice(-200);
+    window.localStorage.setItem(
+      DISMISSED_ACTION_ITEMS_KEY,
+      JSON.stringify(trimmed),
+    );
+    window.dispatchEvent(new CustomEvent(DISMISSED_ACTION_ITEMS_EVENT));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function subscribeDismissedActionItemIds(
+  onChange: (ids: Set<string>) => void,
+): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handler = () => onChange(loadDismissedActionItemIds());
+  const storageHandler = (e: StorageEvent) => {
+    if (e.key === DISMISSED_ACTION_ITEMS_KEY) handler();
+  };
+  window.addEventListener(DISMISSED_ACTION_ITEMS_EVENT, handler);
+  window.addEventListener("storage", storageHandler);
+  return () => {
+    window.removeEventListener(DISMISSED_ACTION_ITEMS_EVENT, handler);
+    window.removeEventListener("storage", storageHandler);
+  };
+}
+
+/**
+ * Remove dismissed IDs that are no longer present in the full active Action Needed
+ * list from the backend, so deterministic IDs (`teamwork:<taskId>`, `task_review:<taskId>`)
+ * are not suppressed forever if the same task later fails or needs review again.
+ */
+export function pruneDismissedActionItemIds(
+  activeIds: Iterable<string>,
+): Set<string> {
+  const current = loadDismissedActionItemIds();
+  if (current.size === 0) return current;
+  const activeSet = new Set(activeIds);
+  const next = new Set<string>();
+  let changed = false;
+  for (const id of current) {
+    if (activeSet.has(id)) {
+      next.add(id);
+    } else {
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveDismissedActionItemIds(next);
+  }
+  return next;
+}
+
+export function deriveProjectHealthState(
+  lifecycleStatus: string,
+  needsAttentionCount: number,
+  runningSessionsCount: number,
+  runningTasksCount: number,
+  queuedTasksCount: number,
+  autoStart: boolean,
+  globalQueuePaused = false,
+): ProjectHealthState {
+  if (lifecycleStatus === "archived") return "archived";
+  if (needsAttentionCount > 0) return "needs_you";
+  if (runningSessionsCount > 0 || runningTasksCount > 0) return "busy";
+  if (lifecycleStatus === "paused") return "paused";
+  if (queuedTasksCount > 0 && (!autoStart || globalQueuePaused)) {
+    return "queued_paused";
+  }
+  return "idle";
+}
+
+/**
+ * Reconcile a backend ProjectActivitySummary against client-side dismissed Action Needed IDs
+ * so dismissing pending questions, failed teamwork runs, notifications, or review items
+ * clears the project's `needsAttentionCount` and `healthState` ("needs_you") consistently.
+ */
+export function reconcileProjectActivitySummary(
+  summary: ProjectActivitySummary,
+  rawActionItems: ActionNeededItem[] | null | undefined,
+  dismissedActionIds: Set<string>,
+  globalQueuePaused = false,
+): ProjectActivitySummary {
+  if (!rawActionItems || rawActionItems.length === 0 || dismissedActionIds.size === 0) {
+    return summary;
+  }
+
+  let dismissedPerms = 0;
+  let dismissedReviews = 0;
+  let dismissedQuestions = 0;
+  let dismissedTeamwork = 0;
+  let dismissedNotifs = 0;
+
+  for (const item of rawActionItems) {
+    if (item.projectId !== summary.projectId) continue;
+    if (!dismissedActionIds.has(item.id)) continue;
+    switch (item.kind) {
+      case "pending_permission":
+        dismissedPerms += 1;
+        break;
+      case "task_needs_review":
+        dismissedReviews += 1;
+        break;
+      case "pending_question":
+        dismissedQuestions += 1;
+        break;
+      case "teamwork_blocked":
+        dismissedTeamwork += 1;
+        break;
+      case "agent_notification":
+        dismissedNotifs += 1;
+        break;
+    }
+  }
+
+  const totalDismissed =
+    dismissedPerms +
+    dismissedReviews +
+    dismissedQuestions +
+    dismissedTeamwork +
+    dismissedNotifs;
+
+  if (totalDismissed === 0) {
+    return summary;
+  }
+
+  const needsReviewTasks =
+    dismissedReviews > 0
+      ? summary.needsReviewTasks.filter(
+          (t) => !dismissedActionIds.has(`task_review:${t.taskId}`),
+        )
+      : summary.needsReviewTasks;
+  const pendingPermissions =
+    dismissedPerms > 0
+      ? summary.pendingPermissions.filter(
+          (p) => !dismissedActionIds.has(`perm:${p.requestId}`),
+        )
+      : summary.pendingPermissions;
+
+  const needsReviewTasksCount = Math.max(
+    0,
+    summary.needsReviewTasksCount - dismissedReviews,
+  );
+  const pendingPermissionsCount = Math.max(
+    0,
+    summary.pendingPermissionsCount - dismissedPerms,
+  );
+  const pendingQuestionsCount =
+    summary.pendingQuestionsCount !== undefined
+      ? Math.max(0, summary.pendingQuestionsCount - dismissedQuestions)
+      : undefined;
+  const blockedTeamworkCount =
+    summary.blockedTeamworkCount !== undefined
+      ? Math.max(0, summary.blockedTeamworkCount - dismissedTeamwork)
+      : undefined;
+  const actionNotificationsCount =
+    summary.actionNotificationsCount !== undefined
+      ? Math.max(0, summary.actionNotificationsCount - dismissedNotifs)
+      : undefined;
+  const needsAttentionCount = Math.max(
+    0,
+    summary.needsAttentionCount - totalDismissed,
+  );
+
+  const healthState = deriveProjectHealthState(
+    summary.lifecycleStatus,
+    needsAttentionCount,
+    summary.runningSessionsCount,
+    summary.runningTasksCount,
+    summary.queuedTasksCount,
+    summary.autoStart,
+    globalQueuePaused,
+  );
+
+  return {
+    ...summary,
+    needsReviewTasks,
+    pendingPermissions,
+    needsReviewTasksCount,
+    pendingPermissionsCount,
+    ...(pendingQuestionsCount !== undefined ? { pendingQuestionsCount } : {}),
+    ...(blockedTeamworkCount !== undefined ? { blockedTeamworkCount } : {}),
+    ...(actionNotificationsCount !== undefined
+      ? { actionNotificationsCount }
+      : {}),
+    needsAttentionCount,
+    healthState,
+  };
+}
+
+export interface ActionNeededCardProps {
+  item: ActionNeededItem;
+  originPlatform?: string | null;
+  selected?: boolean;
+  compact?: boolean;
+  hoverJumpButton?: boolean;
+  testId?: string;
+  onSelect?: () => void;
+  onOpenSession: (sessionId: string, projectId?: string | null) => void;
+  onOpenTaskReview?: (taskId: string, projectId?: string | null) => void;
+  onDismissItem?: (item: ActionNeededItem) => void;
+  onResolved?: () => Promise<void> | void;
+  onError?: (message: string) => void;
+}
+
+function resolveFallbackAllowOptionId(
+  payload: PendingPermissionActionPayload,
+): string {
+  const evt = payload.eventPayload as Partial<PermissionRequestEvent> | null;
+  const options = Array.isArray(evt?.options) ? evt.options : [];
+  const allowOpt =
+    options.find((o) => o.kind?.toLowerCase().startsWith("allow")) ??
+    options.find(
+      (o) =>
+        o.optionId?.toLowerCase().includes("allow") ||
+        o.name?.toLowerCase().includes("allow"),
+    ) ??
+    options[0];
+  return allowOpt?.optionId ?? "allow_once";
+}
+
+function extractPermissionPreview(
+  payload: PendingPermissionActionPayload,
+): string | null {
+  const evt = payload.eventPayload as Partial<PermissionRequestEvent> | null;
+  const raw = evt?.rawInput;
+  if (!raw) return null;
+  if (typeof raw === "string") return raw.slice(0, 140);
+  if (typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    const candidate =
+      obj.command ??
+      obj.cmd ??
+      obj.path ??
+      obj.file_path ??
+      obj.filePath ??
+      obj.url;
+    if (typeof candidate === "string" && candidate.trim()) {
+      return candidate.trim().slice(0, 140);
+    }
+  }
+  return null;
+}
+
+export interface QuestionOptionChip {
+  label: string;
+  value: string;
+  title?: string;
+  recommended?: boolean;
+}
+
+const NUMBERED_OPTION_LINE_RE =
+  /^\s*(?:[-*•]\s+)?(?:\[(\d+)\]|(\d+)[.)])\s+(.+?)\s*$/;
+
+function stripBasicMarkdown(text: string): string {
+  return text
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function extractNumberedOptionsFromText(
+  text: string | null | undefined,
+): QuestionOptionChip[] {
+  if (!text) return [];
+  const lines = text.split(/\r?\n/);
+  let current: Array<{ num: number; text: string }> = [];
+  let best: Array<{ num: number; text: string }> = [];
+
+  const flush = () => {
+    if (current.length >= 2 && current.length >= best.length) {
+      best = current;
+    }
+    current = [];
+  };
+
+  for (const line of lines) {
+    const m = line.match(NUMBERED_OPTION_LINE_RE);
+    if (!m) {
+      if (line.trim() === "") continue;
+      if (current.length > 0) flush();
+      continue;
+    }
+    const num = Number(m[1] ?? m[2]);
+    const body = stripBasicMarkdown(m[3] ?? "");
+    if (!Number.isFinite(num) || num <= 0 || !body) continue;
+
+    if (current.length === 0) {
+      if (num === 1) {
+        current.push({ num, text: body });
+      }
+    } else if (num === current[current.length - 1].num + 1) {
+      current.push({ num, text: body });
+    } else {
+      flush();
+      if (num === 1) {
+        current.push({ num, text: body });
+      }
+    }
+  }
+  flush();
+
+  if (best.length < 2) return [];
+
+  return best.slice(0, 6).map(({ num, text: rawText }) => {
+    const recommended = /\(recommended\)/i.test(rawText);
+    const shortBody =
+      rawText.length > 52 ? `${rawText.slice(0, 51).trimEnd()}…` : rawText;
+    return {
+      label: `[${num}] ${shortBody}`,
+      value: String(num),
+      title: rawText,
+      recommended,
+    };
+  });
+}
+
+function normalizeQuestionEntries(
+  raw: PendingQuestionActionPayload["questions"],
+): Array<
+  | string
+  | {
+      question?: string;
+      header?: string;
+      options?: Array<
+        string | { label?: string; value?: string; description?: string }
+      >;
+      multiSelect?: boolean;
+    }
+> {
+  if (Array.isArray(raw)) return raw;
+  if (raw && typeof raw === "object") {
+    if (Array.isArray(raw.questions)) return raw.questions;
+    if (
+      typeof raw.question === "string" ||
+      typeof raw.header === "string" ||
+      Array.isArray(raw.options)
+    ) {
+      return [raw];
+    }
+  }
+  return [];
+}
+
+export function countPendingQuestions(
+  payload: PendingQuestionActionPayload | null | undefined,
+): number {
+  if (!payload) return 0;
+  return normalizeQuestionEntries(payload.questions).length;
+}
+
+function extractQuestionLines(
+  payload: PendingQuestionActionPayload,
+): {
+  questionCount: number;
+  prompts: string[];
+  options: QuestionOptionChip[];
+} {
+  const list = normalizeQuestionEntries(payload.questions);
+  const prompts: string[] = [];
+  const options: QuestionOptionChip[] = [];
+
+  for (const q of list) {
+    if (typeof q === "string") {
+      if (q.trim()) prompts.push(q.trim());
+    } else if (q && typeof q === "object") {
+      const text = (q.question ?? q.header ?? "").trim();
+      if (text) prompts.push(text);
+      if (list.length <= 1 && Array.isArray(q.options)) {
+        for (const opt of q.options) {
+          if (typeof opt === "string" && opt.trim()) {
+            const trimmed = opt.trim();
+            options.push({
+              label: trimmed,
+              value: trimmed,
+              title: trimmed,
+              recommended: /\(recommended\)/i.test(trimmed),
+            });
+          } else if (opt && typeof opt === "object") {
+            const label = (opt.label ?? opt.value ?? "").trim();
+            const value = (opt.value ?? opt.label ?? "").trim();
+            const desc = (opt.description ?? "").trim();
+            if (label && value) {
+              options.push({
+                label,
+                value,
+                title: desc ? `${label} — ${desc}` : label,
+                recommended: /\(recommended\)/i.test(label),
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (list.length <= 1 && options.length === 0) {
+    const parsedFromPrompts = extractNumberedOptionsFromText(
+      prompts.join("\n"),
+    );
+    if (parsedFromPrompts.length > 0) {
+      options.push(...parsedFromPrompts);
+    }
+  }
+
+  return { questionCount: list.length, prompts, options };
+}
+
+export async function runPermissionResolution(
+  payload: PendingPermissionActionPayload,
+  decision: PermissionDecision,
+): Promise<void> {
+  if (typeof resolvePermissionAction === "function") {
+    await resolvePermissionAction(payload.requestId, decision);
+    return;
+  }
+  if (decision === "deny") {
+    await respondPermission(payload.requestId, null);
+  } else {
+    const scope =
+      decision === "allow_session_all"
+        ? "session_all"
+        : decision === "allow_session"
+          ? "session_tool"
+          : "once";
+    await respondPermission(
+      payload.requestId,
+      resolveFallbackAllowOptionId(payload),
+      scope,
+    );
+  }
+}
+
+export function canQuickApproveActionNeededItem(
+  item: ActionNeededItem | null | undefined,
+): boolean {
+  if (!item) return false;
+  if (item.kind === "pending_permission" || item.kind === "task_needs_review") {
+    return true;
+  }
+  if (item.kind === "teamwork_blocked") {
+    const payload = item.payload as TeamworkBlockedActionPayload;
+    return Boolean((payload.canRetry && payload.taskId) || payload.canResume);
+  }
+  return false;
+}
+
+export async function quickApproveActionNeededItem(
+  item: ActionNeededItem,
+): Promise<boolean> {
+  if (item.kind === "pending_permission") {
+    const payload = item.payload as PendingPermissionActionPayload;
+    await runPermissionResolution(payload, "allow_once");
+    return true;
+  }
+  if (item.kind === "task_needs_review") {
+    const payload = item.payload as TaskNeedsReviewActionPayload;
+    await approveQueuedTask(payload.taskId, false);
+    return true;
+  }
+  if (item.kind === "teamwork_blocked") {
+    const payload = item.payload as TeamworkBlockedActionPayload;
+    if (payload.canRetry && payload.taskId) {
+      await retryTeamworkTask(payload.taskId);
+      return true;
+    }
+    if (payload.canResume) {
+      await resumeTeamworkRun(payload.runId);
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+export function buildActionNeededFallbackFromActivity(
+  projects: Project[],
+  activityById: Record<string, ProjectActivitySummary>,
+): ActionNeededItem[] {
+  const items: ActionNeededItem[] = [];
+  for (const project of projects) {
+    const summary = activityById[project.id];
+    if (!summary) continue;
+    for (const perm of summary.pendingPermissions) {
+      items.push({
+        id: `perm:${perm.requestId}`,
+        kind: "pending_permission",
+        projectId: project.id,
+        projectName: project.name,
+        projectAccentColor: project.accent_color ?? null,
+        sessionId: perm.sessionId,
+        sessionTitle:
+          summary.activeSessions.find((s) => s.sessionId === perm.sessionId)
+            ?.title ?? null,
+        title: perm.toolName,
+        subtitle: "Tool permission requested",
+        createdAt: summary.lastActivityAt,
+        payload: {
+          requestId: perm.requestId,
+          sessionId: perm.sessionId,
+          toolName: perm.toolName,
+          eventPayload: perm.eventPayload,
+        } satisfies PendingPermissionActionPayload,
+      });
+    }
+    for (const task of summary.needsReviewTasks) {
+      items.push({
+        id: `task_review:${task.taskId}`,
+        kind: "task_needs_review",
+        projectId: project.id,
+        projectName: project.name,
+        projectAccentColor: project.accent_color ?? null,
+        sessionId: task.sessionId,
+        sessionTitle: null,
+        title: task.title,
+        subtitle: task.worktreeBranch
+          ? `${task.worktreeBranch} · Needs review`
+          : "Needs review",
+        createdAt: summary.lastActivityAt,
+        payload: {
+          taskId: task.taskId,
+          title: task.title,
+          status: task.status,
+          sessionId: task.sessionId,
+          worktreeBranch: task.worktreeBranch,
+          prUrl: task.prUrl,
+        } satisfies TaskNeedsReviewActionPayload,
+      });
+    }
+  }
+  return items;
+}
+
+export default function ActionNeededCard({
+  item,
+  originPlatform,
+  selected = false,
+  compact = false,
+  hoverJumpButton = false,
+  testId,
+  onSelect,
+  onOpenSession,
+  onOpenTaskReview,
+  onDismissItem,
+  onResolved,
+  onError,
+}: ActionNeededCardProps) {
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [inlineInput, setInlineInput] = useState("");
+  const [snoozeOpen, setSnoozeOpen] = useState(false);
+  const [customSnoozeValue, setCustomSnoozeValue] = useState("");
+  const [customSnoozeError, setCustomSnoozeError] = useState<string | null>(
+    null,
+  );
+  const [snoozeMenuPos, setSnoozeMenuPos] = useState<{
+    top: number;
+    left: number;
+    openUpward: boolean;
+  } | null>(null);
+  const snoozeRef = useRef<HTMLDivElement>(null);
+  const snoozeMenuRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (!snoozeOpen) {
+      setSnoozeMenuPos(null);
+      return;
+    }
+    const updatePosition = () => {
+      const anchor = snoozeRef.current;
+      if (!anchor) return;
+      const rect = anchor.getBoundingClientRect();
+      const menuWidth = 200;
+      const estimatedMenuHeight = 230;
+      const openUpward =
+        rect.bottom + estimatedMenuHeight > window.innerHeight &&
+        rect.top > estimatedMenuHeight;
+      const left = Math.max(
+        8,
+        Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8),
+      );
+      const top = openUpward ? rect.top - 4 : rect.bottom + 4;
+      setSnoozeMenuPos({ top, left, openUpward });
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+    };
+  }, [snoozeOpen]);
+
+  useEffect(() => {
+    if (!snoozeOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        snoozeRef.current?.contains(target) ||
+        snoozeMenuRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setSnoozeOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setSnoozeOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [snoozeOpen]);
+
+  const isBusy = busyAction !== null;
+
+  const runAction = async (actionKey: string, fn: () => Promise<void>) => {
+    setBusyAction(actionKey);
+    try {
+      await fn();
+      await onResolved?.();
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const kindMeta = (() => {
+    switch (item.kind) {
+      case "pending_permission":
+        return {
+          label: "Permission",
+          icon: ShieldAlert,
+          iconClass: "text-amber-500",
+          badgeClass: "border-amber-500/40 bg-amber-500/15 text-amber-500",
+          cardBorder: "border-amber-500/30",
+        };
+      case "pending_question":
+        return {
+          label: "Question",
+          icon: HelpCircle,
+          iconClass: "text-violet-400",
+          badgeClass: "border-violet-500/40 bg-violet-500/15 text-violet-400",
+          cardBorder: "border-violet-500/30",
+        };
+      case "teamwork_blocked":
+        return {
+          label: "Error",
+          icon: Users,
+          iconClass: "text-rose-400",
+          badgeClass: "border-rose-500/40 bg-rose-500/15 text-rose-400",
+          cardBorder: "border-rose-500/30",
+        };
+      case "task_needs_review":
+        return {
+          label: "Review",
+          icon: FileDiff,
+          iconClass: "text-emerald-400",
+          badgeClass: "border-emerald-500/40 bg-emerald-500/15 text-emerald-400",
+          cardBorder: "border-emerald-500/30",
+        };
+      case "agent_notification":
+      default:
+        return {
+          label: "Agent Alert",
+          icon: BellRing,
+          iconClass: "text-sky-400",
+          badgeClass: "border-sky-500/40 bg-sky-500/15 text-sky-400",
+          cardBorder: "border-sky-500/30",
+        };
+    }
+  })();
+
+  const Icon = kindMeta.icon;
+  const relTime = formatRelativeTime(item.createdAt);
+
+  const handleJump = () => {
+    if (item.kind === "teamwork_blocked") {
+      const p = item.payload as TeamworkBlockedActionPayload;
+      const targetSession = p.workerSessionId || p.sessionId || item.sessionId;
+      if (targetSession) {
+        onOpenSession(targetSession, item.projectId);
+      }
+      return;
+    }
+    if (item.kind === "task_needs_review") {
+      const p = item.payload as TaskNeedsReviewActionPayload;
+      if (p.sessionId || item.sessionId) {
+        onOpenSession((p.sessionId || item.sessionId)!, item.projectId);
+      } else if (onOpenTaskReview) {
+        onOpenTaskReview(p.taskId, item.projectId);
+      }
+      return;
+    }
+    if (item.sessionId) {
+      onOpenSession(item.sessionId, item.projectId);
+    }
+  };
+
+  const canJump = Boolean(
+    item.sessionId ||
+      (item.kind === "teamwork_blocked" &&
+        ((item.payload as TeamworkBlockedActionPayload).workerSessionId ||
+          (item.payload as TeamworkBlockedActionPayload).sessionId)) ||
+      (item.kind === "task_needs_review" && onOpenTaskReview),
+  );
+
+  const permPayload =
+    item.kind === "pending_permission"
+      ? (item.payload as PendingPermissionActionPayload)
+      : null;
+  const questionPayload =
+    item.kind === "pending_question"
+      ? (item.payload as PendingQuestionActionPayload)
+      : null;
+  const teamworkPayload =
+    item.kind === "teamwork_blocked"
+      ? (item.payload as TeamworkBlockedActionPayload)
+      : null;
+  const reviewPayload =
+    item.kind === "task_needs_review"
+      ? (item.payload as TaskNeedsReviewActionPayload)
+      : null;
+  const notifPayload =
+    item.kind === "agent_notification"
+      ? (item.payload as AgentNotificationActionPayload)
+      : null;
+
+  const permissionPreview = permPayload
+    ? extractPermissionPreview(permPayload)
+    : null;
+  const parsedQuestions = questionPayload
+    ? extractQuestionLines(questionPayload)
+    : null;
+  const isMultiQuestion = (parsedQuestions?.questionCount ?? 0) > 1;
+  const displayTitle = questionPayload
+    ? item.title.replace(/^\s*\d+[.)]\s+/, "")
+    : item.title;
+  const visibleQuestionPrompts = parsedQuestions
+    ? parsedQuestions.prompts.filter((line) => {
+        const trimmed = line.trim();
+        return (
+          trimmed !== item.title.trim() &&
+          trimmed.replace(/^\s*\d+[.)]\s+/, "") !== displayTitle.trim()
+        );
+      })
+    : [];
+
+  const snoozeSessionId =
+    item.sessionId ||
+    teamworkPayload?.workerSessionId ||
+    teamworkPayload?.sessionId ||
+    reviewPayload?.sessionId ||
+    null;
+  const projectLabel = item.projectName || (snoozeSessionId ? "Quick Chat" : null);
+  const fullTimestamp = (() => {
+    const d = new Date(item.createdAt);
+    return Number.isNaN(d.getTime()) ? item.createdAt : d.toLocaleString();
+  })();
+
+  const handleSnoozeUntil = (untilIso: string) => {
+    if (!snoozeSessionId) return;
+    setSnoozeOpen(false);
+    void runAction("snooze", async () => {
+      await snoozeSession(snoozeSessionId, untilIso);
+    });
+  };
+
+  const handleDismissCard = () => {
+    if (notifPayload) {
+      void runAction("dismiss", async () => {
+        await dismissNotification(notifPayload.notificationId);
+      });
+      return;
+    }
+    onDismissItem?.(item);
+  };
+
+  return (
+    <div
+      data-testid={testId ?? `action-needed-card-${item.id}`}
+      data-action-kind={item.kind}
+      data-selected={selected ? "true" : undefined}
+      onClick={onSelect}
+      className={cn(
+        "group rounded-lg border bg-card/90 transition-colors",
+        compact ? "px-3 py-2 space-y-2" : "p-3.5 space-y-2.5",
+        kindMeta.cardBorder,
+        selected && "ring-2 ring-primary/70 border-primary/60 bg-card",
+      )}
+    >
+      {/* Header Row */}
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex items-start gap-1.5 min-w-0">
+            <Icon
+              className={cn("h-3.5 w-3.5 shrink-0 mt-0.5", kindMeta.iconClass)}
+            />
+            <span
+              title={displayTitle}
+              className={cn(
+                "text-xs font-semibold text-foreground leading-snug break-words",
+                compact ? "truncate" : "line-clamp-2",
+              )}
+            >
+              {displayTitle}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground flex-wrap">
+            <span
+              className={cn(
+                "px-1.5 py-0 rounded-full border font-medium shrink-0",
+                compact ? "text-[9.5px]" : "text-[10px]",
+                kindMeta.badgeClass,
+              )}
+            >
+              {kindMeta.label}
+            </span>
+            {(originPlatform ?? getOriginPlatform(item)) && (
+              <OriginPlatformBadge
+                platform={originPlatform ?? getOriginPlatform(item)}
+                compact={compact}
+                testId={`inbox-origin-badge-${item.id}`}
+              />
+            )}
+            {teamworkPayload?.taskKey && (
+              <span className="px-1.5 py-0 rounded bg-muted text-[10px] font-mono text-muted-foreground shrink-0">
+                {teamworkPayload.role
+                  ? `${teamworkPayload.taskKey} · ${teamworkPayload.role}`
+                  : teamworkPayload.taskKey}
+              </span>
+            )}
+            {projectLabel && (
+              <span className="font-medium text-foreground/80">
+                {projectLabel}
+              </span>
+            )}
+            {item.sessionTitle && (
+              <>
+                {projectLabel && <span>·</span>}
+                <span className="truncate max-w-[220px]">
+                  {item.sessionTitle}
+                </span>
+              </>
+            )}
+            {reviewPayload?.worktreeBranch && (
+              <>
+                <span>·</span>
+                <span className="inline-flex items-center gap-0.5 font-mono text-[10px]">
+                  <GitBranch className="h-2.5 w-2.5" />
+                  {reviewPayload.worktreeBranch}
+                </span>
+              </>
+            )}
+            {relTime && (
+              <>
+                <span>·</span>
+                <span title={fullTimestamp}>{relTime}</span>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Top-right Jump & Quick Buttons for compact / non-form kinds */}
+        <div className="flex items-center gap-1 shrink-0">
+          {canJump && !isMultiQuestion && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleJump();
+              }}
+              className={cn(
+                hoverJumpButton &&
+                  "sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus:opacity-100 transition-opacity",
+              )}
+            >
+              Jump
+              {!compact && <ArrowUpRight className="h-3 w-3 ml-0.5" />}
+            </Button>
+          )}
+
+          {permPayload && (
+            <>
+              <Button
+                type="button"
+                size="xs"
+                disabled={isBusy}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void runAction("allow_once", () =>
+                    runPermissionResolution(permPayload, "allow_once"),
+                  );
+                }}
+              >
+                {busyAction === "allow_once" ? (
+                  <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                ) : (
+                  <Check className="h-3 w-3 mr-1" />
+                )}
+                {compact ? "Quick Approve" : "Allow Once"}
+              </Button>
+              {!compact && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  disabled={isBusy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void runAction("allow_session", () =>
+                      runPermissionResolution(permPayload, "allow_session"),
+                    );
+                  }}
+                >
+                  {busyAction === "allow_session" && (
+                    <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                  )}
+                  Allow Session
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={isBusy}
+                aria-label={`Deny ${permPayload.toolName}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void runAction("deny", () =>
+                    runPermissionResolution(permPayload, "deny"),
+                  );
+                }}
+              >
+                <X className="h-3.5 w-3.5 text-destructive" />
+              </Button>
+            </>
+          )}
+
+          {reviewPayload && (
+            <>
+              <Button
+                type="button"
+                size="xs"
+                disabled={isBusy}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void runAction("approve", async () => {
+                    await approveQueuedTask(reviewPayload.taskId, false);
+                  });
+                }}
+              >
+                {busyAction === "approve" ? (
+                  <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                ) : (
+                  <Check className="h-3 w-3 mr-1" />
+                )}
+                Quick Approve
+              </Button>
+              {!compact && reviewPayload.worktreeBranch && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  disabled={isBusy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void runAction("approve_merge", async () => {
+                      await approveQueuedTask(reviewPayload.taskId, true);
+                    });
+                  }}
+                >
+                  {busyAction === "approve_merge" ? (
+                    <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                  ) : (
+                    <GitMerge className="h-3 w-3 mr-1" />
+                  )}
+                  Approve &amp; Merge
+                </Button>
+              )}
+            </>
+          )}
+
+          {teamworkPayload && (
+            <>
+              {teamworkPayload.canRetry && teamworkPayload.taskId && (
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={isBusy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const taskId = teamworkPayload.taskId;
+                    if (!taskId) return;
+                    void runAction("retry", async () => {
+                      await retryTeamworkTask(taskId);
+                    });
+                  }}
+                >
+                  {busyAction === "retry" ? (
+                    <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                  ) : (
+                    <RotateCcw className="h-3 w-3 mr-1" />
+                  )}
+                  Retry
+                </Button>
+              )}
+              {teamworkPayload.canResume && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  disabled={isBusy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void runAction("resume", async () => {
+                      await resumeTeamworkRun(teamworkPayload.runId);
+                    });
+                  }}
+                >
+                  {busyAction === "resume" ? (
+                    <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                  ) : (
+                    <Play className="h-3 w-3 mr-1" />
+                  )}
+                  Resume
+                </Button>
+              )}
+            </>
+          )}
+
+          {snoozeSessionId && typeof snoozeSession === "function" && (
+            <div ref={snoozeRef} className="relative group/snooze">
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={isBusy}
+                aria-label={`Snooze ${item.title}`}
+                aria-expanded={snoozeOpen}
+                title="Snooze session"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSnoozeOpen((v) => !v);
+                }}
+                className="px-1.5 text-muted-foreground hover:text-foreground"
+              >
+                {busyAction === "snooze" ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Clock className="h-3.5 w-3.5" />
+                )}
+              </Button>
+              {!snoozeOpen && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-popover px-1.5 py-0.5 text-[10px] font-medium text-popover-foreground border border-border shadow-md opacity-0 group-hover/snooze:opacity-100 group-focus-within/snooze:opacity-100 transition-opacity z-20"
+                >
+                  Snooze
+                </span>
+              )}
+              {snoozeOpen &&
+                typeof document !== "undefined" &&
+                createPortal(
+                  <div
+                    ref={snoozeMenuRef}
+                    role="menu"
+                    aria-label="Snooze presets"
+                    onClick={(e) => e.stopPropagation()}
+                    style={
+                      snoozeMenuPos
+                        ? {
+                            position: "fixed",
+                            top: snoozeMenuPos.top,
+                            left: snoozeMenuPos.left,
+                            transform: snoozeMenuPos.openUpward
+                              ? "translateY(-100%)"
+                              : undefined,
+                          }
+                        : { position: "fixed", top: -9999, left: -9999 }
+                    }
+                    className="z-[70] w-50 rounded-lg border border-border bg-popover p-1.5 shadow-xl space-y-1 text-xs"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() =>
+                        handleSnoozeUntil(computeSnoozePresetIso("15m"))
+                      }
+                      className="w-full text-left px-2 py-1 rounded hover:bg-accent cursor-pointer"
+                    >
+                      15 minutes
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() =>
+                        handleSnoozeUntil(computeSnoozePresetIso("1h"))
+                      }
+                      className="w-full text-left px-2 py-1 rounded hover:bg-accent cursor-pointer"
+                    >
+                      1 hour
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() =>
+                        handleSnoozeUntil(computeSnoozePresetIso("tomorrow"))
+                      }
+                      className="w-full text-left px-2 py-1 rounded hover:bg-accent cursor-pointer"
+                    >
+                      Tomorrow (9:00 AM)
+                    </button>
+                    <div className="pt-1 border-t border-border/60 space-y-1 px-1">
+                      <input
+                        type="datetime-local"
+                        aria-label="Custom snooze time"
+                        value={customSnoozeValue}
+                        onChange={(e) => {
+                          setCustomSnoozeValue(e.target.value);
+                          setCustomSnoozeError(null);
+                        }}
+                        className="w-full rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-foreground"
+                      />
+                      {customSnoozeError && (
+                        <p
+                          role="alert"
+                          className="text-[10px] text-destructive px-0.5"
+                        >
+                          {customSnoozeError}
+                        </p>
+                      )}
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="secondary"
+                        className="w-full h-6 text-[11px]"
+                        disabled={!customSnoozeValue}
+                        onClick={() => {
+                          const ts = Date.parse(customSnoozeValue);
+                          if (!Number.isFinite(ts) || ts <= Date.now()) {
+                            setCustomSnoozeError("Choose a future time");
+                            return;
+                          }
+                          setCustomSnoozeError(null);
+                          handleSnoozeUntil(new Date(ts).toISOString());
+                        }}
+                      >
+                        Set Custom Snooze
+                      </Button>
+                    </div>
+                  </div>,
+                  document.body,
+                )}
+            </div>
+          )}
+
+          {(notifPayload || onDismissItem) && (
+            <div className="relative group/dismiss">
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={isBusy}
+                aria-label={`Dismiss ${notifPayload?.title ?? item.title}`}
+                title={notifPayload ? "Dismiss" : "Archive / Dismiss"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleDismissCard();
+                }}
+                className="px-1.5 text-muted-foreground hover:text-foreground"
+              >
+                {busyAction === "dismiss" ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : notifPayload ? (
+                  <X className="h-3.5 w-3.5" />
+                ) : (
+                  <Archive className="h-3.5 w-3.5" />
+                )}
+              </Button>
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-7 right-0 whitespace-nowrap rounded bg-popover px-1.5 py-0.5 text-[10px] font-medium text-popover-foreground border border-border shadow-md opacity-0 group-hover/dismiss:opacity-100 group-focus-within/dismiss:opacity-100 transition-opacity z-20"
+              >
+                {notifPayload ? "Dismiss" : "Archive"}
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Body / Details */}
+      {permissionPreview && (
+        <pre className="text-[11px] font-mono bg-muted/60 border border-border/60 rounded px-2 py-1 text-muted-foreground overflow-x-auto whitespace-pre-wrap break-all">
+          {permissionPreview}
+        </pre>
+      )}
+
+      {teamworkPayload &&
+        (teamworkPayload.worktreeMergeError ||
+          teamworkPayload.reworkFeedback ||
+          teamworkPayload.runError ||
+          teamworkPayload.resultSummary) && (
+          <div className="flex items-start gap-1.5 text-[11px] text-rose-400/90 bg-rose-500/8 border border-rose-500/20 rounded px-2 py-1.5">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+            <span className="line-clamp-2">
+              {teamworkPayload.worktreeMergeError ||
+                teamworkPayload.reworkFeedback ||
+                teamworkPayload.runError ||
+                teamworkPayload.resultSummary}
+            </span>
+          </div>
+        )}
+
+      {reviewPayload?.summary && !compact && (
+        <p className="text-xs text-muted-foreground line-clamp-2">
+          {reviewPayload.summary}
+        </p>
+      )}
+
+      {notifPayload?.body && (
+        <p className="text-xs text-muted-foreground whitespace-pre-wrap line-clamp-3">
+          {notifPayload.body}
+        </p>
+      )}
+
+      {/* Pending Question Inline Answer */}
+      {questionPayload && parsedQuestions && (
+        <div
+          className="space-y-2"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {parsedQuestions.questionCount > 1 ? (
+            <div
+              data-testid={`multi-question-summary-${item.id}`}
+              className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 text-xs"
+            >
+              <span className="text-muted-foreground">
+                {parsedQuestions.questionCount} questions waiting for answers
+              </span>
+              {canJump && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={handleJump}
+                >
+                  Answer in chat
+                  <ArrowUpRight className="h-3 w-3 ml-0.5" />
+                </Button>
+              )}
+            </div>
+          ) : (
+            <>
+              {visibleQuestionPrompts.length > 0 && (
+                <div className="text-xs text-foreground/90 space-y-1">
+                  {visibleQuestionPrompts.slice(0, 2).map((line, idx) => (
+                    <p key={idx} className="line-clamp-3">
+                      {line}
+                    </p>
+                  ))}
+                </div>
+              )}
+              {parsedQuestions.options.length > 0 && (
+                <div
+                  data-testid={`question-option-chips-${item.id}`}
+                  className="flex flex-wrap gap-1.5"
+                >
+                  {parsedQuestions.options.slice(0, 6).map((opt) => (
+                    <button
+                      key={`${opt.value}:${opt.label}`}
+                      type="button"
+                      disabled={isBusy}
+                      title={opt.title ?? opt.label}
+                      onClick={() =>
+                        void runAction("answer_option", async () => {
+                          await answerSessionQuestion(
+                            questionPayload.sessionId,
+                            opt.value,
+                          );
+                        })
+                      }
+                      className={cn(
+                        "px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 max-w-full truncate text-left",
+                        opt.recommended
+                          ? "border-primary/45 bg-primary/15 hover:bg-primary/25 text-primary"
+                          : "border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 text-sky-400",
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const answer = inlineInput.trim();
+                  if (!answer) return;
+                  void runAction("answer", async () => {
+                    await answerSessionQuestion(questionPayload.sessionId, answer);
+                    setInlineInput("");
+                  });
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <Input
+                  data-action-inline-input="true"
+                  value={inlineInput}
+                  onChange={(e) => setInlineInput(e.target.value)}
+                  placeholder="Type your answer..."
+                  aria-label={`Answer question for ${item.sessionTitle ?? item.title}`}
+                  className="h-7 text-xs flex-1"
+                />
+                <Button
+                  type="submit"
+                  size="xs"
+                  disabled={isBusy || !inlineInput.trim()}
+                >
+                  {busyAction === "answer" ? (
+                    <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                  ) : (
+                    <Send className="h-3 w-3 mr-1" />
+                  )}
+                  Answer
+                </Button>
+              </form>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Agent Notification Inline Reply */}
+      {notifPayload && item.sessionId && (
+        <form
+          onClick={(e) => e.stopPropagation()}
+          onSubmit={(e) => {
+            e.preventDefault();
+            const msg = inlineInput.trim();
+            if (!msg) return;
+            void runAction("reply", async () => {
+              await replyToNotification(notifPayload.notificationId, msg);
+              setInlineInput("");
+            });
+          }}
+          className="flex items-center gap-1.5"
+        >
+          <Input
+            data-action-inline-input="true"
+            value={inlineInput}
+            onChange={(e) => setInlineInput(e.target.value)}
+            placeholder="Quick reply to agent..."
+            aria-label={`Reply to ${notifPayload.title}`}
+            className="h-7 text-xs flex-1"
+          />
+          <Button
+            type="submit"
+            size="xs"
+            disabled={isBusy || !inlineInput.trim()}
+          >
+            {busyAction === "reply" ? (
+              <Loader2 className="h-3 w-3 animate-spin mr-1" />
+            ) : (
+              <Send className="h-3 w-3 mr-1" />
+            )}
+            Reply
+          </Button>
+        </form>
+      )}
+    </div>
+  );
+}

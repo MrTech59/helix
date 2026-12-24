@@ -1,6 +1,41 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+pub const PROJECT_LIFECYCLE_ACTIVE: &str = "active";
+pub const PROJECT_LIFECYCLE_PAUSED: &str = "paused";
+pub const PROJECT_LIFECYCLE_ARCHIVED: &str = "archived";
+
+pub fn normalize_project_lifecycle_status(value: &str) -> Result<String, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "active" => Ok(PROJECT_LIFECYCLE_ACTIVE.to_string()),
+        "paused" => Ok(PROJECT_LIFECYCLE_PAUSED.to_string()),
+        "archived" => Ok(PROJECT_LIFECYCLE_ARCHIVED.to_string()),
+        other => Err(format!(
+            "Invalid project lifecycle_status '{}'. Expected 'active', 'paused', or 'archived'.",
+            other
+        )),
+    }
+}
+
+fn deserialize_nullable_opt<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<String>::deserialize(deserializer)?))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProjectMetadataInput {
+    pub lifecycle_status: Option<String>,
+    pub pinned: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_nullable_opt")]
+    pub group_name: Option<Option<String>>,
+    pub sort_order: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_nullable_opt")]
+    pub accent_color: Option<Option<String>>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Project {
     pub id: String,
@@ -16,6 +51,11 @@ pub struct Project {
     pub memory_bank_id: Option<String>,
     pub enabled_mcp_server_ids: String,
     pub default_use_worktree: Option<bool>,
+    pub lifecycle_status: String,
+    pub pinned: bool,
+    pub group_name: Option<String>,
+    pub sort_order: i64,
+    pub accent_color: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -66,6 +106,12 @@ pub struct Session {
     pub remote_working_dir: Option<String>,
     pub remote_sync_mode: Option<String>,
     pub remote_agent_connection_id: Option<String>,
+    #[serde(default)]
+    pub snoozed_until: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub origin_connector_id: Option<String>,
+    #[serde(default)]
+    pub origin_platform: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -347,6 +393,195 @@ pub struct PrFilterPreset {
 pub struct PrViewState {
     pub scope_key: String,
     pub filters: PrFilterState,
+    pub active_preset_id: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+fn default_issue_queue() -> String {
+    "all_open".to_string()
+}
+
+fn default_issue_all() -> String {
+    "all".to_string()
+}
+
+fn default_issue_state_filter() -> String {
+    "open".to_string()
+}
+
+fn default_issue_sort_mode() -> String {
+    "triage".to_string()
+}
+
+fn default_issue_group_mode() -> String {
+    "triage".to_string()
+}
+
+fn default_issue_density() -> String {
+    "comfortable".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueFilterState {
+    /// "all_open" | "assigned_to_me" | "unassigned" | "in_progress" | "closed" | "all"
+    #[serde(default = "default_issue_queue")]
+    pub queue: String,
+    /// "open" | "in_progress" | "closed" | "all"
+    #[serde(default = "default_issue_state_filter")]
+    pub state_filter: String,
+    #[serde(default = "default_issue_all")]
+    pub project_filter: String,
+    /// "all" | "github" | "azure_devops" | "gitlab"
+    #[serde(default = "default_issue_all")]
+    pub provider_filter: String,
+    #[serde(default = "default_issue_all")]
+    pub assignee_filter: String,
+    #[serde(default = "default_issue_all")]
+    pub author_filter: String,
+    #[serde(default = "default_issue_all")]
+    pub label_filter: String,
+    #[serde(default = "default_issue_all")]
+    pub type_filter: String,
+    #[serde(default)]
+    pub search: String,
+    /// "triage" | "updated" | "newest" | "oldest" | "most_discussed"
+    #[serde(default = "default_issue_sort_mode")]
+    pub sort_mode: String,
+    /// "triage" | "flat" | "project" | "state" | "assignee" | "provider" | "type"
+    #[serde(default = "default_issue_group_mode")]
+    pub group_mode: String,
+    /// "comfortable" | "compact"
+    #[serde(default = "default_issue_density")]
+    pub density: String,
+}
+
+impl Default for IssueFilterState {
+    fn default() -> Self {
+        Self {
+            queue: default_issue_queue(),
+            state_filter: default_issue_state_filter(),
+            project_filter: "all".to_string(),
+            provider_filter: "all".to_string(),
+            assignee_filter: "all".to_string(),
+            author_filter: "all".to_string(),
+            label_filter: "all".to_string(),
+            type_filter: "all".to_string(),
+            search: String::new(),
+            sort_mode: default_issue_sort_mode(),
+            group_mode: default_issue_group_mode(),
+            density: default_issue_density(),
+        }
+    }
+}
+
+impl IssueFilterState {
+    pub fn sanitized(self) -> Self {
+        let queue = match self.queue.trim() {
+            "all" | "all_open" | "assigned_to_me" | "unassigned" | "in_progress" | "closed" => {
+                self.queue.trim().to_string()
+            }
+            _ => "all_open".to_string(),
+        };
+        let state_filter = match self.state_filter.trim() {
+            "open" | "in_progress" | "closed" | "all" => self.state_filter.trim().to_string(),
+            _ => "open".to_string(),
+        };
+        let project_filter = {
+            let trimmed = self.project_filter.trim();
+            if trimmed.is_empty() {
+                "all".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let provider_filter = match self.provider_filter.trim() {
+            "all" | "github" | "azure_devops" | "gitlab" => {
+                self.provider_filter.trim().to_string()
+            }
+            _ => "all".to_string(),
+        };
+        let assignee_filter = {
+            let trimmed = self.assignee_filter.trim();
+            if trimmed.is_empty() {
+                "all".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let author_filter = {
+            let trimmed = self.author_filter.trim();
+            if trimmed.is_empty() {
+                "all".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let label_filter = {
+            let trimmed = self.label_filter.trim();
+            if trimmed.is_empty() {
+                "all".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let type_filter = {
+            let trimmed = self.type_filter.trim();
+            if trimmed.is_empty() {
+                "all".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let sort_mode = match self.sort_mode.trim() {
+            "triage" | "updated" | "newest" | "oldest" | "most_discussed" => {
+                self.sort_mode.trim().to_string()
+            }
+            _ => "triage".to_string(),
+        };
+        let group_mode = match self.group_mode.trim() {
+            "triage" | "flat" | "project" | "state" | "assignee" | "provider" | "type" => {
+                self.group_mode.trim().to_string()
+            }
+            _ => "triage".to_string(),
+        };
+        let density = match self.density.trim() {
+            "comfortable" | "compact" => self.density.trim().to_string(),
+            _ => "comfortable".to_string(),
+        };
+
+        Self {
+            queue,
+            state_filter,
+            project_filter,
+            provider_filter,
+            assignee_filter,
+            author_filter,
+            label_filter,
+            type_filter,
+            search: self.search,
+            sort_mode,
+            group_mode,
+            density,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueFilterPreset {
+    pub id: String,
+    pub name: String,
+    pub filters: IssueFilterState,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueViewState {
+    pub scope_key: String,
+    pub filters: IssueFilterState,
     pub active_preset_id: Option<String>,
     pub updated_at: DateTime<Utc>,
 }

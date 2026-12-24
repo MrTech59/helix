@@ -435,8 +435,8 @@ async fn mirror_remote_run(
     remote_run.remote_session_id = Some(remote_session_id.to_string());
 
     query(
-        "INSERT INTO teamwork_runs (id, session_id, preset_id, goal_prompt, status, config_json, error, worker_node_id, remote_run_id, remote_session_id, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+        "INSERT INTO teamwork_runs (id, session_id, preset_id, goal_prompt, status, config_json, error, worker_node_id, remote_run_id, remote_session_id, started_at, completed_at, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(id) DO UPDATE SET \
            status = excluded.status, \
            config_json = excluded.config_json, \
@@ -444,6 +444,8 @@ async fn mirror_remote_run(
            worker_node_id = excluded.worker_node_id, \
            remote_run_id = excluded.remote_run_id, \
            remote_session_id = excluded.remote_session_id, \
+           started_at = excluded.started_at, \
+           completed_at = excluded.completed_at, \
            updated_at = excluded.updated_at",
     )
     .bind(&remote_run.id)
@@ -456,6 +458,8 @@ async fn mirror_remote_run(
     .bind(&remote_run.worker_node_id)
     .bind(&remote_run.remote_run_id)
     .bind(&remote_run.remote_session_id)
+    .bind(&remote_run.started_at)
+    .bind(&remote_run.completed_at)
     .bind(&remote_run.created_at)
     .bind(&remote_run.updated_at)
     .execute(db)
@@ -464,6 +468,16 @@ async fn mirror_remote_run(
 
     if emit {
         emit_run_updated(sink, &remote_run);
+    }
+    if is_terminal_run_status(&remote_run.status) {
+        if let Err(err) =
+            crate::task_queue::sync_queued_task_for_teamwork_run(db, sink, &remote_run).await
+        {
+            eprintln!(
+                "[helix] Warning: failed to sync queued task for mirrored teamwork run {}: {}",
+                remote_run.id, err
+            );
+        }
     }
     Ok(remote_run)
 }
@@ -485,8 +499,8 @@ async fn mirror_remote_task(
             agent_connection_id, config_options_json, depends_on_json, status, use_worktree, \
             worker_session_id, worktree_branch, worktree_merged, worktree_merge_error, \
             retry_count, max_retries, result_summary, rework_feedback, position, \
-            target_node_id, remote_task_id, resolved_os, created_at, updated_at\
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+            target_node_id, remote_task_id, resolved_os, started_at, completed_at, created_at, updated_at\
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(id) DO UPDATE SET \
             task_key = excluded.task_key, \
             title = excluded.title, \
@@ -509,6 +523,8 @@ async fn mirror_remote_task(
             target_node_id = excluded.target_node_id, \
             remote_task_id = excluded.remote_task_id, \
             resolved_os = excluded.resolved_os, \
+            started_at = excluded.started_at, \
+            completed_at = excluded.completed_at, \
             updated_at = excluded.updated_at",
     )
     .bind(&remote_task.id)
@@ -534,6 +550,8 @@ async fn mirror_remote_task(
     .bind(&remote_task.target_node_id)
     .bind(&remote_task.remote_task_id)
     .bind(&remote_task.resolved_os)
+    .bind(&remote_task.started_at)
+    .bind(&remote_task.completed_at)
     .bind(&remote_task.created_at)
     .bind(&remote_task.updated_at)
     .execute(db)
@@ -1121,6 +1139,14 @@ pub async fn start_remote_native_teamwork_run(
     )
     .await?;
 
+    super::engine::persist_teamwork_goal_user_message(
+        &db,
+        &session.id,
+        &mirrored.goal_prompt,
+        mirrored.created_at,
+    )
+    .await?;
+
     ensure_remote_run_bridge_running(sink, db, acp_manager, mirrored.id.clone(), initial_ws).await;
 
     Ok(mirrored)
@@ -1486,13 +1512,19 @@ pub async fn add_teamwork_note_live(
 pub async fn merge_teamwork_task_worktree_live(
     sink: Option<&Arc<dyn EventSink>>,
     db: &Db,
-    acp_manager: &AcpSessionManager,
+    acp_manager: &Arc<AcpSessionManager>,
     task_id: String,
 ) -> Result<TeamworkTask, String> {
     let existing = get_teamwork_task(db, &task_id).await?;
     let run = get_teamwork_run(db, &existing.run_id).await?;
     if !is_remote_native_run(&run) {
-        return super::engine::merge_teamwork_task_worktree(sink, db, task_id).await;
+        return super::engine::merge_teamwork_task_worktree_with_acp(
+            sink,
+            db,
+            acp_manager,
+            task_id,
+        )
+        .await;
     }
     let (endpoint, _, _) = resolve_endpoint_for_run(db, acp_manager, &run).await?;
     let remote_task: TeamworkTask = peer_rpc_call(

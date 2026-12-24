@@ -7,6 +7,7 @@ import { clearNativeBrowserCacheForTest } from "./BrowserPanel";
 import { clearAllSessionDrafts } from "../utils/sessionDrafts";
 import { clearAllSessionScrollStates } from "../utils/sessionScrollState";
 import { clearAllSessionSidePanelStates } from "../utils/sessionSidePanelState";
+import { clearAllSessionTeamworkCanvasTabs } from "../utils/sessionTeamworkViewState";
 import { DEFAULT_SETTINGS } from "../settings";
 import * as api from "../api";
 import * as backend from "../backend";
@@ -39,7 +40,9 @@ vi.mock("../api", () => ({
   createTeamPreset: vi.fn(),
   deleteTeamPreset: vi.fn(),
   deleteTeamworkTask: vi.fn(),
+  enqueuePendingMessage: vi.fn(),
   forkSession: vi.fn(),
+  getPendingMessages: vi.fn(),
   getAgentProviderQuota: vi.fn().mockResolvedValue(null),
   generateTeamPreset: vi.fn(),
   getTeamworkRunSnapshot: vi.fn(),
@@ -103,6 +106,8 @@ vi.mock("../api", () => ({
   getPullRequest: vi.fn(),
   getPullRequestCheckFeedback: vi.fn(),
   getPullRequestReviewThreads: vi.fn(),
+  getSession: vi.fn(),
+  getSessionGitBranch: vi.fn().mockResolvedValue(null),
   getSessionGitDiff: vi.fn().mockResolvedValue([]),
   getSessionLiveState: vi.fn().mockResolvedValue(null),
   getSessionStats: vi.fn(),
@@ -127,14 +132,18 @@ vi.mock("../api", () => ({
   probeAgentConfigOptions: vi.fn().mockResolvedValue([]),
   pushSessionGitBranch: vi.fn(),
   listSessionAvailableCommands: vi.fn(),
+  listSessionWorkspaceDirectory: vi.fn().mockResolvedValue([]),
   listSessionWorkspaceFiles: vi.fn(),
   readSessionWorkspaceFile: vi.fn(),
   readSubagentActivity: vi.fn(),
   readSwarmMembers: vi.fn().mockResolvedValue([]),
+  removePendingMessage: vi.fn(),
   respondPermission: vi.fn(),
   retainMemory: vi.fn(),
+  sendPendingMessageNow: vi.fn(),
   sendPrompt: vi.fn(),
   sessionSupportsImages: vi.fn(),
+  setPendingQueuePaused: vi.fn(),
   setSessionConfigOption: vi.fn(),
   switchSessionContext: vi.fn(),
   updateSessionAgent: vi.fn(),
@@ -181,6 +190,12 @@ describe("SessionView", () => {
     clearPendingMessages();
     vi.mocked(listen).mockResolvedValue(() => {});
     vi.mocked(api.getSessionLiveState).mockResolvedValue(null);
+    vi.mocked(api.getSessionGitBranch).mockReset().mockResolvedValue(null);
+    vi.mocked(api.getPendingMessages).mockReset();
+    vi.mocked(api.enqueuePendingMessage).mockReset();
+    vi.mocked(api.removePendingMessage).mockReset();
+    vi.mocked(api.sendPendingMessageNow).mockReset();
+    vi.mocked(api.setPendingQueuePaused).mockReset();
     vi.mocked(api.createMessage).mockResolvedValue({
       id: "m-default",
       session_id: "s1",
@@ -192,6 +207,7 @@ describe("SessionView", () => {
     clearAllSessionDrafts();
     clearAllSessionScrollStates();
     clearAllSessionSidePanelStates();
+    clearAllSessionTeamworkCanvasTabs();
     vi.mocked(api.listMcpServers).mockResolvedValue([]);
     vi.mocked(api.browserGetState).mockResolvedValue({
       url: "",
@@ -2094,6 +2110,7 @@ describe("SessionView", () => {
     clearAllSessionDrafts();
     clearAllSessionScrollStates();
     clearAllSessionSidePanelStates();
+    clearAllSessionTeamworkCanvasTabs();
     vi.mocked(api.createMessage).mockResolvedValue({
       id: "m-side",
       session_id: "s1",
@@ -3597,6 +3614,140 @@ describe("SessionView", () => {
     expect(chatTab).toHaveAttribute("aria-selected", "false");
   });
 
+  it("remembers selected Chat / Execution Graph view per session when switching tabs", async () => {
+    const user = userEvent.setup();
+
+    const makeTeamworkRun = (id: string, sessionId: string) => ({
+      id,
+      session_id: sessionId,
+      preset_id: null,
+      goal_prompt: "Build app",
+      status: "running" as const,
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-14T00:00:00Z",
+      updated_at: "2026-12-14T00:00:00Z",
+    });
+
+    const runS1 = makeTeamworkRun("tw-run-s1", "s1");
+    const runS2 = makeTeamworkRun("tw-run-s2", "s2");
+
+    vi.mocked(api.listTeamworkRunsForSession).mockImplementation(async (sid) => {
+      if (sid === "s1") return [runS1];
+      if (sid === "s2") return [runS2];
+      return [];
+    });
+    vi.mocked(api.getTeamworkRunSnapshot).mockImplementation(async (runId) => ({
+      run: runId === "tw-run-s2" ? runS2 : runS1,
+      tasks: [],
+      notes: [],
+    }));
+
+    const otherSession = {
+      ...baseSession,
+      id: "s2",
+      title: "Other Teamwork Session",
+    };
+
+    try {
+      // Mount session s1 and switch to Execution Graph
+      const firstMount = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+      const firstTablist = await screen.findByRole("tablist", {
+        name: "Session views",
+      });
+      const firstDagTab = await within(firstTablist).findByRole("tab", {
+        name: /^(execution )?graph$/i,
+      });
+      const firstChatTab = within(firstTablist).getByRole("tab", {
+        name: /^chat$/i,
+      });
+      expect(firstChatTab).toHaveAttribute("aria-selected", "true");
+
+      await user.click(firstDagTab);
+      expect(firstDagTab).toHaveAttribute("aria-selected", "true");
+      expect(firstChatTab).toHaveAttribute("aria-selected", "false");
+
+      // Switch away to session s2 (unmount/remount) — s2 should default to Chat
+      firstMount.unmount();
+      const secondMount = render(
+        <SessionView session={otherSession} onBack={vi.fn()} />,
+      );
+      const secondTablist = await screen.findByRole("tablist", {
+        name: "Session views",
+      });
+      expect(
+        within(secondTablist).getByRole("tab", { name: /^chat$/i }),
+      ).toHaveAttribute("aria-selected", "true");
+      expect(
+        within(secondTablist).getByRole("tab", { name: /^(execution )?graph$/i }),
+      ).toHaveAttribute("aria-selected", "false");
+
+      // Switch back to session s1 — Execution Graph should be remembered
+      secondMount.unmount();
+      const thirdMount = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+      const thirdTablist = await screen.findByRole("tablist", {
+        name: "Session views",
+      });
+      const thirdDagTab = within(thirdTablist).getByRole("tab", {
+        name: /^(execution )?graph$/i,
+      });
+      const thirdChatTab = within(thirdTablist).getByRole("tab", {
+        name: /^chat$/i,
+      });
+      expect(thirdDagTab).toHaveAttribute("aria-selected", "true");
+      expect(thirdChatTab).toHaveAttribute("aria-selected", "false");
+
+      // In-place session prop switch to s2 and back to s1 also preserves each tab
+      thirdMount.rerender(
+        <SessionView session={otherSession} onBack={vi.fn()} />,
+      );
+      await waitFor(() => {
+        const tablist = screen.getByRole("tablist", { name: "Session views" });
+        expect(
+          within(tablist).getByRole("tab", { name: /^chat$/i }),
+        ).toHaveAttribute("aria-selected", "true");
+      });
+
+      thirdMount.rerender(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+      await waitFor(() => {
+        const tablist = screen.getByRole("tablist", { name: "Session views" });
+        expect(
+          within(tablist).getByRole("tab", { name: /^(execution )?graph$/i }),
+        ).toHaveAttribute("aria-selected", "true");
+      });
+
+      // Switching s1 back to Chat is also remembered on remount
+      await user.click(
+        within(screen.getByRole("tablist", { name: "Session views" })).getByRole(
+          "tab",
+          { name: /^chat$/i },
+        ),
+      );
+      thirdMount.unmount();
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+      const fourthTablist = await screen.findByRole("tablist", {
+        name: "Session views",
+      });
+      expect(
+        within(fourthTablist).getByRole("tab", { name: /^chat$/i }),
+      ).toHaveAttribute("aria-selected", "true");
+      expect(
+        within(fourthTablist).getByRole("tab", { name: /^(execution )?graph$/i }),
+      ).toHaveAttribute("aria-selected", "false");
+    } finally {
+      vi.mocked(api.listTeamworkRunsForSession).mockReset();
+      vi.mocked(api.listTeamworkRunsForSession).mockResolvedValue([]);
+      vi.mocked(api.getTeamworkRunSnapshot).mockReset();
+    }
+  });
+
   it("switches to the DAG view and closes the board drawer when clicking Open DAG on TeamworkMissionCard", async () => {
     const user = userEvent.setup();
 
@@ -4072,6 +4223,15 @@ describe("SessionView", () => {
 
   it("opens side panel on launcher with no pre-loaded tabs, adds tabs via +, and closes tabs", async () => {
     const user = userEvent.setup();
+    vi.mocked(api.listSessionWorkspaceDirectory).mockResolvedValue([
+      {
+        name: "README.md",
+        path: "README.md",
+        isDir: false,
+        isSymlink: false,
+        isIgnored: false,
+      },
+    ]);
     vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValue(["README.md"]);
 
     render(<SessionView session={baseSession} onBack={vi.fn()} />);
@@ -4977,6 +5137,646 @@ describe("SessionView", () => {
         2,
         "s1",
         "Second during gap",
+        undefined,
+      );
+    });
+  });
+
+  describe("backend pending message queue sync and reactive idle-drain fallback", () => {
+    it("hydrates from backend RPCs, delegates enqueue/remove/send-now/pause, surfaces cancel errors, and avoids double-sending", async () => {
+      const user = userEvent.setup();
+      let promptUpdateCb:
+        | ((event: { payload: Record<string, unknown> }) => void)
+        | undefined;
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        if (eventName === "prompt-update") {
+          promptUpdateCb = cb as unknown as typeof promptUpdateCb;
+        }
+        return () => {};
+      });
+
+      const initialItem = {
+        id: "backend-1",
+        text: "Hydrated queued task",
+        persistedUserContent: "Hydrated queued task",
+        promptText: "Hydrated queued task",
+        attachments: [],
+        quotedSnippets: [],
+        browserComments: [],
+        diffComments: [],
+        createdAt: 1700000000001,
+      };
+      const secondItem = {
+        id: "backend-2",
+        text: "Second backend task",
+        persistedUserContent: "Second backend task",
+        promptText: "Second backend task",
+        attachments: [],
+        quotedSnippets: [],
+        browserComments: [],
+        diffComments: [],
+        createdAt: 1700000000002,
+      };
+
+      vi.mocked(api.getSessionLiveState).mockResolvedValue({
+        sessionId: "s1",
+        startedAtMs: 1700000000000,
+        isRunning: true,
+        streamingText: "Working...",
+        streamingThought: "",
+        toolCalls: [],
+        plan: [],
+        subagents: [],
+        pendingPermissions: [],
+      });
+      vi.mocked(api.getPendingMessages).mockResolvedValue({
+        items: [initialItem],
+        paused: false,
+        priorityId: null,
+      });
+      vi.mocked(api.enqueuePendingMessage).mockResolvedValue({
+        items: [initialItem, secondItem],
+        paused: false,
+        priorityId: null,
+      });
+      vi.mocked(api.removePendingMessage).mockResolvedValue({
+        items: [secondItem],
+        paused: false,
+        priorityId: null,
+      });
+      vi.mocked(api.setPendingQueuePaused).mockResolvedValue({
+        items: [secondItem],
+        paused: true,
+        priorityId: null,
+      });
+      vi.mocked(api.cancelPrompt).mockResolvedValue(undefined);
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      // Hydrates from getPendingMessages on mount
+      const pendingBar = await screen.findByTestId("pending-messages-bar");
+      expect(api.getPendingMessages).toHaveBeenCalledWith("s1");
+      expect(
+        within(pendingBar).getByText("Hydrated queued task"),
+      ).toBeInTheDocument();
+
+      // Enqueue while busy sends persistedUserContent & promptText to backend RPC
+      const busyInput = screen.getByPlaceholderText(/Working…/i);
+      await user.type(busyInput, "Second backend task{Enter}");
+
+      await waitFor(() => {
+        expect(api.enqueuePendingMessage).toHaveBeenCalledWith(
+          "s1",
+          expect.objectContaining({
+            text: "Second backend task",
+            persistedUserContent: "Second backend task",
+            promptText: "Second backend task",
+          }),
+        );
+      });
+      expect(
+        await within(pendingBar).findByText("Second backend task"),
+      ).toBeInTheDocument();
+
+      // Remove delegates to removePendingMessage RPC
+      const removeButtons = within(pendingBar).getAllByRole("button", {
+        name: "Remove pending message",
+      });
+      await user.click(removeButtons[0]);
+      await waitFor(() => {
+        expect(api.removePendingMessage).toHaveBeenCalledWith("s1", "backend-1");
+      });
+      expect(
+        within(pendingBar).queryByText("Hydrated queued task"),
+      ).not.toBeInTheDocument();
+
+      // Send now failure (#34) surfaces error and preserves queued item
+      vi.mocked(api.sendPendingMessageNow).mockRejectedValueOnce(
+        new Error("Agent failed to cancel"),
+      );
+      vi.mocked(api.getPendingMessages).mockResolvedValueOnce({
+        items: [secondItem],
+        paused: false,
+        priorityId: null,
+      });
+      await user.click(
+        within(pendingBar).getByRole("button", { name: /send now/i }),
+      );
+      await waitFor(() => {
+        expect(api.sendPendingMessageNow).toHaveBeenCalledWith("s1", "backend-2");
+      });
+      expect(
+        await within(pendingBar).findByTestId("pending-cancel-error"),
+      ).toHaveTextContent("Agent failed to cancel");
+      expect(
+        within(pendingBar).getByText("Second backend task"),
+      ).toBeInTheDocument();
+
+      // Stop delegates pause to setPendingQueuePaused RPC
+      await user.click(screen.getByRole("button", { name: "Stop generation" }));
+      await waitFor(() => {
+        expect(api.setPendingQueuePaused).toHaveBeenCalledWith("s1", true);
+      });
+      expect(within(pendingBar).getByText("Paused")).toBeInTheDocument();
+
+      // When turn stops while backend queue is active, frontend does NOT double-send via sendPrompt
+      await act(async () => {
+        promptUpdateCb?.({ payload: { session_id: "s1", type: "stop" } });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(api.sendPrompt).not.toHaveBeenCalled();
+    });
+
+    it("handles pending-messages-updated events, reloads messages on dispatch, and re-hydrates on ws-reconnected", async () => {
+      let pendingUpdatedCb:
+        | ((event: { payload: Record<string, unknown> }) => void)
+        | undefined;
+      let reconnectCb: (() => void) | undefined;
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        if (eventName === "pending-messages-updated") {
+          pendingUpdatedCb = cb as unknown as typeof pendingUpdatedCb;
+        } else if (eventName === "ws-reconnected") {
+          reconnectCb = cb as unknown as typeof reconnectCb;
+        }
+        return () => {};
+      });
+      vi.mocked(api.getPendingMessages).mockResolvedValue({
+        items: [],
+        paused: false,
+        priorityId: null,
+      });
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(api.getPendingMessages).toHaveBeenCalledWith("s1");
+      });
+      expect(
+        screen.queryByTestId("pending-messages-bar"),
+      ).not.toBeInTheDocument();
+
+      // Ignores events for other sessions
+      await act(async () => {
+        pendingUpdatedCb?.({
+          payload: {
+            sessionId: "other-session",
+            items: [
+              {
+                id: "other-1",
+                text: "Other session item",
+                attachments: [],
+                quotedSnippets: [],
+                browserComments: [],
+                diffComments: [],
+                createdAt: 1700000000010,
+              },
+            ],
+            paused: false,
+            priorityId: null,
+            dispatched: false,
+          },
+        });
+      });
+      expect(
+        screen.queryByTestId("pending-messages-bar"),
+      ).not.toBeInTheDocument();
+
+      // Applies update for matching session
+      await act(async () => {
+        pendingUpdatedCb?.({
+          payload: {
+            sessionId: "s1",
+            items: [
+              {
+                id: "p-live-1",
+                text: "Live queued item",
+                attachments: [],
+                quotedSnippets: [],
+                browserComments: [],
+                diffComments: [],
+                createdAt: 1700000000011,
+              },
+            ],
+            paused: false,
+            priorityId: null,
+            dispatched: false,
+          },
+        });
+      });
+      expect(await screen.findByText("Live queued item")).toBeInTheDocument();
+
+      // Dispatch event clears item and reloads messages from backend
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "m-dispatched",
+          session_id: "s1",
+          role: "user",
+          content: "Live queued item",
+          created_at: "2026-01-01T00:01:00Z",
+        },
+      ]);
+      const callsBeforeDispatch = vi.mocked(api.listMessagesForSession).mock.calls
+        .length;
+
+      await act(async () => {
+        pendingUpdatedCb?.({
+          payload: {
+            sessionId: "s1",
+            items: [],
+            paused: false,
+            priorityId: null,
+            dispatched: true,
+            dispatchedMessageId: "m-dispatched",
+          },
+        });
+      });
+
+      await waitFor(() => {
+        expect(
+          vi.mocked(api.listMessagesForSession).mock.calls.length,
+        ).toBeGreaterThan(callsBeforeDispatch);
+      });
+      expect(
+        screen.queryByTestId("pending-messages-bar"),
+      ).not.toBeInTheDocument();
+      expect(await screen.findByText("Live queued item")).toBeInTheDocument();
+
+      // Reconnect re-hydrates pending queue from backend
+      const pendingCallsBeforeReconnect = vi.mocked(api.getPendingMessages).mock
+        .calls.length;
+      vi.mocked(api.getPendingMessages).mockResolvedValueOnce({
+        items: [
+          {
+            id: "p-reconnected",
+            text: "Rehydrated after reconnect",
+            attachments: [],
+            quotedSnippets: [],
+            browserComments: [],
+            diffComments: [],
+            createdAt: 1700000000012,
+          },
+        ],
+        paused: false,
+        priorityId: null,
+      });
+
+      await act(async () => {
+        reconnectCb?.();
+      });
+
+      await waitFor(() => {
+        expect(
+          vi.mocked(api.getPendingMessages).mock.calls.length,
+        ).toBeGreaterThan(pendingCallsBeforeReconnect);
+      });
+      expect(
+        await screen.findByText("Rehydrated after reconnect"),
+      ).toBeInTheDocument();
+    });
+
+    it("allows dismissing error banners and clears stale errors on backend-drained turns", async () => {
+      const user = userEvent.setup();
+      let promptUpdateCb:
+        | ((event: { payload: Record<string, unknown> }) => void)
+        | undefined;
+      let pendingUpdatedCb:
+        | ((event: { payload: Record<string, unknown> }) => void)
+        | undefined;
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        if (eventName === "prompt-update") {
+          promptUpdateCb = cb as unknown as typeof promptUpdateCb;
+        } else if (eventName === "pending-messages-updated") {
+          pendingUpdatedCb = cb as unknown as typeof pendingUpdatedCb;
+        }
+        return () => {};
+      });
+      vi.mocked(api.getPendingMessages).mockResolvedValue({
+        items: [],
+        paused: false,
+        priorityId: null,
+      });
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(promptUpdateCb).toBeDefined();
+        expect(pendingUpdatedCb).toBeDefined();
+      });
+
+      // 1. Error banner can be dismissed manually
+      await act(async () => {
+        promptUpdateCb?.({
+          payload: {
+            session_id: "s1",
+            type: "error",
+            message: "Transient agent error",
+          },
+        });
+      });
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Transient agent error",
+      );
+      await user.click(screen.getByRole("button", { name: /dismiss error/i }));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+      // 2. Error banner clears automatically when backend dispatches a pending message
+      await act(async () => {
+        promptUpdateCb?.({
+          payload: {
+            session_id: "s1",
+            type: "error",
+            message: "Stale error before dispatch",
+          },
+        });
+      });
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Stale error before dispatch",
+      );
+
+      await act(async () => {
+        pendingUpdatedCb?.({
+          payload: {
+            sessionId: "s1",
+            items: [],
+            paused: false,
+            priorityId: null,
+            dispatched: true,
+            dispatchedMessageId: "m-dispatched-clear",
+          },
+        });
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      });
+
+      // 3. Error banner clears automatically when a remote/backend turn begins streaming
+      await act(async () => {
+        promptUpdateCb?.({
+          payload: {
+            session_id: "s1",
+            type: "error",
+            message: "Stale error before stream",
+          },
+        });
+      });
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Stale error before stream",
+      );
+
+      await act(async () => {
+        promptUpdateCb?.({
+          payload: {
+            session_id: "s1",
+            type: "delta",
+            delta: "Next turn response",
+          },
+        });
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      });
+
+      // 4. Error banner clears automatically when a backend turn starts with a toolCall
+      await act(async () => {
+        promptUpdateCb?.({
+          payload: {
+            session_id: "s1",
+            type: "error",
+            message: "Stale error before tool call",
+          },
+        });
+      });
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Stale error before tool call",
+      );
+
+      await act(async () => {
+        promptUpdateCb?.({
+          payload: {
+            session_id: "s1",
+            type: "toolCall",
+            toolCallId: "tc-clear-err",
+            title: "Inspect files",
+            status: "running",
+          },
+        });
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      });
+
+      // 5. Error banner clears automatically when the user submits a new prompt
+      vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+      await act(async () => {
+        promptUpdateCb?.({
+          payload: {
+            session_id: "s1",
+            type: "error",
+            message: "Stale error before user send",
+          },
+        });
+      });
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Stale error before user send",
+      );
+
+      const input = screen.getByPlaceholderText(/Ask anything|Message/i);
+      fireEvent.change(input, { target: { value: "Follow-up prompt" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await waitFor(() => {
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      });
+    });
+
+    it("recovers and auto-drains queued messages in fallback mode when reconnect reports session is idle", async () => {
+      const user = userEvent.setup();
+      let reconnectCb: (() => void) | undefined;
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        if (eventName === "ws-reconnected") {
+          reconnectCb = cb as unknown as typeof reconnectCb;
+        }
+        return () => {};
+      });
+      vi.mocked(api.getSessionLiveState).mockResolvedValueOnce({
+        sessionId: "s1",
+        startedAtMs: 1700000000000,
+        isRunning: true,
+        streamingText: "Working remotely...",
+        streamingThought: "",
+        toolCalls: [],
+        plan: [],
+        subagents: [],
+        pendingPermissions: [],
+      });
+      vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: "Stop generation" }),
+        ).toBeInTheDocument();
+      });
+
+      const busyInput = screen.getByPlaceholderText(/Working…/i);
+      await user.type(busyInput, "Queued before reconnect idle{Enter}");
+      expect(
+        await screen.findByText("Queued before reconnect idle"),
+      ).toBeInTheDocument();
+      expect(api.sendPrompt).not.toHaveBeenCalled();
+
+      // Reconnect reports turn is no longer running (missed stop event) -> reactive fallback drains queue
+      vi.mocked(api.getSessionLiveState).mockResolvedValueOnce({
+        sessionId: "s1",
+        startedAtMs: 1700000000000,
+        isRunning: false,
+        streamingText: "",
+        streamingThought: "",
+        toolCalls: [],
+        plan: [],
+        subagents: [],
+        pendingPermissions: [],
+      });
+
+      await act(async () => {
+        reconnectCb?.();
+      });
+
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledWith(
+          "s1",
+          "Queued before reconnect idle",
+          undefined,
+        );
+      });
+    });
+
+    it("auto-drains queued messages after remounting once a previously running turn has finished", async () => {
+      const user = userEvent.setup();
+      let resolveTurn!: () => void;
+      let promptCalls = 0;
+      vi.mocked(api.sendPrompt).mockImplementation(() => {
+        promptCalls += 1;
+        if (promptCalls === 1) {
+          return new Promise<void>((resolve) => {
+            resolveTurn = resolve;
+          });
+        }
+        return Promise.resolve();
+      });
+
+      const { unmount } = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+
+      const input = await screen.findByPlaceholderText("Type a message...");
+      await user.type(input, "Initial turn{Enter}");
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: "Stop generation" }),
+        ).toBeInTheDocument();
+      });
+
+      const busyInput = screen.getByPlaceholderText(/Working…/i);
+      await user.type(busyInput, "Queued across unmount{Enter}");
+      expect(
+        await screen.findByText("Queued across unmount"),
+      ).toBeInTheDocument();
+
+      // Unmount while turn is running and finish turn while unmounted
+      unmount();
+      await act(async () => {
+        resolveTurn();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+
+      // Remount when backend reports session is idle -> reactive idle-drain dispatches queued message
+      vi.mocked(api.getSessionLiveState).mockResolvedValueOnce(null);
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledTimes(2);
+      });
+      expect(api.sendPrompt).toHaveBeenNthCalledWith(
+        2,
+        "s1",
+        "Queued across unmount",
+        undefined,
+      );
+    });
+
+    it("does not auto-drain paused queued messages on remount until Send now is clicked", async () => {
+      const user = userEvent.setup();
+      let resolveTurn!: () => void;
+      let promptCalls = 0;
+      vi.mocked(api.sendPrompt).mockImplementation(() => {
+        promptCalls += 1;
+        if (promptCalls === 1) {
+          return new Promise<void>((resolve) => {
+            resolveTurn = resolve;
+          });
+        }
+        return Promise.resolve();
+      });
+      vi.mocked(api.cancelPrompt).mockResolvedValue(undefined);
+
+      const { unmount } = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+
+      const input = await screen.findByPlaceholderText("Type a message...");
+      await user.type(input, "First turn{Enter}");
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: "Stop generation" }),
+        ).toBeInTheDocument();
+      });
+
+      const busyInput = screen.getByPlaceholderText(/Working…/i);
+      await user.type(busyInput, "Paused queued item{Enter}");
+      await user.click(screen.getByRole("button", { name: "Stop generation" }));
+
+      await act(async () => {
+        resolveTurn();
+      });
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("button", { name: "Stop generation" }),
+        ).not.toBeInTheDocument();
+      });
+      expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+
+      // Unmount and remount while paused -> must remain paused and NOT auto-drain
+      unmount();
+      vi.mocked(api.getSessionLiveState).mockResolvedValueOnce(null);
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const pendingBar = await screen.findByTestId("pending-messages-bar");
+      expect(within(pendingBar).getByText("Paused")).toBeInTheDocument();
+      expect(
+        within(pendingBar).getByText("Paused queued item"),
+      ).toBeInTheDocument();
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+
+      // Clicking Send now explicitly dispatches the paused item
+      await user.click(
+        within(pendingBar).getByRole("button", { name: /send now/i }),
+      );
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledTimes(2);
+      });
+      expect(api.sendPrompt).toHaveBeenNthCalledWith(
+        2,
+        "s1",
+        "Paused queued item",
         undefined,
       );
     });
@@ -7743,6 +8543,582 @@ describe("SessionView", () => {
       await user.click(restoreBtn);
       const cpModal = await screen.findByTestId("checkpoint-restore-modal");
       expect(within(cpModal).getByText("src/auth.ts")).toBeInTheDocument();
+    });
+  });
+
+  describe("Teamwork overall run wall-clock duration in main chat area", () => {
+    it("surfaces live overall run duration in the main chat header/status bar, freezes on completion, and restores across tab switches, reload, and reconnect", async () => {
+      const listeners = new Map<string, (event: { payload: unknown }) => void>();
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        listeners.set(eventName, cb as (event: { payload: unknown }) => void);
+        return () => {
+          listeners.delete(eventName);
+        };
+      });
+
+      const baseNowMs = Date.now();
+      const startedAtIso = new Date(baseNowMs - 65_000).toISOString();
+      const activeRun = {
+        id: "tw-dur-1",
+        session_id: "s1",
+        preset_id: null,
+        goal_prompt: "Surface teamwork durations",
+        status: "running" as const,
+        config_json: "{}",
+        error: null,
+        started_at: startedAtIso,
+        completed_at: null,
+        created_at: startedAtIso,
+        updated_at: startedAtIso,
+      };
+      const sampleTask = {
+        id: "task-1",
+        run_id: "tw-dur-1",
+        task_key: "T1",
+        title: "Implement timers",
+        description: "",
+        acceptance_criteria: "",
+        assigned_role: "frontend",
+        agent_connection_id: null,
+        depends_on_json: "[]",
+        status: "in_progress" as const,
+        use_worktree: false,
+        worker_session_id: null,
+        worktree_branch: null,
+        worktree_merged: false,
+        retry_count: 0,
+        max_retries: 2,
+        result_summary: null,
+        rework_feedback: null,
+        position: 0,
+        started_at: startedAtIso,
+        completed_at: null,
+        created_at: startedAtIso,
+        updated_at: startedAtIso,
+      };
+
+      vi.mocked(api.listTeamworkRunsForSession).mockResolvedValue([activeRun]);
+      vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValue({
+        run: activeRun,
+        tasks: [sampleTask],
+        notes: [],
+      });
+
+      const { unmount } = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+
+      const headerBadge = await screen.findByTestId(
+        "session-teamwork-run-duration",
+      );
+      expect(headerBadge).toHaveAttribute("data-live", "true");
+      expect(headerBadge.textContent).toMatch(/1m 0[5-9]s/);
+
+      const missionDuration = screen.getByTestId("mission-run-duration");
+      expect(missionDuration).toHaveAttribute("data-live", "true");
+
+      // Switch to Execution Graph tab and back to Chat tab: header duration stays accurate
+      fireEvent.click(screen.getByRole("tab", { name: /execution graph/i }));
+      expect(
+        screen.getByTestId("session-teamwork-run-duration"),
+      ).toHaveAttribute("data-live", "true");
+      fireEvent.click(screen.getByRole("tab", { name: /^chat$/i }));
+      expect(
+        screen.getByTestId("session-teamwork-run-duration"),
+      ).toHaveAttribute("data-live", "true");
+
+      // Simulate teamwork:run_updated transitioning to completed with persisted completed_at
+      const completedAtIso = new Date(
+        Date.parse(startedAtIso) + 135_000,
+      ).toISOString();
+      const completedRun = {
+        ...activeRun,
+        status: "completed" as const,
+        completed_at: completedAtIso,
+        updated_at: completedAtIso,
+      };
+
+      await act(async () => {
+        listeners.get("teamwork:run_updated")?.({ payload: completedRun });
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("session-teamwork-run-duration"),
+        ).toHaveAttribute("data-live", "false");
+      });
+      expect(
+        screen.getByTestId("session-teamwork-run-duration"),
+      ).toHaveTextContent("2m 15s");
+      expect(screen.getByTestId("mission-run-duration")).toHaveAttribute(
+        "data-live",
+        "false",
+      );
+      expect(screen.getByTestId("mission-run-duration")).toHaveTextContent(
+        "2m 15s",
+      );
+
+      // Simulate reload (unmount + remount) with persisted timestamps from backend
+      vi.mocked(api.listTeamworkRunsForSession).mockResolvedValue([completedRun]);
+      vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValue({
+        run: completedRun,
+        tasks: [{ ...sampleTask, status: "completed", completed_at: completedAtIso }],
+        notes: [],
+      });
+
+      unmount();
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const restoredBadge = await screen.findByTestId(
+        "session-teamwork-run-duration",
+      );
+      expect(restoredBadge).toHaveAttribute("data-live", "false");
+      expect(restoredBadge).toHaveTextContent("2m 15s");
+
+      // Simulate remote worker reconnect updating run snapshot with latest timestamps
+      const updatedCompletedAtIso = new Date(
+        Date.parse(startedAtIso) + 185_000,
+      ).toISOString();
+      const reconnectedRun = {
+        ...completedRun,
+        completed_at: updatedCompletedAtIso,
+        updated_at: updatedCompletedAtIso,
+      };
+      vi.mocked(api.listTeamworkRunsForSession).mockResolvedValue([
+        reconnectedRun,
+      ]);
+      vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValue({
+        run: reconnectedRun,
+        tasks: [
+          {
+            ...sampleTask,
+            status: "completed",
+            completed_at: updatedCompletedAtIso,
+          },
+        ],
+        notes: [],
+      });
+
+      await act(async () => {
+        listeners.get("ws-reconnected")?.({ payload: null });
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("session-teamwork-run-duration"),
+        ).toHaveTextContent("3m 05s");
+      });
+      expect(screen.getByTestId("mission-run-duration")).toHaveTextContent(
+        "3m 05s",
+      );
+    });
+
+    it("does not render the teamwork duration badge for normal non-teamwork sessions", async () => {
+      vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([]);
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(api.listTeamworkRunsForSession).toHaveBeenCalledWith("s1");
+      });
+
+      expect(
+        screen.queryByTestId("session-teamwork-run-duration"),
+      ).not.toBeInTheDocument();
+    });
+
+    it("renders the initial prompt as a user bubble in Chat for historical runs without duplicating persisted messages", async () => {
+      const historicalRun = {
+        id: "run-hist-prompt",
+        session_id: "s1",
+        preset_id: null,
+        goal_prompt: "Audit database indexes and optimize slow queries",
+        status: "completed" as const,
+        config_json: JSON.stringify({ roles: [] }),
+        error: null,
+        started_at: "2026-12-24T10:00:00Z",
+        completed_at: "2026-12-24T10:05:00Z",
+        created_at: "2026-12-24T10:00:00Z",
+        updated_at: "2026-12-24T10:05:00Z",
+      };
+
+      // Case 1: historical run with only assistant reply in messages -> fallback user bubble appears
+      vi.mocked(api.listTeamworkRunsForSession).mockResolvedValue([
+        historicalRun,
+      ]);
+      vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValue({
+        run: historicalRun,
+        tasks: [],
+        notes: [],
+      });
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "m-plan",
+          session_id: "s1",
+          role: "assistant",
+          content: "Created index audit plan.",
+          created_at: "2026-12-24T10:01:00Z",
+        },
+      ]);
+
+      const { unmount } = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+
+      await waitFor(() => {
+        expect(
+          document.querySelector('[data-message-id="teamwork-goal-run-hist-prompt"]'),
+        ).toBeInTheDocument();
+      });
+      const fallbackBubble = document.querySelector(
+        '[data-message-id="teamwork-goal-run-hist-prompt"]',
+      ) as HTMLElement;
+      expect(fallbackBubble).toHaveTextContent(
+        "Audit database indexes and optimize slow queries",
+      );
+
+      unmount();
+
+      // Case 2: persisted user message exists -> no duplicate synthetic bubble
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "m-user-persisted",
+          session_id: "s1",
+          role: "user",
+          content: "Audit database indexes and optimize slow queries",
+          created_at: "2026-12-24T10:00:00Z",
+        },
+        {
+          id: "m-plan",
+          session_id: "s1",
+          role: "assistant",
+          content: "Created index audit plan.",
+          created_at: "2026-12-24T10:01:00Z",
+        },
+      ]);
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(
+          document.querySelector('[data-message-id="m-user-persisted"]'),
+        ).toBeInTheDocument();
+      });
+      expect(
+        document.querySelector('[data-message-id="teamwork-goal-run-hist-prompt"]'),
+      ).not.toBeInTheDocument();
+    });
+
+    it("shows Teamwork subtask context banner with breadcrumb and navigates back to parent Teamwork session", async () => {
+      const user = userEvent.setup();
+      const onOpenSession = vi.fn();
+
+      const childSession: Session = {
+        ...baseSession,
+        id: "s-worker-t2",
+        title: "[T2] Update Mission Control UI",
+        parent_session_id: "s-parent-tw",
+      };
+
+      const parentRun = {
+        id: "run-parent-44",
+        session_id: "s-parent-tw",
+        preset_id: null,
+        goal_prompt: "Fix Mission Control Teamwork nesting",
+        status: "running" as const,
+        config_json: JSON.stringify({ roles: [] }),
+        error: null,
+        started_at: "2026-12-24T10:00:00Z",
+        completed_at: null,
+        created_at: "2026-12-24T10:00:00Z",
+        updated_at: "2026-12-24T10:01:00Z",
+      };
+
+      const matchingTask = {
+        id: "task-t2",
+        run_id: "run-parent-44",
+        task_key: "T2",
+        title: "Update Mission Control UI",
+        description: "Nest subtasks under parent session",
+        acceptance_criteria: "Tests pass",
+        assigned_role: "frontend_engineer",
+        agent_connection_id: null,
+        depends_on_json: "[]",
+        status: "in_progress" as const,
+        use_worktree: false,
+        worker_session_id: "s-worker-t2",
+        worktree_branch: null,
+        worktree_merged: false,
+        worktree_merge_error: null,
+        retry_count: 0,
+        max_retries: 2,
+        result_summary: null,
+        rework_feedback: null,
+        position: 1,
+        started_at: "2026-12-24T10:01:00Z",
+        completed_at: null,
+        created_at: "2026-12-24T10:00:00Z",
+        updated_at: "2026-12-24T10:01:00Z",
+      };
+
+      vi.mocked(api.getSession).mockResolvedValue({
+        ...baseSession,
+        id: "s-parent-tw",
+        title: "Ship Mission Control improvements",
+      });
+      vi.mocked(api.listTeamworkRunsForSession).mockImplementation(async (sid) =>
+        sid === "s-parent-tw" ? [parentRun] : [],
+      );
+      vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValue({
+        run: parentRun,
+        tasks: [matchingTask],
+        notes: [],
+      });
+
+      render(
+        <SessionView
+          session={childSession}
+          onBack={vi.fn()}
+          onOpenSession={onOpenSession}
+        />,
+      );
+
+      const banner = await screen.findByTestId("teamwork-child-session-banner");
+      expect(banner).toHaveTextContent("Teamwork Subtask");
+
+      await waitFor(() => {
+        expect(screen.getByTestId("teamwork-child-task-key")).toHaveTextContent(
+          "T2",
+        );
+      });
+      expect(banner).toHaveTextContent("frontend engineer");
+      expect(banner).toHaveTextContent("Ship Mission Control improvements");
+      expect(banner).toHaveTextContent("Update Mission Control UI");
+
+      // Clicking "Back to Parent Teamwork" navigates back to the parent session
+      await user.click(screen.getByTestId("teamwork-back-to-parent-btn"));
+      expect(onOpenSession).toHaveBeenCalledWith("s-parent-tw");
+
+      // Clicking the parent breadcrumb link also navigates to the parent session
+      await user.click(
+        within(banner).getByRole("button", {
+          name: "Ship Mission Control improvements",
+        }),
+      );
+      expect(onOpenSession).toHaveBeenCalledTimes(2);
+      expect(onOpenSession).toHaveBeenLastCalledWith("s-parent-tw");
+    });
+
+    it("does not render Teamwork child session banner for top-level sessions without parent_session_id", async () => {
+      render(
+        <SessionView
+          session={baseSession}
+          onBack={vi.fn()}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(api.listMessagesForSession).toHaveBeenCalled();
+      });
+      expect(
+        screen.queryByTestId("teamwork-child-session-banner"),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  describe("Live git branch header badge (#55)", () => {
+    it("shows the live git branch badge with non-worktree styling and tooltip for a non-worktree git repo", async () => {
+      vi.mocked(api.getSessionGitBranch).mockResolvedValue("main");
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const badge = await screen.findByTestId("session-git-branch-badge");
+      expect(badge).toHaveTextContent("main");
+      expect(badge).toHaveAttribute("data-branch-kind", "repo");
+      expect(badge).toHaveAttribute("title", "Branch: main");
+      expect(badge.className).not.toContain("emerald");
+      expect(api.getSessionGitBranch).toHaveBeenCalledWith(baseSession.id);
+    });
+
+    it("hides the git branch badge for non-git projects when getSessionGitBranch returns null", async () => {
+      vi.mocked(api.getSessionGitBranch).mockResolvedValue(null);
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(api.getSessionGitBranch).toHaveBeenCalledWith(baseSession.id);
+      });
+      expect(
+        screen.queryByTestId("session-git-branch-badge"),
+      ).not.toBeInTheDocument();
+    });
+
+    it("shows live updated branch instead of stale session.worktree_branch with worktree styling and tooltip", async () => {
+      const worktreeSession: Session = {
+        ...baseSession,
+        id: "s-wt-1",
+        worktree_path: "/tmp/wt/feat-old",
+        worktree_branch: "feat/old-branch",
+      };
+      vi.mocked(api.getSessionGitBranch).mockResolvedValue("feat/checked-out-live");
+
+      render(<SessionView session={worktreeSession} onBack={vi.fn()} />);
+
+      const badge = await screen.findByTestId("session-git-branch-badge");
+      await waitFor(() => {
+        expect(badge).toHaveTextContent("feat/checked-out-live");
+      });
+      expect(badge).toHaveAttribute("data-branch-kind", "worktree");
+      expect(badge).toHaveAttribute(
+        "title",
+        "Worktree: /tmp/wt/feat-old (feat/checked-out-live)",
+      );
+      expect(badge.className).toContain("emerald");
+    });
+
+    it("refreshes the branch badge when an agent turn completes (prompt-update done)", async () => {
+      let promptHandler:
+        | ((event: { payload: Record<string, unknown> }) => void)
+        | undefined;
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        if (eventName === "prompt-update") {
+          promptHandler = cb as (event: {
+            payload: Record<string, unknown>;
+          }) => void;
+        }
+        return () => {};
+      });
+
+      vi.mocked(api.getSessionGitBranch)
+        .mockResolvedValueOnce("main")
+        .mockResolvedValueOnce("feat/agent-created-branch");
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const badge = await screen.findByTestId("session-git-branch-badge");
+      expect(badge).toHaveTextContent("main");
+
+      await act(async () => {
+        promptHandler?.({
+          payload: { session_id: baseSession.id, type: "done" },
+        });
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("session-git-branch-badge"),
+        ).toHaveTextContent("feat/agent-created-branch");
+      });
+      expect(
+        screen.getByTestId("session-git-branch-badge"),
+      ).toHaveAttribute("title", "Branch: feat/agent-created-branch");
+    });
+
+    it("refreshes the branch badge after switching branches via checkoutProjectGitBranch", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.getProjectGitBranches).mockResolvedValue({
+        currentBranch: "main",
+        defaultBranch: "main",
+        branches: ["main", "feat/switch-target"],
+      });
+      vi.mocked(api.checkoutProjectGitBranch).mockResolvedValue({
+        currentBranch: "feat/switch-target",
+        defaultBranch: "main",
+        branches: ["main", "feat/switch-target"],
+      });
+      vi.mocked(api.getSessionGitBranch)
+        .mockResolvedValueOnce("main")
+        .mockResolvedValueOnce("feat/switch-target");
+
+      render(
+        <SessionView
+          session={baseSession}
+          projects={[
+            {
+              id: "p1",
+              name: "Project",
+              description: "",
+              instructions: "",
+              working_dir: "C:/repo",
+              default_agent_connection_id: null,
+              default_config_options: "{}",
+              permission_policy: "ask",
+              enabled_mcp_server_ids: "[]",
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
+            },
+          ]}
+          onChangeSessionProject={vi.fn()}
+          onBack={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("session-git-branch-badge"),
+        ).toHaveTextContent("main");
+      });
+
+      const branchSelectTrigger = await screen.findByRole("button", {
+        name: "Select git branch or worktree",
+      });
+      await user.click(branchSelectTrigger);
+
+      const targetOption = await screen.findByRole("menuitemradio", {
+        name: "feat/switch-target",
+      });
+      await user.click(targetOption);
+
+      await waitFor(() => {
+        expect(api.checkoutProjectGitBranch).toHaveBeenCalledWith(
+          baseSession.project_id,
+          "feat/switch-target",
+        );
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("session-git-branch-badge"),
+        ).toHaveTextContent("feat/switch-target");
+      });
+    });
+
+    it("ignores stale in-flight getSessionGitBranch responses after switching sessions", async () => {
+      let resolveFirst!: (branch: string | null) => void;
+      const firstPromise = new Promise<string | null>((resolve) => {
+        resolveFirst = resolve;
+      });
+      const secondSession: Session = {
+        ...baseSession,
+        id: "s2",
+        title: "Second session",
+      };
+
+      vi.mocked(api.getSessionGitBranch)
+        .mockImplementationOnce(() => firstPromise)
+        .mockResolvedValueOnce("feat/session-two");
+
+      const { rerender } = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+
+      rerender(<SessionView session={secondSession} onBack={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("session-git-branch-badge"),
+        ).toHaveTextContent("feat/session-two");
+      });
+
+      await act(async () => {
+        resolveFirst("stale/session-one");
+        await Promise.resolve();
+      });
+
+      expect(
+        screen.getByTestId("session-git-branch-badge"),
+      ).toHaveTextContent("feat/session-two");
     });
   });
 });

@@ -1078,6 +1078,21 @@ pub async fn send_remote_bound_prompt(
     content: String,
     attachments: Option<Vec<PromptAttachment>>,
 ) -> Result<(), String> {
+    send_remote_bound_prompt_with_outcome(sink, db, acp_manager, session, content, attachments)
+        .await
+        .map(|_| ())
+}
+
+/// Same as `send_remote_bound_prompt`, returning `Ok(true)` if the remote turn ended
+/// because it was cancelled, or `Ok(false)` on normal completion.
+pub async fn send_remote_bound_prompt_with_outcome(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session: Session,
+    content: String,
+    attachments: Option<Vec<PromptAttachment>>,
+) -> Result<bool, String> {
     let worker_node_id = session
         .worker_node_id
         .as_deref()
@@ -1225,7 +1240,7 @@ pub async fn send_remote_bound_prompt(
                     }),
                 );
             }
-            Ok(())
+            Ok(outcome.cancelled)
         }
         Err(err) => {
             drop(active_turn_guard);
@@ -2414,6 +2429,43 @@ pub async fn list_remote_session_workspace_files(
         &endpoint,
         "list_directory_workspace_files",
         json!({ "dir": dir, "query": query_str }),
+    )
+    .await
+}
+
+pub async fn list_remote_session_workspace_directory(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session: &Session,
+    relative_path: Option<String>,
+) -> Result<Vec<crate::service::WorkspaceDirectoryEntry>, String> {
+    let endpoint = resolve_endpoint_for_bound_session(db, acp_manager, session).await?;
+    if let Some(rsid) = session
+        .remote_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(entries) = peer_rpc_call::<Vec<crate::service::WorkspaceDirectoryEntry>>(
+            &endpoint,
+            "list_session_workspace_directory",
+            json!({ "sessionId": rsid, "path": relative_path }),
+        )
+        .await
+        {
+            return Ok(entries);
+        }
+    }
+    let dir = session
+        .remote_working_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Remote session has no remote_working_dir configured".to_string())?;
+    peer_rpc_call::<Vec<crate::service::WorkspaceDirectoryEntry>>(
+        &endpoint,
+        "list_directory_workspace_entries",
+        json!({ "dir": dir, "path": relative_path }),
     )
     .await
 }

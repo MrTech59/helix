@@ -347,4 +347,52 @@ describe("TeamworkWorkerStream", () => {
     expect(screen.queryByText("ui_polish_implementer")).toBeNull();
     expect(screen.getByText(/Live/)).toBeInTheDocument();
   });
+
+  it("collapses consecutive polling tool calls and pins the active long-running task banner", async () => {
+    render(<TeamworkWorkerStream task={task} onOpenWorkerSession={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Initial analysis complete.")).toBeInTheDocument();
+    });
+
+    act(() => {
+      listeners.get("prompt-update")?.({
+        payload: {
+          session_id: "ws1",
+          type: "toolCall",
+          toolCallId: "tc-test",
+          title: "cargo test --workspace",
+          status: "in_progress",
+          command: "cargo test --workspace",
+        },
+      });
+      for (let i = 1; i <= 4; i++) {
+        listeners.get("prompt-update")?.({
+          payload: {
+            session_id: "ws1",
+            type: "toolCall",
+            toolCallId: `tc-poll-${i}`,
+            name: "manage_task",
+            title: "Run manage_task",
+            status: i === 4 ? "in_progress" : "completed",
+            output: `poll ${i}`,
+          },
+        });
+      }
+    });
+
+    // Pinned banner highlights the real long-running task, not manage_task
+    const banner = screen.getByTestId("worker-active-task-banner");
+    expect(banner).toHaveTextContent("Running");
+    expect(banner).toHaveTextContent("cargo test --workspace");
+    expect(banner).not.toHaveTextContent("Run manage_task");
+
+    // All 4 consecutive Run manage_task calls collapse into a single ×4 row
+    expect(screen.getByText("×4")).toBeInTheDocument();
+    expect(screen.getAllByText("Run manage_task")).toHaveLength(1);
+
+    // Expanding the collapsed group reveals the individual checks
+    fireEvent.click(screen.getByRole("button", { name: /Run manage_task/i }));
+    expect(screen.getAllByText("Run manage_task")).toHaveLength(5);
+  });
 });
