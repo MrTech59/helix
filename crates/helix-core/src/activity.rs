@@ -799,11 +799,19 @@ pub async fn get_inbox_summary(
         });
     }
 
-    // 4. TaskQueue needs_review items
+    // 4. TaskQueue needs_review items (exclude tasks linked to non-terminal teamwork runs)
     let review_tasks = query_as::<_, QueuedTask>(
-        "SELECT * FROM queued_tasks
-         WHERE status = ?
-         ORDER BY priority DESC, updated_at DESC",
+        "SELECT qt.* FROM queued_tasks qt
+         WHERE qt.status = ?
+           AND (
+               qt.teamwork_run_id IS NULL
+               OR NOT EXISTS (
+                   SELECT 1 FROM teamwork_runs tr
+                   WHERE tr.id = qt.teamwork_run_id
+                     AND tr.status NOT IN ('completed', 'failed', 'cancelled')
+               )
+           )
+         ORDER BY qt.priority DESC, qt.updated_at DESC",
     )
     .bind(TASK_STATUS_NEEDS_REVIEW)
     .fetch_all(db)
@@ -1295,6 +1303,15 @@ async fn compute_rollup_for_projects(
         .collect();
 
     // 2. Load active/queued/needs_review tasks + latest task updated_at per project
+    let non_terminal_teamwork_run_ids: HashSet<String> = query_scalar(
+        "SELECT id FROM teamwork_runs WHERE status NOT IN ('completed', 'failed', 'cancelled')",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?
+    .into_iter()
+    .collect();
+
     let open_tasks = query_as::<_, QueuedTask>(
         "SELECT * FROM queued_tasks
          WHERE status IN (?, ?, ?)
@@ -1342,7 +1359,11 @@ async fn compute_rollup_for_projects(
                     .as_deref()
                     .map(|sid| snoozed_session_ids.contains(sid))
                     .unwrap_or(false);
-                if !is_snoozed {
+                let has_active_teamwork_run = task
+                    .teamwork_run_id
+                    .as_deref()
+                    .is_some_and(|rid| non_terminal_teamwork_run_ids.contains(rid));
+                if !is_snoozed && !has_active_teamwork_run {
                     needs_review_tasks_by_proj
                         .entry(task.project_id.clone())
                         .or_default()

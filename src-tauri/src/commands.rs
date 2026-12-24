@@ -4710,7 +4710,13 @@ pub async fn cancel_queued_task(
     id: String,
 ) -> Result<helix_core::task_queue::QueuedTask, String> {
     let sink = sink_for(&app);
-    let task = helix_core::task_queue::cancel_queued_task(&db, Some(&sink), &id).await?;
+    let task = helix_core::task_queue::cancel_queued_task_with_acp(
+        &db,
+        &acp_manager,
+        Some(&sink),
+        &id,
+    )
+    .await?;
     helix_core::activity::emit_project_activity_updated(
         &db,
         &acp_manager,

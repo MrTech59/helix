@@ -1152,9 +1152,18 @@ impl ConnectorRouter {
                     escape_telegram_html(&task.status)
                 ));
             }
-            let cancelled =
+            let cancelled = if let Ok(acp) = self.acp_manager() {
+                task_queue::cancel_queued_task_with_acp(
+                    &self.db,
+                    &acp,
+                    self.event_sink.as_ref(),
+                    &task.id,
+                )
+                .await?
+            } else {
                 task_queue::cancel_queued_task(&self.db, self.event_sink.as_ref(), &task.id)
-                    .await?;
+                    .await?
+            };
             return Ok(format!(
                 "Cancelled task <b>{}</b> (<code>{}</code>).",
                 escape_telegram_html(&cancelled.title),

@@ -3780,8 +3780,13 @@ async fn handle_cancel_task(
     let task_id = opt_str(args, "taskId")
         .ok_or_else(|| AppControlError::invalid_params("Missing required 'taskId'."))?;
 
-    let task = crate::task_queue::cancel_queued_task(ctx.db, ctx.sink, task_id)
-        .await
+    let task = crate::task_queue::cancel_queued_task_with_acp(
+        ctx.db,
+        &ctx.acp_manager,
+        ctx.sink,
+        task_id,
+    )
+    .await
         .map_err(|e| {
             if e.contains("not found") {
                 AppControlError::not_found(e)

@@ -577,7 +577,7 @@ fn tasks_to_upsert_inputs(tasks: &[TeamworkTask]) -> Vec<UpsertTeamworkTaskInput
         .collect()
 }
 
-fn is_terminal_run_status(status: &str) -> bool {
+pub fn is_terminal_run_status(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "cancelled")
 }
 
@@ -617,6 +617,16 @@ async fn set_run_status(
     }
     let run = get_teamwork_run(db, run_id).await?;
     emit_run_updated(sink, &run);
+    if is_terminal_run_status(&run.status) {
+        if let Err(err) =
+            crate::task_queue::sync_queued_task_for_teamwork_run(db, sink, &run).await
+        {
+            eprintln!(
+                "[helix] Warning: failed to sync queued task for teamwork run {}: {}",
+                run.id, err
+            );
+        }
+    }
     Ok(run)
 }
 
@@ -2201,6 +2211,38 @@ pub async fn cancel_teamwork_run(
         .await
         .remove(&run.session_id);
     Ok(run)
+}
+
+/// Cancel a non-terminal teamwork run in the database when an `AcpSessionManager`
+/// handle is not available (e.g., DB-only task queue cancellation).
+pub async fn cancel_teamwork_run_db_only(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    run_id: &str,
+) -> Result<TeamworkRun, String> {
+    let existing = get_teamwork_run(db, run_id).await?;
+    if is_terminal_run_status(&existing.status) {
+        return Ok(existing);
+    }
+    let tasks = list_teamwork_tasks(db, run_id).await?;
+    let now = Utc::now();
+    for t in &tasks {
+        if t.status == "in_progress" {
+            let _ = query(
+                "UPDATE teamwork_tasks SET status = 'failed', started_at = COALESCE(started_at, ?), completed_at = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(&now)
+            .bind(&now)
+            .bind(&now)
+            .bind(&t.id)
+            .execute(db)
+            .await;
+            if let Ok(updated) = get_teamwork_task(db, &t.id).await {
+                emit_task_updated(sink, &updated);
+            }
+        }
+    }
+    set_run_status(db, sink, run_id, "cancelled", None).await
 }
 
 pub async fn retry_teamwork_task(

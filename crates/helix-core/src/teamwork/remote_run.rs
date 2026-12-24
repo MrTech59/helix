@@ -469,6 +469,16 @@ async fn mirror_remote_run(
     if emit {
         emit_run_updated(sink, &remote_run);
     }
+    if is_terminal_run_status(&remote_run.status) {
+        if let Err(err) =
+            crate::task_queue::sync_queued_task_for_teamwork_run(db, sink, &remote_run).await
+        {
+            eprintln!(
+                "[helix] Warning: failed to sync queued task for mirrored teamwork run {}: {}",
+                remote_run.id, err
+            );
+        }
+    }
     Ok(remote_run)
 }
 

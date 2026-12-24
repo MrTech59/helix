@@ -3787,8 +3787,9 @@ async fn dispatch_command_extended(
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "cancel_queued_task" => {
-            let res = helix_core::task_queue::cancel_queued_task(
+            let res = helix_core::task_queue::cancel_queued_task_with_acp(
                 db,
+                acp,
                 Some(&state.event_sink),
                 &str_arg(args, "id")?,
             )

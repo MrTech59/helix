@@ -774,7 +774,8 @@ pub async fn claim_next_queued_task(
     let res = query(
         "UPDATE queued_tasks
          SET status = ?, claimed_by = ?, claimed_at = ?, started_at = ?,
-             attempt_count = attempt_count + 1, error = NULL, updated_at = ?
+             attempt_count = attempt_count + 1, error = NULL, teamwork_run_id = NULL,
+             updated_at = ?
          WHERE id = ? AND status = ?",
     )
     .bind(TASK_STATUS_RUNNING)
@@ -804,15 +805,28 @@ pub async fn claim_next_queued_task(
 }
 
 /// Reconcile tasks that were left in `running` state when the process crashed or restarted.
-/// Tasks with remaining retries (`attempt_count <= max_retries`) are returned to `queued`;
-/// exhausted tasks are marked `failed`.
+/// - Running tasks linked to an already-terminal teamwork run are synced to their final state
+///   (`needs_review`, `failed`/`queued`, or `cancelled`).
+/// - Running tasks linked to a non-terminal teamwork run are left in `running` state so
+///   `reconcile_interrupted_teamwork_runs` can pause them for resume without duplicating runs.
+/// - All other interrupted `running` tasks with remaining retries (`attempt_count <= max_retries`)
+///   are returned to `queued`; exhausted tasks are marked `failed`.
 pub async fn reconcile_interrupted_queued_tasks(db: &Db) -> Result<u64, String> {
+    let tw_synced = reconcile_terminal_teamwork_queued_tasks(db, None).await?;
     let now = Utc::now();
     let requeued = query(
         "UPDATE queued_tasks
          SET status = ?, claimed_by = NULL, claimed_at = NULL,
              error = 'Re-queued after server restart', updated_at = ?
-         WHERE status = ? AND attempt_count <= max_retries",
+         WHERE status = ? AND attempt_count <= max_retries
+           AND (
+               teamwork_run_id IS NULL
+               OR NOT EXISTS (
+                   SELECT 1 FROM teamwork_runs tr
+                   WHERE tr.id = queued_tasks.teamwork_run_id
+                     AND tr.status NOT IN ('completed', 'failed', 'cancelled')
+               )
+           )",
     )
     .bind(TASK_STATUS_QUEUED)
     .bind(&now)
@@ -827,7 +841,15 @@ pub async fn reconcile_interrupted_queued_tasks(db: &Db) -> Result<u64, String> 
          SET status = ?, claimed_by = NULL,
              error = COALESCE(error, 'Interrupted by server restart'),
              completed_at = ?, updated_at = ?
-         WHERE status = ?",
+         WHERE status = ?
+           AND (
+               teamwork_run_id IS NULL
+               OR NOT EXISTS (
+                   SELECT 1 FROM teamwork_runs tr
+                   WHERE tr.id = queued_tasks.teamwork_run_id
+                     AND tr.status NOT IN ('completed', 'failed', 'cancelled')
+               )
+           )",
     )
     .bind(TASK_STATUS_FAILED)
     .bind(&now)
@@ -838,7 +860,7 @@ pub async fn reconcile_interrupted_queued_tasks(db: &Db) -> Result<u64, String> 
     .map_err(|e| e.to_string())?
     .rows_affected();
 
-    Ok(requeued + failed)
+    Ok(tw_synced + requeued + failed)
 }
 
 pub async fn retry_queued_task(
@@ -854,7 +876,7 @@ pub async fn retry_queued_task(
     query(
         "UPDATE queued_tasks
          SET status = ?, claimed_by = NULL, claimed_at = NULL,
-             error = NULL, completed_at = NULL, updated_at = ?
+             error = NULL, teamwork_run_id = NULL, completed_at = NULL, updated_at = ?
          WHERE id = ?",
     )
     .bind(TASK_STATUS_QUEUED)
@@ -874,13 +896,66 @@ pub async fn cancel_queued_task(
     sink: Option<&Arc<dyn EventSink>>,
     id: &str,
 ) -> Result<QueuedTask, String> {
+    cancel_queued_task_inner(db, None, sink, id).await
+}
+
+pub async fn cancel_queued_task_with_acp(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    sink: Option<&Arc<dyn EventSink>>,
+    id: &str,
+) -> Result<QueuedTask, String> {
+    cancel_queued_task_inner(db, Some(acp_manager), sink, id).await
+}
+
+async fn cancel_queued_task_inner(
+    db: &Db,
+    acp_manager: Option<&Arc<AcpSessionManager>>,
+    sink: Option<&Arc<dyn EventSink>>,
+    id: &str,
+) -> Result<QueuedTask, String> {
     let existing = get_queued_task(db, id).await?;
     if matches!(existing.status.as_str(), TASK_STATUS_DONE | TASK_STATUS_CANCELLED) {
         return Ok(existing);
     }
     let _ = abort_running_task_handle(id);
 
-    let mut cleared_worktree = false;
+    // Mark the queued task cancelled first so that cancelling the linked teamwork run
+    // (which calls `sync_queued_task_for_teamwork_run`) sees it is no longer `running`
+    // and cannot re-enter or emit duplicate transitions.
+    let now = Utc::now();
+    query(
+        "UPDATE queued_tasks
+         SET status = ?, claimed_by = NULL, error = COALESCE(error, 'Cancelled by user'),
+             completed_at = ?, updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(TASK_STATUS_CANCELLED)
+    .bind(&now)
+    .bind(&now)
+    .bind(id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Some(ref run_id) = existing.teamwork_run_id {
+        if let Ok(tw_run) = teamwork::get_teamwork_run(db, run_id).await {
+            if !teamwork::engine::is_terminal_run_status(&tw_run.status) {
+                if let Some(acp) = acp_manager {
+                    let _ = teamwork::engine::cancel_teamwork_run(
+                        sink.cloned(),
+                        db.clone(),
+                        acp.clone(),
+                        run_id.clone(),
+                    )
+                    .await;
+                } else {
+                    let _ = teamwork::engine::cancel_teamwork_run_db_only(db, sink, run_id).await;
+                }
+            }
+        }
+    }
+
     if let Some(ref wt_path) = existing.worktree_path {
         if let Ok(project) = query_as::<_, Project>("SELECT * FROM projects WHERE id = ?")
             .bind(&existing.project_id)
@@ -910,41 +985,13 @@ pub async fn cancel_queued_task(
                             | crate::worktree::SafeWorktreeCleanupOutcome::NotFound { .. }
                     )
                 ) {
-                    cleared_worktree = true;
+                    let _ = query("UPDATE queued_tasks SET worktree_path = NULL WHERE id = ?")
+                        .bind(id)
+                        .execute(db)
+                        .await;
                 }
             }
         }
-    }
-
-    let now = Utc::now();
-    if cleared_worktree {
-        query(
-            "UPDATE queued_tasks
-             SET status = ?, claimed_by = NULL, error = COALESCE(error, 'Cancelled by user'),
-                 worktree_path = NULL, completed_at = ?, updated_at = ?
-             WHERE id = ?",
-        )
-        .bind(TASK_STATUS_CANCELLED)
-        .bind(&now)
-        .bind(&now)
-        .bind(id)
-        .execute(db)
-        .await
-        .map_err(|e| e.to_string())?;
-    } else {
-        query(
-            "UPDATE queued_tasks
-             SET status = ?, claimed_by = NULL, error = COALESCE(error, 'Cancelled by user'),
-                 completed_at = ?, updated_at = ?
-             WHERE id = ?",
-        )
-        .bind(TASK_STATUS_CANCELLED)
-        .bind(&now)
-        .bind(&now)
-        .bind(id)
-        .execute(db)
-        .await
-        .map_err(|e| e.to_string())?;
     }
 
     let updated = get_queued_task(db, id).await?;
@@ -1198,6 +1245,17 @@ pub async fn approve_queued_task(
 ) -> Result<QueuedTask, String> {
     let task = get_queued_task(db, task_id).await?;
 
+    if let Some(ref run_id) = task.teamwork_run_id {
+        if let Ok(run) = teamwork::get_teamwork_run(db, run_id).await {
+            if !teamwork::engine::is_terminal_run_status(&run.status) {
+                return Err(format!(
+                    "Cannot approve task while linked teamwork run {} is still {}",
+                    run.id, run.status
+                ));
+            }
+        }
+    }
+
     if merge_worktree {
         if let (Some(wt_path), Some(wt_branch)) =
             (task.worktree_path.as_deref(), task.worktree_branch.as_deref())
@@ -1424,6 +1482,177 @@ async fn mark_task_failed_or_retry(
     }
 }
 
+async fn build_teamwork_completion_summary(db: &Db, run: &teamwork::TeamworkRun) -> String {
+    if let Ok(Some(content)) = query_scalar::<_, String>(
+        "SELECT content FROM messages
+         WHERE session_id = ? AND role = 'assistant'
+         ORDER BY created_at DESC
+         LIMIT 1",
+    )
+    .bind(&run.session_id)
+    .fetch_optional(db)
+    .await
+    {
+        if !content.trim().is_empty() {
+            return truncate_summary(&content, 500);
+        }
+    }
+
+    if let Ok(tasks) = teamwork::list_teamwork_tasks(db, &run.id).await {
+        let summaries: Vec<String> = tasks
+            .iter()
+            .filter_map(|t| {
+                t.result_summary
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!("{}: {}", t.task_key, s))
+            })
+            .collect();
+        if !summaries.is_empty() {
+            return truncate_summary(&summaries.join("\n"), 500);
+        }
+    }
+
+    format!("Teamwork run {} completed.", run.id)
+}
+
+/// Synchronize any `running` queued task linked to `run` once `run` reaches a terminal
+/// state (`completed`, `failed`, or `cancelled`).
+pub async fn sync_queued_task_for_teamwork_run(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    run: &teamwork::TeamworkRun,
+) -> Result<Option<QueuedTask>, String> {
+    if !teamwork::engine::is_terminal_run_status(&run.status) {
+        return Ok(None);
+    }
+
+    let linked_tasks = query_as::<_, QueuedTask>(
+        "SELECT * FROM queued_tasks WHERE teamwork_run_id = ? AND status = ?",
+    )
+    .bind(&run.id)
+    .bind(TASK_STATUS_RUNNING)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if linked_tasks.is_empty() {
+        return Ok(None);
+    }
+
+    let mut last_updated: Option<QueuedTask> = None;
+
+    for task in linked_tasks {
+        unregister_task_handle(&task.id);
+
+        match run.status.as_str() {
+            "completed" => {
+                let effective_dir = if let Some(wt) = task
+                    .worktree_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    wt.to_string()
+                } else {
+                    query_as::<_, Project>("SELECT * FROM projects WHERE id = ?")
+                        .bind(&task.project_id)
+                        .fetch_optional(db)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|p| p.working_dir)
+                        .unwrap_or_default()
+                };
+
+                let task_id_c = task.id.clone();
+                let dir_c = effective_dir.clone();
+                let branch_c = task.worktree_branch.clone();
+                let diff_json = tokio::task::spawn_blocking(move || {
+                    collect_worktree_diff(&task_id_c, &dir_c, branch_c)
+                })
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|d| serde_json::to_string(&d.summary).ok());
+
+                let summary = build_teamwork_completion_summary(db, run).await;
+                mark_task_needs_review(db, sink, &task.id, summary, diff_json).await;
+            }
+            "failed" => {
+                let err_msg = run
+                    .error
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| format!("Teamwork run {} failed.", run.id));
+                mark_task_failed_or_retry(db, sink, &task.id, err_msg).await;
+            }
+            "cancelled" => {
+                let now = Utc::now();
+                let err_msg = run
+                    .error
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "Teamwork run cancelled".to_string());
+                let _ = query(
+                    "UPDATE queued_tasks
+                     SET status = ?, claimed_by = NULL, error = COALESCE(error, ?),
+                         completed_at = ?, updated_at = ?
+                     WHERE id = ? AND status = ?",
+                )
+                .bind(TASK_STATUS_CANCELLED)
+                .bind(&err_msg)
+                .bind(&now)
+                .bind(&now)
+                .bind(&task.id)
+                .bind(TASK_STATUS_RUNNING)
+                .execute(db)
+                .await;
+                if let Ok(updated) = get_queued_task(db, &task.id).await {
+                    emit_task_updated(sink, &updated);
+                }
+            }
+            _ => {}
+        }
+
+        if let Ok(updated) = get_queued_task(db, &task.id).await {
+            last_updated = Some(updated);
+        }
+    }
+
+    Ok(last_updated)
+}
+
+/// Reconcile any `running` queued tasks whose linked teamwork run has already reached
+/// a terminal state (`completed`, `failed`, `cancelled`).
+pub async fn reconcile_terminal_teamwork_queued_tasks(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+) -> Result<u64, String> {
+    let terminal_runs = query_as::<_, teamwork::TeamworkRun>(
+        "SELECT DISTINCT tr.* FROM teamwork_runs tr
+         INNER JOIN queued_tasks qt ON qt.teamwork_run_id = tr.id
+         WHERE qt.status = ?
+           AND tr.status IN ('completed', 'failed', 'cancelled')",
+    )
+    .bind(TASK_STATUS_RUNNING)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut synced = 0u64;
+    for run in terminal_runs {
+        if sync_queued_task_for_teamwork_run(db, sink, &run)
+            .await?
+            .is_some()
+        {
+            synced += 1;
+        }
+    }
+    Ok(synced)
+}
+
 async fn execute_claimed_task(
     db: Db,
     acp_manager: Arc<AcpSessionManager>,
@@ -1612,22 +1841,40 @@ async fn execute_claimed_task(
         .await
         {
             Ok(tw_run) => {
-                let _ = query("UPDATE queued_tasks SET teamwork_run_id = ? WHERE id = ?")
+                let _ = query("UPDATE queued_tasks SET teamwork_run_id = ?, updated_at = ? WHERE id = ?")
                     .bind(&tw_run.id)
+                    .bind(Utc::now())
                     .bind(&task.id)
                     .execute(&db)
                     .await;
-                let diff_json = collect_worktree_diff(&task.id, &effective_dir, wt_branch_opt)
-                    .ok()
-                    .and_then(|d| serde_json::to_string(&d.summary).ok());
-                mark_task_needs_review(
-                    &db,
-                    sink.as_ref(),
-                    &task.id,
-                    format!("Teamwork run {} started — review changes when ready.", tw_run.id),
-                    diff_json,
-                )
-                .await;
+                let updated_task = get_queued_task(&db, &task.id).await.ok();
+                if let Some(ref updated) = updated_task {
+                    emit_task_updated(sink.as_ref(), updated);
+                }
+                let latest_run = teamwork::get_teamwork_run(&db, &tw_run.id)
+                    .await
+                    .unwrap_or(tw_run);
+                if updated_task
+                    .as_ref()
+                    .map(|t| t.status == TASK_STATUS_CANCELLED)
+                    .unwrap_or(false)
+                {
+                    // Guard: if the queued task was cancelled while `start_teamwork_run` was
+                    // awaiting, cancel the newly-created non-terminal teamwork run to avoid orphans.
+                    if !teamwork::engine::is_terminal_run_status(&latest_run.status) {
+                        let _ = teamwork::engine::cancel_teamwork_run(
+                            sink.clone(),
+                            db.clone(),
+                            acp_manager.clone(),
+                            latest_run.id.clone(),
+                        )
+                        .await;
+                    }
+                } else if teamwork::engine::is_terminal_run_status(&latest_run.status) {
+                    // Race guard: if the teamwork run already reached a terminal state before
+                    // `teamwork_run_id` was persisted on the queued task, reconcile immediately.
+                    let _ = sync_queued_task_for_teamwork_run(&db, sink.as_ref(), &latest_run).await;
+                }
             }
             Err(err) => {
                 mark_task_failed_or_retry(&db, sink.as_ref(), &task.id, err).await;
@@ -1701,6 +1948,8 @@ pub async fn process_task_queue_tick(
     only_project_id: Option<String>,
     ignore_auto_start: bool,
 ) -> Result<Vec<QueuedTask>, String> {
+    let _ = reconcile_terminal_teamwork_queued_tasks(&db, sink.as_ref()).await;
+
     if !ignore_auto_start && is_global_task_queue_paused(&db).await {
         return Ok(Vec::new());
     }
