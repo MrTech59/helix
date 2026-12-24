@@ -154,7 +154,7 @@ export function projectMonogram(name: string): {
   initials: string;
   colorClass: string;
 } {
-  const words = name.trim().split(/\s+/).filter(Boolean);
+  const words = name.trim().split(/[\s\-_/]+/).filter(Boolean);
   const initials =
     words.length >= 2
       ? `${words[0][0]}${words[1][0]}`.toUpperCase()

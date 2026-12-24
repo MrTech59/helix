@@ -27,6 +27,7 @@ import {
   PinOff,
   Play,
   PlayCircle,
+  Plus,
   RefreshCw,
   RotateCcw,
   Send,
@@ -125,42 +126,6 @@ export interface MissionControlViewProps {
 }
 
 const VIEW_MODE_STORAGE_KEY = "helix_mc_view_mode";
-
-const HEALTH_PILL_STYLES: Record<
-  ProjectHealthState,
-  { label: string; className: string; dotClass: string }
-> = {
-  needs_you: {
-    label: "Needs You",
-    className: "border-amber-500/40 bg-amber-500/15 text-amber-500",
-    dotClass: "bg-amber-500 animate-pulse",
-  },
-  busy: {
-    label: "Busy",
-    className: "border-emerald-500/40 bg-emerald-500/15 text-emerald-500",
-    dotClass: "bg-emerald-500 animate-pulse",
-  },
-  queued_paused: {
-    label: "Queued (Paused)",
-    className: "border-border bg-muted/60 text-muted-foreground",
-    dotClass: "bg-muted-foreground",
-  },
-  idle: {
-    label: "Idle",
-    className: "border-border bg-muted/60 text-muted-foreground",
-    dotClass: "bg-muted-foreground/60",
-  },
-  paused: {
-    label: "Paused",
-    className: "border-border bg-muted/50 text-muted-foreground",
-    dotClass: "bg-muted-foreground/60",
-  },
-  archived: {
-    label: "Archived",
-    className: "border-border bg-muted/40 text-muted-foreground/80",
-    dotClass: "bg-muted-foreground/40",
-  },
-};
 
 function buildFallbackSummary(project: Project): ProjectActivitySummary {
   const lifecycle = project.lifecycle_status ?? "active";
@@ -311,6 +276,8 @@ export default function MissionControlView({
   const [openOverflowProjectId, setOpenOverflowProjectId] = useState<
     string | null
   >(null);
+  const [expandedQuickEnqueueProjectId, setExpandedQuickEnqueueProjectId] =
+    useState<string | null>(null);
   const [dismissedActionIds, setDismissedActionIds] = useState<Set<string>>(
     () => loadDismissedActionItemIds(),
   );
@@ -753,6 +720,26 @@ export default function MissionControlView({
       }
     }
 
+    const byRecency = (
+      a: (typeof filtered)[number],
+      b: (typeof filtered)[number],
+    ) => {
+      if (Boolean(a.project.pinned) !== Boolean(b.project.pinned)) {
+        return a.project.pinned ? -1 : 1;
+      }
+      const ta = Date.parse(a.summary.lastActivityAt);
+      const tb = Date.parse(b.summary.lastActivityAt);
+      const safeA = Number.isFinite(ta) ? ta : 0;
+      const safeB = Number.isFinite(tb) ? tb : 0;
+      if (safeB !== safeA) return safeB - safeA;
+      return a.project.name.localeCompare(b.project.name);
+    };
+
+    needsAttention.sort(byRecency);
+    busy.sort(byRecency);
+    idle.sort(byRecency);
+    pausedOrArchived.sort(byRecency);
+
     return {
       needsAttention,
       busy,
@@ -898,6 +885,9 @@ export default function MissionControlView({
         prompt: promptText,
       });
       setQuickPrompts((prev) => ({ ...prev, [projectId]: "" }));
+      setExpandedQuickEnqueueProjectId((prev) =>
+        prev === projectId ? null : prev,
+      );
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -935,7 +925,6 @@ export default function MissionControlView({
     summary: ProjectActivitySummary;
   }) => {
     const badge = projectMonogram(project.name);
-    const pill = HEALTH_PILL_STYLES[summary.healthState] ?? HEALTH_PILL_STYLES.idle;
     const isPaused = summary.lifecycleStatus === "paused";
     const isArchived = summary.lifecycleStatus === "archived";
     const isActiveLifecycle = summary.lifecycleStatus === "active";
@@ -963,26 +952,427 @@ export default function MissionControlView({
       },
     );
 
+    const hasLiveContent =
+      groupedActiveSessions.length > 0 ||
+      summary.runningTasks.length > 0 ||
+      summary.needsReviewTasks.length > 0 ||
+      cardAttentionItems.length > 0;
+    const isRichCard =
+      summary.healthState === "needs_you" ||
+      summary.healthState === "busy" ||
+      hasLiveContent;
+    const isQuickEnqueueOpen = expandedQuickEnqueueProjectId === project.id;
+    const relTime = formatRelativeTime(summary.lastActivityAt);
+    const relativeLabel =
+      summary.healthState === "busy"
+        ? "Active now"
+        : relTime === "now"
+          ? "Active now"
+          : `${relTime} ago`;
+    const relativeTitle = Number.isNaN(Date.parse(summary.lastActivityAt))
+      ? summary.lastActivityAt
+      : `Last active: ${new Date(summary.lastActivityAt).toLocaleString()}`;
+    const showQueueControls =
+      summary.queuedTasksCount > 0 || (summary.autoStart && isRichCard);
+    const primaryActiveSessionId =
+      groupedActiveSessions[0]?.session.sessionId ??
+      summary.runningTasks[0]?.sessionId ??
+      null;
+
+    const renderOverflowMenu = () => (
+      <div className="relative" data-mc-card-overflow="true">
+        <button
+          type="button"
+          aria-label={`More actions for ${project.name}`}
+          aria-expanded={openOverflowProjectId === project.id}
+          title="More actions"
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpenOverflowProjectId((prev) =>
+              prev === project.id ? null : project.id,
+            );
+          }}
+          className="p-1 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+        >
+          <MoreHorizontal className="h-3.5 w-3.5" />
+        </button>
+        {openOverflowProjectId === project.id && (
+          <div
+            role="menu"
+            aria-label={`${project.name} actions`}
+            className="absolute right-0 top-full mt-1 z-40 w-48 rounded-lg border border-border bg-popover p-1 shadow-xl text-xs"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpenOverflowProjectId(null);
+                onCreateSession(project.id);
+              }}
+              className="w-full flex items-center gap-2 px-2 py-1.5 rounded hover:bg-accent text-left text-foreground cursor-pointer"
+            >
+              <MessageSquarePlus className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>New Chat</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpenOverflowProjectId(null);
+                if (onOpenProjectIssues) {
+                  onOpenProjectIssues(project.id);
+                } else {
+                  onOpenProject(project.id);
+                }
+              }}
+              className="w-full flex items-center gap-2 px-2 py-1.5 rounded hover:bg-accent text-left text-foreground cursor-pointer"
+            >
+              <CircleDot className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>Issues / PRs</span>
+            </button>
+            {isActiveLifecycle && (
+              <button
+                type="button"
+                role="menuitem"
+                disabled={startingQueue || summary.queuedTasksCount === 0}
+                onClick={() => {
+                  setOpenOverflowProjectId(null);
+                  void handleStartQueue(project.id);
+                }}
+                className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded hover:bg-accent text-left text-foreground cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Play className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>Start Queue</span>
+                </span>
+                {summary.queuedTasksCount > 0 && (
+                  <span className="text-[10px] tabular-nums text-muted-foreground">
+                    {summary.queuedTasksCount}
+                  </span>
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={summary.autoStart}
+              aria-label={`Auto-run queue for ${project.name}`}
+              disabled={togglingAutoRun}
+              onClick={() => {
+                setOpenOverflowProjectId(null);
+                void handleToggleAutoRun(project.id, summary.autoStart);
+              }}
+              className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded hover:bg-accent text-left text-foreground cursor-pointer disabled:opacity-50"
+            >
+              <span className="inline-flex items-center gap-2">
+                <ListTodo className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>Auto-run</span>
+              </span>
+              <span
+                className={cn(
+                  "text-[10px] font-semibold px-1.5 py-0.5 rounded",
+                  summary.autoStart
+                    ? "bg-emerald-500/15 text-emerald-500"
+                    : "bg-muted text-muted-foreground",
+                )}
+              >
+                {summary.autoStart ? "ON" : "OFF"}
+              </span>
+            </button>
+            {(onTogglePinProject || onSetProjectLifecycle) && (
+              <div className="my-1 border-t border-border/60" />
+            )}
+            {onTogglePinProject && (
+              <button
+                type="button"
+                role="menuitem"
+                aria-label={
+                  project.pinned ? `Unpin ${project.name}` : `Pin ${project.name}`
+                }
+                onClick={() => {
+                  setOpenOverflowProjectId(null);
+                  void onTogglePinProject(project);
+                }}
+                className="w-full flex items-center gap-2 px-2 py-1.5 rounded hover:bg-accent text-left text-foreground cursor-pointer"
+              >
+                {project.pinned ? (
+                  <>
+                    <PinOff className="h-3.5 w-3.5 text-muted-foreground" />
+                    <span>Unpin project</span>
+                  </>
+                ) : (
+                  <>
+                    <Pin className="h-3.5 w-3.5 text-muted-foreground" />
+                    <span>Pin project</span>
+                  </>
+                )}
+              </button>
+            )}
+            {onSetProjectLifecycle && !isArchived && (
+              <button
+                type="button"
+                role="menuitem"
+                aria-label={
+                  isPaused ? `Resume ${project.name}` : `Pause ${project.name}`
+                }
+                onClick={() => {
+                  setOpenOverflowProjectId(null);
+                  void onSetProjectLifecycle(
+                    project,
+                    isPaused ? "active" : "paused",
+                  );
+                }}
+                className="w-full flex items-center gap-2 px-2 py-1.5 rounded hover:bg-accent text-left text-foreground cursor-pointer"
+              >
+                {isPaused ? (
+                  <>
+                    <PlayCircle className="h-3.5 w-3.5 text-emerald-500" />
+                    <span>Resume project</span>
+                  </>
+                ) : (
+                  <>
+                    <PauseCircle className="h-3.5 w-3.5 text-muted-foreground" />
+                    <span>Pause project</span>
+                  </>
+                )}
+              </button>
+            )}
+            {onSetProjectLifecycle && (
+              <button
+                type="button"
+                role="menuitem"
+                aria-label={
+                  isArchived
+                    ? `Restore ${project.name}`
+                    : `Archive ${project.name}`
+                }
+                onClick={() => {
+                  setOpenOverflowProjectId(null);
+                  void onSetProjectLifecycle(
+                    project,
+                    isArchived ? "active" : "archived",
+                  );
+                }}
+                className="w-full flex items-center gap-2 px-2 py-1.5 rounded hover:bg-accent text-left text-foreground cursor-pointer"
+              >
+                {isArchived ? (
+                  <>
+                    <ArchiveRestore className="h-3.5 w-3.5 text-primary" />
+                    <span>Restore project</span>
+                  </>
+                ) : (
+                  <>
+                    <Archive className="h-3.5 w-3.5 text-muted-foreground" />
+                    <span>Archive project</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+
+    const renderQuickEnqueueForm = () => (
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void handleQuickEnqueue(project.id);
+        }}
+        className="flex items-center gap-1.5 pt-2 border-t border-border/50"
+      >
+        <Input
+          autoFocus
+          value={quickPromptVal}
+          onChange={(e) =>
+            setQuickPrompts((prev) => ({
+              ...prev,
+              [project.id]: e.target.value,
+            }))
+          }
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              setExpandedQuickEnqueueProjectId(null);
+            }
+          }}
+          placeholder={`Queue task for ${project.name}...`}
+          aria-label={`Quick enqueue for ${project.name}`}
+          className="h-7 text-xs flex-1"
+        />
+        <Button
+          type="submit"
+          size="xs"
+          variant="secondary"
+          disabled={enqueuing || !quickPromptVal.trim()}
+          aria-label={`Enqueue task in ${project.name}`}
+        >
+          {enqueuing ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : (
+            <Send className="h-3 w-3" />
+          )}
+        </Button>
+        <button
+          type="button"
+          aria-label={`Close quick enqueue for ${project.name}`}
+          onClick={() => setExpandedQuickEnqueueProjectId(null)}
+          className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </form>
+    );
+
+    // Compact low-noise mini-tile for IDLE / PAUSED / ARCHIVED projects
+    if (!isRichCard) {
+      return (
+        <div
+          key={project.id}
+          data-testid={`mc-project-card-${project.id}`}
+          data-mc-card-density="compact"
+          className={cn(
+            "group rounded-xl border border-border/70 bg-card/55 hover:bg-card/85 hover:border-border px-3 py-2.5 flex flex-col gap-2 transition-colors",
+            (isPaused || isArchived) && "opacity-70",
+          )}
+        >
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => onOpenProject(project.id)}
+              className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+            >
+              <span
+                className={cn(
+                  "h-7 w-7 rounded-md border inline-flex items-center justify-center text-xs font-bold shrink-0",
+                  badge.colorClass,
+                )}
+                style={
+                  project.accent_color
+                    ? {
+                        borderColor: project.accent_color,
+                        backgroundColor: `${project.accent_color}22`,
+                        color: project.accent_color,
+                      }
+                    : undefined
+                }
+              >
+                {badge.initials}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-sm font-medium text-foreground group-hover:text-primary truncate transition-colors">
+                    {project.name}
+                  </span>
+                  {project.pinned && (
+                    <Pin className="h-3 w-3 text-primary fill-current shrink-0" />
+                  )}
+                  {project.group_name && (
+                    <span className="hidden sm:inline px-1.5 py-0 rounded bg-muted/70 text-[10px] text-muted-foreground shrink-0">
+                      {project.group_name}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </button>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {summary.queuedTasksCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab("task_queue");
+                    setTaskStatusFilter("queued");
+                    setTaskProjectFilter(project.id);
+                  }}
+                  title={`${summary.queuedTasksCount} queued task${summary.queuedTasksCount === 1 ? "" : "s"}`}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-muted/70 hover:bg-accent text-[10px] font-medium text-muted-foreground hover:text-foreground tabular-nums cursor-pointer"
+                >
+                  <ListTodo className="h-3 w-3" />
+                  <span>{summary.queuedTasksCount}</span>
+                </button>
+              )}
+              <span
+                title={relativeTitle}
+                className="text-[11px] text-muted-foreground tabular-nums whitespace-nowrap"
+              >
+                {relativeLabel}
+              </span>
+              <div
+                className={cn(
+                  "flex items-center gap-0.5 transition-opacity",
+                  isQuickEnqueueOpen || openOverflowProjectId === project.id
+                    ? "opacity-100"
+                    : "opacity-0 group-hover:opacity-100 focus-within:opacity-100",
+                )}
+              >
+                {isActiveLifecycle && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label={`New chat in ${project.name}`}
+                      title="New Chat"
+                      disabled={isCreatingSession}
+                      onClick={() => onCreateSession(project.id)}
+                      className="p-1 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <MessageSquarePlus className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Quick queue task in ${project.name}`}
+                      aria-expanded={isQuickEnqueueOpen}
+                      title="Quick Queue Task"
+                      onClick={() =>
+                        setExpandedQuickEnqueueProjectId((prev) =>
+                          prev === project.id ? null : project.id,
+                        )
+                      }
+                      className={cn(
+                        "p-1 rounded-md hover:bg-accent transition-colors cursor-pointer",
+                        isQuickEnqueueOpen
+                          ? "bg-accent text-foreground"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                )}
+                {renderOverflowMenu()}
+              </div>
+            </div>
+          </div>
+
+          {isActiveLifecycle && isQuickEnqueueOpen && renderQuickEnqueueForm()}
+        </div>
+      );
+    }
+
+    // Expanded high-signal monitor card for BUSY / NEEDS ATTENTION projects
     return (
       <div
         key={project.id}
         data-testid={`mc-project-card-${project.id}`}
+        data-mc-card-density="rich"
         className={cn(
-          "rounded-xl border border-border/80 bg-card/70 hover:border-border p-3.5 flex flex-col gap-3 transition-colors",
-          summary.healthState === "needs_you" && "border-amber-500/45",
-          (isPaused || isArchived) && "opacity-70",
+          "rounded-xl border bg-card/85 p-3.5 flex flex-col gap-3 transition-colors",
+          summary.healthState === "needs_you"
+            ? "border-amber-500/45 shadow-xs"
+            : summary.healthState === "busy"
+              ? "border-emerald-500/35 shadow-xs"
+              : "border-border/80 hover:border-border",
         )}
       >
-        {/* Top Row: Identity + Status Pill */}
+        {/* Top Row: Identity + Live Timestamp + Overflow */}
         <div className="flex items-start justify-between gap-2">
           <button
             type="button"
             onClick={() => onOpenProject(project.id)}
-            className="flex items-center gap-2 min-w-0 text-left group cursor-pointer"
+            className="flex items-center gap-2.5 min-w-0 text-left group cursor-pointer"
           >
             <span
               className={cn(
-                "h-7 w-7 rounded-md border inline-flex items-center justify-center text-xs font-bold shrink-0",
+                "h-8 w-8 rounded-md border inline-flex items-center justify-center text-xs font-bold shrink-0",
                 badge.colorClass,
               )}
               style={
@@ -1005,47 +1395,43 @@ export default function MissionControlView({
                 {project.pinned && (
                   <Pin className="h-3 w-3 text-primary fill-current shrink-0" />
                 )}
-              </div>
-              <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                 {project.group_name && (
-                  <span className="px-1.5 py-0 rounded bg-muted/70 text-[10px]">
+                  <span className="px-1.5 py-0 rounded bg-muted/70 text-[10px] text-muted-foreground">
                     {project.group_name}
                   </span>
                 )}
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                 <span
-                  title={
-                    Number.isNaN(Date.parse(summary.lastActivityAt))
-                      ? summary.lastActivityAt
-                      : `Last active: ${new Date(summary.lastActivityAt).toLocaleString()}`
-                  }
-                >
-                  Active {formatRelativeTime(summary.lastActivityAt)} ago
-                </span>
+                  className={cn(
+                    "h-1.5 w-1.5 rounded-full shrink-0",
+                    summary.healthState === "needs_you"
+                      ? "bg-amber-500 animate-pulse"
+                      : "bg-emerald-500 animate-pulse",
+                  )}
+                />
+                <span title={relativeTitle}>{relativeLabel}</span>
+                {summary.runningSessionsCount + summary.runningTasksCount > 1 && (
+                  <>
+                    <span className="text-muted-foreground/50">·</span>
+                    <span className="tabular-nums">
+                      {summary.runningSessionsCount + summary.runningTasksCount} active
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </button>
 
           <div className="flex items-center gap-1 shrink-0">
-            <span
-              data-testid={`mc-status-pill-${project.id}`}
-              className={cn(
-                "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[10px] font-semibold",
-                pill.className,
-              )}
-            >
-              <span className={cn("h-1.5 w-1.5 rounded-full", pill.dotClass)} />
-              {pill.label}
-            </span>
+            {renderOverflowMenu()}
           </div>
         </div>
 
         {/* Active Sessions, Tasks & Attention Items */}
-        {(groupedActiveSessions.length > 0 ||
-          summary.runningTasks.length > 0 ||
-          summary.needsReviewTasks.length > 0 ||
-          cardAttentionItems.length > 0) && (
-          <div className="space-y-1">
-            {groupedActiveSessions.slice(0, 2).map(({ session: sess, children }) => (
+        {hasLiveContent && (
+          <div className="space-y-1.5">
+            {groupedActiveSessions.slice(0, 3).map(({ session: sess, children }) => (
               <div
                 key={sess.sessionId}
                 data-testid={`mc-session-group-${sess.sessionId}`}
@@ -1055,18 +1441,27 @@ export default function MissionControlView({
                   type="button"
                   data-testid={`mc-active-session-${sess.sessionId}`}
                   onClick={() => onOpenSession(sess.sessionId, project.id)}
-                  className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-muted/40 hover:bg-accent/70 text-xs text-left transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-muted/45 hover:bg-accent/70 text-xs text-left transition-colors cursor-pointer"
                 >
-                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <span className="flex items-start gap-2 min-w-0">
                     {sess.hasPendingPermission ? (
-                      <ShieldAlert className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                      <ShieldAlert className="h-3.5 w-3.5 text-amber-500 shrink-0 mt-0.5" />
                     ) : sess.isTeamwork ? (
-                      <Users className="h-3.5 w-3.5 text-violet-400 shrink-0" />
+                      <Users className="h-3.5 w-3.5 text-violet-400 shrink-0 mt-0.5" />
                     ) : (
-                      <Loader2 className="h-3.5 w-3.5 text-primary animate-spin shrink-0" />
+                      <Loader2 className="h-3.5 w-3.5 text-emerald-500 animate-spin shrink-0 mt-0.5" />
                     )}
-                    <span className="truncate font-medium text-foreground">
-                      {sess.title}
+                    <span className="min-w-0 flex flex-col">
+                      <span className="truncate font-medium text-foreground">
+                        {sess.title}
+                      </span>
+                      <span className="text-[10px] text-muted-foreground truncate">
+                        {sess.hasPendingPermission
+                          ? "Waiting for approval"
+                          : sess.isTeamwork
+                            ? `Teamwork · ${formatTeamworkRunStatus(sess.teamworkRunStatus)}${children.length > 0 ? ` · ${children.length} worker${children.length === 1 ? "" : "s"}` : ""}`
+                            : `Running · ${relativeLabel}`}
+                      </span>
                     </span>
                   </span>
                   <span className="inline-flex items-center gap-1.5 shrink-0">
@@ -1140,11 +1535,19 @@ export default function MissionControlView({
                     ? onOpenSession(task.sessionId, project.id)
                     : onOpenProject(project.id)
                 }
-                className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-primary/5 hover:bg-primary/10 text-xs text-left transition-colors cursor-pointer"
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-primary/5 hover:bg-primary/10 text-xs text-left transition-colors cursor-pointer"
               >
-                <span className="inline-flex items-center gap-1.5 min-w-0">
-                  <Loader2 className="h-3 w-3 text-primary animate-spin shrink-0" />
-                  <span className="truncate text-foreground">{task.title}</span>
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <Loader2 className="h-3.5 w-3.5 text-primary animate-spin shrink-0" />
+                  <span className="truncate font-medium text-foreground">
+                    {task.title}
+                  </span>
+                  {task.worktreeBranch && (
+                    <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0 rounded bg-muted/70 text-[10px] font-mono text-muted-foreground shrink-0">
+                      <GitBranch className="h-2.5 w-2.5" />
+                      {task.worktreeBranch}
+                    </span>
+                  )}
                 </span>
                 <span className="text-[10px] text-primary font-medium shrink-0">
                   Running
@@ -1160,10 +1563,10 @@ export default function MissionControlView({
                   setTaskStatusFilter("needs_review");
                   setTaskProjectFilter(project.id);
                 }}
-                className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-amber-500/10 hover:bg-amber-500/15 text-xs text-left transition-colors cursor-pointer"
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/15 text-xs text-left transition-colors cursor-pointer"
               >
-                <span className="inline-flex items-center gap-1.5 min-w-0">
-                  <FileDiff className="h-3 w-3 text-amber-500 shrink-0" />
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <FileDiff className="h-3.5 w-3.5 text-amber-500 shrink-0" />
                   <span className="truncate text-foreground">{task.title}</span>
                 </span>
                 <span className="text-[10px] text-amber-500 font-semibold shrink-0">
@@ -1202,17 +1605,17 @@ export default function MissionControlView({
                       onOpenProject(project.id);
                     }
                   }}
-                  className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-amber-500/10 hover:bg-amber-500/15 text-xs text-left transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/15 text-xs text-left transition-colors cursor-pointer"
                 >
-                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <span className="inline-flex items-center gap-2 min-w-0">
                     {item.kind === "pending_question" ? (
-                      <HelpCircle className="h-3 w-3 text-amber-500 shrink-0" />
+                      <HelpCircle className="h-3.5 w-3.5 text-amber-500 shrink-0" />
                     ) : item.kind === "teamwork_blocked" ? (
-                      <AlertTriangle className="h-3 w-3 text-amber-500 shrink-0" />
+                      <AlertTriangle className="h-3.5 w-3.5 text-amber-500 shrink-0" />
                     ) : item.kind === "agent_notification" ? (
-                      <BellRing className="h-3 w-3 text-amber-500 shrink-0" />
+                      <BellRing className="h-3.5 w-3.5 text-amber-500 shrink-0" />
                     ) : (
-                      <ShieldAlert className="h-3 w-3 text-amber-500 shrink-0" />
+                      <ShieldAlert className="h-3.5 w-3.5 text-amber-500 shrink-0" />
                     )}
                     <span className="truncate text-foreground">
                       {item.sessionTitle || item.title}
@@ -1227,244 +1630,103 @@ export default function MissionControlView({
           </div>
         )}
 
-        {/* Queue Depth + Auto-run Toggle + Concurrency */}
-        <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground border-t border-border/50 pt-2">
-          <div className="flex items-center gap-2.5">
-            <span className="inline-flex items-center gap-1 tabular-nums">
-              <ListTodo className="h-3.5 w-3.5" />
-              <span>{summary.queuedTasksCount} queued</span>
-            </span>
-            <span className="text-muted-foreground/60">·</span>
-            <span className="tabular-nums">
-              Max {summary.maxConcurrency}x
-            </span>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={summary.autoStart}
-            aria-label={`Auto-run queue for ${project.name}`}
-            disabled={togglingAutoRun}
-            title={
-              summary.autoStart
-                ? "Auto-run is ON — click to pause automatic task claiming"
-                : "Auto-run is OFF — click to enable automatic task claiming"
-            }
-            onClick={() =>
-              void handleToggleAutoRun(project.id, summary.autoStart)
-            }
-            className="inline-flex items-center gap-1.5 text-[10px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <span>Auto-run {summary.autoStart ? "On" : "Off"}</span>
-            <span
-              className={cn(
-                "relative inline-flex h-4 w-7 items-center rounded-full border transition-colors",
-                summary.autoStart
-                  ? "border-emerald-500/50 bg-emerald-500/80"
-                  : "border-border bg-muted",
-              )}
-            >
-              <span
-                className={cn(
-                  "inline-block h-2.5 w-2.5 rounded-full bg-background shadow-xs transition-transform",
-                  summary.autoStart ? "translate-x-3.5" : "translate-x-0.5",
-                )}
-              />
-            </span>
-          </button>
-        </div>
+        {/* Expandable Quick Enqueue (on-demand only) */}
+        {isActiveLifecycle && isQuickEnqueueOpen && renderQuickEnqueueForm()}
 
-        {/* Quick Enqueue Inline Prompt */}
-        {isActiveLifecycle && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleQuickEnqueue(project.id);
-            }}
-            className="flex items-center gap-1.5"
-          >
-            <Input
-              value={quickPromptVal}
-              onChange={(e) =>
-                setQuickPrompts((prev) => ({
-                  ...prev,
-                  [project.id]: e.target.value,
-                }))
-              }
-              placeholder="Quick enqueue task prompt..."
-              aria-label={`Quick enqueue for ${project.name}`}
-              className="h-7 text-xs flex-1"
-            />
-            <Button
-              type="submit"
-              size="xs"
-              variant="secondary"
-              disabled={enqueuing || !quickPromptVal.trim()}
-              aria-label={`Enqueue task in ${project.name}`}
-            >
-              {enqueuing ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <Send className="h-3 w-3" />
-              )}
-            </Button>
-          </form>
-        )}
-
-        {/* Quick Actions Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
-          <div className="flex flex-wrap items-center gap-1">
+        {/* Clean Action Footer */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/50">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {primaryActiveSessionId ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => onOpenSession(primaryActiveSessionId, project.id)}
+              >
+                <ArrowUpRight className="h-3 w-3 mr-1" />
+                Open Chat
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={isCreatingSession}
+                onClick={() => onCreateSession(project.id)}
+              >
+                <MessageSquarePlus className="h-3 w-3 mr-1" />
+                New Chat
+              </Button>
+            )}
             {isActiveLifecycle && (
               <Button
                 type="button"
                 size="xs"
-                variant={summary.queuedTasksCount > 0 ? "default" : "outline"}
-                disabled={startingQueue || summary.queuedTasksCount === 0}
-                onClick={() => void handleStartQueue(project.id)}
-                title={
-                  summary.queuedTasksCount > 0
-                    ? `Start processing ${summary.queuedTasksCount} queued task${summary.queuedTasksCount === 1 ? "" : "s"} now`
-                    : "No queued tasks waiting"
+                variant={isQuickEnqueueOpen ? "secondary" : "ghost"}
+                aria-label={`Quick queue task in ${project.name}`}
+                aria-expanded={isQuickEnqueueOpen}
+                onClick={() =>
+                  setExpandedQuickEnqueueProjectId((prev) =>
+                    prev === project.id ? null : project.id,
+                  )
                 }
-                className={cn(
-                  summary.queuedTasksCount === 0 && "opacity-50",
-                )}
+              >
+                <Plus className="h-3 w-3 mr-1" />
+                Queue Task
+              </Button>
+            )}
+            {isActiveLifecycle && summary.queuedTasksCount > 0 && (
+              <Button
+                type="button"
+                size="xs"
+                variant="default"
+                disabled={startingQueue}
+                onClick={() => void handleStartQueue(project.id)}
+                title={`Start processing ${summary.queuedTasksCount} queued task${summary.queuedTasksCount === 1 ? "" : "s"} now`}
               >
                 {startingQueue ? (
                   <Loader2 className="h-3 w-3 animate-spin mr-1" />
                 ) : (
                   <Play className="h-3 w-3 mr-1" />
                 )}
-                Start Queue
+                Start Queue ({summary.queuedTasksCount})
               </Button>
             )}
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={isCreatingSession}
-              onClick={() => onCreateSession(project.id)}
-            >
-              <MessageSquarePlus className="h-3 w-3 mr-1" />
-              New Chat
-            </Button>
-            <Button
-              type="button"
-              size="xs"
-              variant={summary.healthState === "idle" ? "outline" : "ghost"}
-              onClick={() =>
-                onOpenProjectIssues
-                  ? onOpenProjectIssues(project.id)
-                  : onOpenProject(project.id)
-              }
-            >
-              <CircleDot className="h-3 w-3 mr-1" />
-              {summary.healthState === "idle"
-                ? "Pick from Issues"
-                : "Issues / PRs"}
-            </Button>
           </div>
 
-          <div className="flex items-center gap-0.5">
-            {onTogglePinProject && (
+          {showQueueControls && (
+            <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+              {summary.queuedTasksCount > 0 && (
+                <span className="inline-flex items-center gap-1 tabular-nums">
+                  <ListTodo className="h-3 w-3" />
+                  <span>{summary.queuedTasksCount} queued</span>
+                </span>
+              )}
               <button
                 type="button"
-                aria-label={
-                  project.pinned
-                    ? `Unpin ${project.name}`
-                    : `Pin ${project.name}`
+                role="switch"
+                aria-checked={summary.autoStart}
+                aria-label={`Auto-run queue for ${project.name}`}
+                disabled={togglingAutoRun}
+                title={
+                  summary.autoStart
+                    ? "Auto-run is ON — click to pause automatic task claiming"
+                    : "Auto-run is OFF — click to enable automatic task claiming"
                 }
-                title={project.pinned ? "Unpin project" : "Pin project"}
-                onClick={() => void onTogglePinProject(project)}
-                className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
-              >
-                {project.pinned ? (
-                  <PinOff className="h-3.5 w-3.5" />
-                ) : (
-                  <Pin className="h-3.5 w-3.5" />
-                )}
-              </button>
-            )}
-            {onSetProjectLifecycle && !isArchived && (
-              <button
-                type="button"
-                aria-label={
-                  isPaused
-                    ? `Resume ${project.name}`
-                    : `Pause ${project.name}`
-                }
-                title={isPaused ? "Resume project" : "Pause project"}
                 onClick={() =>
-                  void onSetProjectLifecycle(
-                    project,
-                    isPaused ? "active" : "paused",
-                  )
+                  void handleToggleAutoRun(project.id, summary.autoStart)
                 }
-                className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
+                className={cn(
+                  "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold transition-colors cursor-pointer disabled:opacity-50",
+                  summary.autoStart
+                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/20"
+                    : "border-border bg-muted/50 text-muted-foreground hover:text-foreground",
+                )}
               >
-                {isPaused ? (
-                  <PlayCircle className="h-3.5 w-3.5 text-emerald-500" />
-                ) : (
-                  <PauseCircle className="h-3.5 w-3.5" />
-                )}
+                <span>Auto-run {summary.autoStart ? "ON" : "OFF"}</span>
               </button>
-            )}
-            {onSetProjectLifecycle && (
-              <div className="relative" data-mc-card-overflow="true">
-                <button
-                  type="button"
-                  aria-label={`More actions for ${project.name}`}
-                  aria-expanded={openOverflowProjectId === project.id}
-                  title="More actions"
-                  onClick={() =>
-                    setOpenOverflowProjectId((prev) =>
-                      prev === project.id ? null : project.id,
-                    )
-                  }
-                  className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
-                >
-                  <MoreHorizontal className="h-3.5 w-3.5" />
-                </button>
-                {openOverflowProjectId === project.id && (
-                  <div
-                    role="menu"
-                    aria-label={`${project.name} actions`}
-                    className="absolute right-0 bottom-full mb-1 z-40 w-40 rounded-lg border border-border bg-popover p-1 shadow-xl text-xs"
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      aria-label={
-                        isArchived
-                          ? `Restore ${project.name}`
-                          : `Archive ${project.name}`
-                      }
-                      onClick={() => {
-                        setOpenOverflowProjectId(null);
-                        void onSetProjectLifecycle(
-                          project,
-                          isArchived ? "active" : "archived",
-                        );
-                      }}
-                      className="w-full flex items-center gap-2 px-2 py-1.5 rounded hover:bg-accent text-left text-foreground cursor-pointer"
-                    >
-                      {isArchived ? (
-                        <>
-                          <ArchiveRestore className="h-3.5 w-3.5 text-primary" />
-                          <span>Restore project</span>
-                        </>
-                      ) : (
-                        <>
-                          <Archive className="h-3.5 w-3.5 text-muted-foreground" />
-                          <span>Archive project</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -1477,11 +1739,20 @@ export default function MissionControlView({
     project: Project;
     summary: ProjectActivitySummary;
   }) => {
-    const pill = HEALTH_PILL_STYLES[summary.healthState] ?? HEALTH_PILL_STYLES.idle;
     const isPaused = summary.lifecycleStatus === "paused";
     const isArchived = summary.lifecycleStatus === "archived";
     const runningCount = summary.runningSessionsCount + summary.runningTasksCount;
     const groupedActiveSessions = groupActiveSessions(summary.activeSessions);
+    const relTime = formatRelativeTime(summary.lastActivityAt);
+    const relativeLabel =
+      summary.healthState === "busy"
+        ? "Active now"
+        : relTime === "now"
+          ? "Active now"
+          : `${relTime} ago`;
+    const relativeTitle = Number.isNaN(Date.parse(summary.lastActivityAt))
+      ? summary.lastActivityAt
+      : `Last active: ${new Date(summary.lastActivityAt).toLocaleString()}`;
 
     return (
       <tr
@@ -1509,16 +1780,18 @@ export default function MissionControlView({
             )}
           </button>
         </td>
-        <td className="py-2 px-2">
-          <span
-            className={cn(
-              "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold",
-              pill.className,
-            )}
-          >
-            <span className={cn("h-1.5 w-1.5 rounded-full", pill.dotClass)} />
-            {pill.label}
-          </span>
+        <td
+          className="py-2 px-2 text-xs tabular-nums text-muted-foreground whitespace-nowrap"
+          title={relativeTitle}
+        >
+          {summary.healthState === "busy" ? (
+            <span className="inline-flex items-center gap-1.5 text-emerald-500 font-medium">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              {relativeLabel}
+            </span>
+          ) : (
+            relativeLabel
+          )}
         </td>
         <td className="py-2 px-2 text-xs tabular-nums text-muted-foreground">
           {groupedActiveSessions.length > 0 ? (
@@ -1577,8 +1850,17 @@ export default function MissionControlView({
             "—"
           )}
         </td>
-        <td className="py-2 px-2 text-xs tabular-nums text-muted-foreground">
-          {summary.queuedTasksCount} queued · {summary.maxConcurrency}x
+        <td
+          className="py-2 px-2 text-xs text-right tabular-nums text-muted-foreground whitespace-nowrap"
+          title={`${summary.queuedTasksCount} queued · Max ${summary.maxConcurrency}x`}
+        >
+          {summary.queuedTasksCount > 0 ? (
+            <span className="text-foreground font-medium">
+              {summary.queuedTasksCount} queued · {summary.maxConcurrency}x
+            </span>
+          ) : (
+            <span className="text-muted-foreground/45">—</span>
+          )}
         </td>
         <td className="py-2 px-2">
           <button
@@ -1590,10 +1872,10 @@ export default function MissionControlView({
               void handleToggleAutoRun(project.id, summary.autoStart)
             }
             className={cn(
-              "px-2 py-0.5 rounded-full border text-[10px] font-medium cursor-pointer",
+              "px-2 py-0.5 rounded-full border text-[10px] font-medium transition-opacity cursor-pointer",
               summary.autoStart
                 ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-500"
-                : "border-border bg-muted/50 text-muted-foreground",
+                : "border-border/70 bg-muted/40 text-muted-foreground opacity-55 hover:opacity-100",
             )}
           >
             {summary.autoStart ? "Auto On" : "Auto Off"}
@@ -1605,11 +1887,20 @@ export default function MissionControlView({
               <Button
                 type="button"
                 size="xs"
-                variant="outline"
+                variant={summary.queuedTasksCount > 0 ? "default" : "outline"}
+                disabled={summary.queuedTasksCount === 0}
+                title={
+                  summary.queuedTasksCount > 0
+                    ? `Start Queue (${summary.queuedTasksCount} queued)`
+                    : "No queued tasks waiting"
+                }
                 onClick={() => void handleStartQueue(project.id)}
+                className={cn(
+                  summary.queuedTasksCount === 0 && "opacity-45",
+                )}
               >
                 <Play className="h-3 w-3 mr-1" />
-                Start
+                Start Queue
               </Button>
             )}
             <Button
@@ -1672,7 +1963,14 @@ export default function MissionControlView({
 
         {isOpen &&
           (viewMode === "cards" ? (
-            <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-3">
+            <div
+              className={cn(
+                "grid gap-3",
+                id === "needs-attention" || id === "busy"
+                  ? "grid-cols-1 lg:grid-cols-2"
+                  : "grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5",
+              )}
+            >
               {items.map(renderProjectCard)}
             </div>
           ) : (
@@ -1681,9 +1979,9 @@ export default function MissionControlView({
                 <thead>
                   <tr className="border-b border-border/70 text-[11px] text-muted-foreground">
                     <th className="py-2 px-3 font-medium">Project</th>
-                    <th className="py-2 px-2 font-medium">Status</th>
+                    <th className="py-2 px-2 font-medium">Last Active</th>
                     <th className="py-2 px-2 font-medium">Active</th>
-                    <th className="py-2 px-2 font-medium">Queue</th>
+                    <th className="py-2 px-2 font-medium text-right">Queue</th>
                     <th className="py-2 px-2 font-medium">Auto-run</th>
                     <th className="py-2 px-3 font-medium text-right">
                       Actions
