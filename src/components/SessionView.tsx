@@ -4,6 +4,7 @@ import {
   lazy,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -296,6 +297,13 @@ import {
   setSessionDraft,
   setSessionDraftAttachments,
 } from "../utils/sessionDrafts";
+import {
+  addPromptHistoryEntry,
+  getRecalledCursorPosition,
+  isCursorOnFirstLine,
+  isCursorOnLastLine,
+  loadPromptHistory,
+} from "../utils/promptHistory";
 import {
   getSessionScrollState,
   setSessionScrollState,
@@ -1764,6 +1772,28 @@ export default function SessionView({
   const [mentionDismissed, setMentionDismissed] = useState(false);
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const lastAutocompleteTabAcceptAtRef = useRef<number>(0);
+  const promptHistoryIndexRef = useRef<number>(-1);
+  const promptHistoryDraftRef = useRef<string>("");
+  const promptHistorySnapshotRef = useRef<string[]>([]);
+  const pendingHistoryCursorRef = useRef<number | null>(null);
+  const resetPromptHistoryNavigation = useCallback(() => {
+    promptHistoryIndexRef.current = -1;
+    promptHistoryDraftRef.current = "";
+    promptHistorySnapshotRef.current = [];
+    pendingHistoryCursorRef.current = null;
+  }, []);
+  useLayoutEffect(() => {
+    const cursorPos = pendingHistoryCursorRef.current;
+    if (cursorPos === null) return;
+    pendingHistoryCursorRef.current = null;
+    const el = composerInputRef.current;
+    if (!el) return;
+    try {
+      el.setSelectionRange(cursorPos, cursorPos);
+    } catch {
+      // ignore selection errors on non-selectable inputs
+    }
+  }, [input]);
   const voiceSupported = isTauriEnv();
   const voiceInputRef = useRef<VoiceInputHandle>(null);
   const [voiceState, setVoiceState] = useState<VoiceInputState>({
@@ -2296,6 +2326,7 @@ export default function SessionView({
     setLiveStateHydratedSessionId(null);
     setInputState(getSessionDraft(session.id));
     setAttachmentsState(getSessionDraftAttachments(session.id));
+    resetPromptHistoryNavigation();
     setError(null);
     setDiffComments([]);
     setResponseDurations({});
@@ -3903,6 +3934,19 @@ export default function SessionView({
         ? `/${resolvedCommand.name} ${textWithSkill}`
         : `/${resolvedCommand.name}`
       : textWithSkill;
+    if (!usingOverride) {
+      const historyBaseText =
+        currentAttachedMacros.length > 0 ? rawTextAfterSkill : textWithSkill;
+      const historyEntryText = resolvedCommand
+        ? historyBaseText
+          ? `/${resolvedCommand.name} ${historyBaseText}`
+          : `/${resolvedCommand.name}`
+        : historyBaseText;
+      if (historyEntryText.trim().length > 0) {
+        addPromptHistoryEntry(historyEntryText);
+      }
+      resetPromptHistoryNavigation();
+    }
     const sentChatBadges: ChatMessageBadges = {};
     if (resolvedCommand) {
       sentChatBadges.command = {
@@ -5856,6 +5900,78 @@ export default function SessionView({
       e.stopPropagation();
       focusComposerInput();
       return;
+    }
+    if (
+      (e.key === "ArrowUp" || e.key === "ArrowDown") &&
+      !e.shiftKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.metaKey &&
+      !e.nativeEvent.isComposing
+    ) {
+      const target = e.currentTarget as HTMLTextAreaElement;
+      const selectionStart = target.selectionStart ?? input.length;
+      const selectionEnd = target.selectionEnd ?? input.length;
+      if (selectionStart === selectionEnd) {
+        if (
+          e.key === "ArrowUp" &&
+          isCursorOnFirstLine(input, selectionStart)
+        ) {
+          const history =
+            promptHistoryIndexRef.current === -1
+              ? loadPromptHistory()
+              : promptHistorySnapshotRef.current;
+          if (history.length > 0) {
+            const nextIndex = Math.min(
+              promptHistoryIndexRef.current + 1,
+              history.length - 1,
+            );
+            if (promptHistoryIndexRef.current === -1) {
+              promptHistoryDraftRef.current = input;
+              promptHistorySnapshotRef.current = history;
+            }
+            e.preventDefault();
+            if (nextIndex !== promptHistoryIndexRef.current) {
+              promptHistoryIndexRef.current = nextIndex;
+              const nextValue = history[nextIndex];
+              const nextCursor = getRecalledCursorPosition(nextValue, "up");
+              pendingHistoryCursorRef.current = nextCursor;
+              setInput(nextValue);
+              setComposerCursor(nextCursor);
+              setSlashDismissed(true);
+              setMentionDismissed(true);
+              setMacroDismissed(true);
+              setSkillDismissed(true);
+            }
+            return;
+          }
+        } else if (
+          e.key === "ArrowDown" &&
+          promptHistoryIndexRef.current >= 0 &&
+          isCursorOnLastLine(input, selectionEnd)
+        ) {
+          e.preventDefault();
+          const nextIndex = promptHistoryIndexRef.current - 1;
+          const nextValue =
+            nextIndex < 0
+              ? promptHistoryDraftRef.current
+              : (promptHistorySnapshotRef.current[nextIndex] ?? "");
+          if (nextIndex < 0) {
+            resetPromptHistoryNavigation();
+          } else {
+            promptHistoryIndexRef.current = nextIndex;
+          }
+          const nextCursor = getRecalledCursorPosition(nextValue, "down");
+          pendingHistoryCursorRef.current = nextCursor;
+          setInput(nextValue);
+          setComposerCursor(nextCursor);
+          setSlashDismissed(true);
+          setMentionDismissed(true);
+          setMacroDismissed(true);
+          setSkillDismissed(true);
+          return;
+        }
+      }
     }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
@@ -9927,6 +10043,7 @@ export default function SessionView({
               value={input}
               onChange={(e) => {
                 const next = e.target.value;
+                resetPromptHistoryNavigation();
                 setInput(next);
                 setComposerCursor(e.target.selectionStart ?? next.length);
                 if (next.trim().length > 0) {

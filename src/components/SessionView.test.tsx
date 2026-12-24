@@ -5,6 +5,10 @@ import { listen } from "@tauri-apps/api/event";
 import SessionView from "./SessionView";
 import { clearNativeBrowserCacheForTest } from "./BrowserPanel";
 import { clearAllSessionDrafts } from "../utils/sessionDrafts";
+import {
+  addPromptHistoryEntry,
+  clearPromptHistory,
+} from "../utils/promptHistory";
 import { clearAllSessionScrollStates } from "../utils/sessionScrollState";
 import { clearAllSessionSidePanelStates } from "../utils/sessionSidePanelState";
 import { clearAllSessionTeamworkCanvasTabs } from "../utils/sessionTeamworkViewState";
@@ -205,6 +209,7 @@ describe("SessionView", () => {
     });
     vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
     clearAllSessionDrafts();
+    clearPromptHistory();
     clearAllSessionScrollStates();
     clearAllSessionSidePanelStates();
     clearAllSessionTeamworkCanvasTabs();
@@ -2180,6 +2185,7 @@ describe("SessionView", () => {
     ]);
     vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
     clearAllSessionDrafts();
+    clearPromptHistory();
     clearAllSessionScrollStates();
     clearAllSessionSidePanelStates();
     clearAllSessionTeamworkCanvasTabs();
@@ -9191,6 +9197,114 @@ describe("SessionView", () => {
       expect(
         screen.getByTestId("session-git-branch-badge"),
       ).toHaveTextContent("feat/session-two");
+    });
+  });
+
+  describe("composer prompt history", () => {
+    it("cycles through saved prompts with ArrowUp/ArrowDown and restores the unsent draft", async () => {
+      addPromptHistoryEntry("older prompt");
+      addPromptHistoryEntry("newest prompt");
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const textarea = (await screen.findByPlaceholderText(
+        "Type a message...",
+      )) as HTMLTextAreaElement;
+
+      fireEvent.change(textarea, { target: { value: "in-progress draft" } });
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+
+      fireEvent.keyDown(textarea, { key: "ArrowUp" });
+      expect(textarea.value).toBe("newest prompt");
+
+      fireEvent.keyDown(textarea, { key: "ArrowUp" });
+      expect(textarea.value).toBe("older prompt");
+
+      // Clamps at oldest entry
+      fireEvent.keyDown(textarea, { key: "ArrowUp" });
+      expect(textarea.value).toBe("older prompt");
+
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      expect(textarea.value).toBe("newest prompt");
+
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      expect(textarea.value).toBe("in-progress draft");
+    });
+
+    it("records sent prompts and suppresses slash popover while cycling recalled slash commands", async () => {
+      addPromptHistoryEntry("before slash");
+      addPromptHistoryEntry("/compact");
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const textarea = (await screen.findByPlaceholderText(
+        "Type a message...",
+      )) as HTMLTextAreaElement;
+
+      fireEvent.change(textarea, { target: { value: "freshly sent prompt" } });
+      fireEvent.keyDown(textarea, { key: "Enter" });
+
+      await waitFor(() => {
+        expect(textarea.value).toBe("");
+      });
+
+      fireEvent.keyDown(textarea, { key: "ArrowUp" });
+      expect(textarea.value).toBe("freshly sent prompt");
+
+      fireEvent.keyDown(textarea, { key: "ArrowUp" });
+      expect(textarea.value).toBe("/compact");
+
+      // Pressing ArrowUp again should continue cycling history instead of getting trapped in slash menu
+      fireEvent.keyDown(textarea, { key: "ArrowUp" });
+      expect(textarea.value).toBe("before slash");
+    });
+
+    it("respects multiline cursor boundaries for ArrowUp and ArrowDown", async () => {
+      addPromptHistoryEntry("single prompt");
+      addPromptHistoryEntry("line one\nline two");
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const textarea = (await screen.findByPlaceholderText(
+        "Type a message...",
+      )) as HTMLTextAreaElement;
+
+      // Cursor on line 2 of a draft should NOT trigger history on ArrowUp
+      fireEvent.change(textarea, { target: { value: "draft line 1\ndraft line 2" } });
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+      fireEvent.keyDown(textarea, { key: "ArrowUp" });
+      expect(textarea.value).toBe("draft line 1\ndraft line 2");
+
+      // Moving cursor to line 1 triggers history and places cursor on first line of recalled prompt
+      textarea.setSelectionRange(0, 0);
+      fireEvent.keyDown(textarea, { key: "ArrowUp" });
+      expect(textarea.value).toBe("line one\nline two");
+      expect(textarea.selectionStart).toBe("line one".length);
+
+      // Cursor is on first line of multiline recalled prompt, so ArrowDown should NOT exit prompt
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      expect(textarea.value).toBe("line one\nline two");
+
+      // Moving cursor to last line lets ArrowDown restore the draft
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      expect(textarea.value).toBe("draft line 1\ndraft line 2");
+    });
+
+    it("does not hijack ArrowUp when slash autocomplete popover is open", async () => {
+      addPromptHistoryEntry("previous prompt");
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const textarea = (await screen.findByPlaceholderText(
+        "Type a message...",
+      )) as HTMLTextAreaElement;
+
+      fireEvent.change(textarea, { target: { value: "/" } });
+      textarea.setSelectionRange(1, 1);
+
+      fireEvent.keyDown(textarea, { key: "ArrowUp" });
+      expect(textarea.value).toBe("/");
     });
   });
 });
