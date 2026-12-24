@@ -106,6 +106,7 @@ vi.mock("../api", () => ({
   getPullRequest: vi.fn(),
   getPullRequestCheckFeedback: vi.fn(),
   getPullRequestReviewThreads: vi.fn(),
+  getSession: vi.fn(),
   getSessionGitDiff: vi.fn().mockResolvedValue([]),
   getSessionLiveState: vi.fn().mockResolvedValue(null),
   getSessionStats: vi.fn(),
@@ -5524,6 +5525,57 @@ describe("SessionView", () => {
       await waitFor(() => {
         expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       });
+
+      // 4. Error banner clears automatically when a backend turn starts with a toolCall
+      await act(async () => {
+        promptUpdateCb?.({
+          payload: {
+            session_id: "s1",
+            type: "error",
+            message: "Stale error before tool call",
+          },
+        });
+      });
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Stale error before tool call",
+      );
+
+      await act(async () => {
+        promptUpdateCb?.({
+          payload: {
+            session_id: "s1",
+            type: "toolCall",
+            toolCallId: "tc-clear-err",
+            title: "Inspect files",
+            status: "running",
+          },
+        });
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      });
+
+      // 5. Error banner clears automatically when the user submits a new prompt
+      vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+      await act(async () => {
+        promptUpdateCb?.({
+          payload: {
+            session_id: "s1",
+            type: "error",
+            message: "Stale error before user send",
+          },
+        });
+      });
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Stale error before user send",
+      );
+
+      const input = screen.getByPlaceholderText(/Ask anything|Message/i);
+      fireEvent.change(input, { target: { value: "Follow-up prompt" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await waitFor(() => {
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      });
     });
 
     it("recovers and auto-drains queued messages in fallback mode when reconnect reports session is idle", async () => {
@@ -8742,6 +8794,123 @@ describe("SessionView", () => {
       });
       expect(
         document.querySelector('[data-message-id="teamwork-goal-run-hist-prompt"]'),
+      ).not.toBeInTheDocument();
+    });
+
+    it("shows Teamwork subtask context banner with breadcrumb and navigates back to parent Teamwork session", async () => {
+      const user = userEvent.setup();
+      const onOpenSession = vi.fn();
+
+      const childSession: Session = {
+        ...baseSession,
+        id: "s-worker-t2",
+        title: "[T2] Update Mission Control UI",
+        parent_session_id: "s-parent-tw",
+      };
+
+      const parentRun = {
+        id: "run-parent-44",
+        session_id: "s-parent-tw",
+        preset_id: null,
+        goal_prompt: "Fix Mission Control Teamwork nesting",
+        status: "running" as const,
+        config_json: JSON.stringify({ roles: [] }),
+        error: null,
+        started_at: "2026-12-24T10:00:00Z",
+        completed_at: null,
+        created_at: "2026-12-24T10:00:00Z",
+        updated_at: "2026-12-24T10:01:00Z",
+      };
+
+      const matchingTask = {
+        id: "task-t2",
+        run_id: "run-parent-44",
+        task_key: "T2",
+        title: "Update Mission Control UI",
+        description: "Nest subtasks under parent session",
+        acceptance_criteria: "Tests pass",
+        assigned_role: "frontend_engineer",
+        agent_connection_id: null,
+        depends_on_json: "[]",
+        status: "in_progress" as const,
+        use_worktree: false,
+        worker_session_id: "s-worker-t2",
+        worktree_branch: null,
+        worktree_merged: false,
+        worktree_merge_error: null,
+        retry_count: 0,
+        max_retries: 2,
+        result_summary: null,
+        rework_feedback: null,
+        position: 1,
+        started_at: "2026-12-24T10:01:00Z",
+        completed_at: null,
+        created_at: "2026-12-24T10:00:00Z",
+        updated_at: "2026-12-24T10:01:00Z",
+      };
+
+      vi.mocked(api.getSession).mockResolvedValue({
+        ...baseSession,
+        id: "s-parent-tw",
+        title: "Ship Mission Control improvements",
+      });
+      vi.mocked(api.listTeamworkRunsForSession).mockImplementation(async (sid) =>
+        sid === "s-parent-tw" ? [parentRun] : [],
+      );
+      vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValue({
+        run: parentRun,
+        tasks: [matchingTask],
+        notes: [],
+      });
+
+      render(
+        <SessionView
+          session={childSession}
+          onBack={vi.fn()}
+          onOpenSession={onOpenSession}
+        />,
+      );
+
+      const banner = await screen.findByTestId("teamwork-child-session-banner");
+      expect(banner).toHaveTextContent("Teamwork Subtask");
+
+      await waitFor(() => {
+        expect(screen.getByTestId("teamwork-child-task-key")).toHaveTextContent(
+          "T2",
+        );
+      });
+      expect(banner).toHaveTextContent("frontend engineer");
+      expect(banner).toHaveTextContent("Ship Mission Control improvements");
+      expect(banner).toHaveTextContent("Update Mission Control UI");
+
+      // Clicking "Back to Parent Teamwork" navigates back to the parent session
+      await user.click(screen.getByTestId("teamwork-back-to-parent-btn"));
+      expect(onOpenSession).toHaveBeenCalledWith("s-parent-tw");
+
+      // Clicking the parent breadcrumb link also navigates to the parent session
+      await user.click(
+        within(banner).getByRole("button", {
+          name: "Ship Mission Control improvements",
+        }),
+      );
+      expect(onOpenSession).toHaveBeenCalledTimes(2);
+      expect(onOpenSession).toHaveBeenLastCalledWith("s-parent-tw");
+    });
+
+    it("does not render Teamwork child session banner for top-level sessions without parent_session_id", async () => {
+      render(
+        <SessionView
+          session={baseSession}
+          onBack={vi.fn()}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(api.listMessagesForSession).toHaveBeenCalled();
+      });
+      expect(
+        screen.queryByTestId("teamwork-child-session-banner"),
       ).not.toBeInTheDocument();
     });
   });

@@ -366,6 +366,7 @@ import {
   getProject,
   getPullRequestCheckFeedback,
   getPullRequestReviewThreads,
+  getSession,
   getSessionGitDiff,
   getSessionLiveState,
   getSessionStats,
@@ -933,6 +934,105 @@ export default function SessionView({
     () => {},
   );
   const [teamworkRunsLoaded, setTeamworkRunsLoaded] = useState(false);
+  const [parentTeamworkContext, setParentTeamworkContext] = useState<{
+    parentSessionId: string;
+    parentSessionTitle: string | null;
+    run: TeamworkRun | null;
+    task: TeamworkTask | null;
+    loaded: boolean;
+  } | null>(null);
+
+  const cachedParentSessionTitle = session.parent_session_id
+    ? (resumableSessions.find((s) => s.id === session.parent_session_id)?.title ??
+      null)
+    : null;
+
+  useEffect(() => {
+    const parentId = session.parent_session_id ?? null;
+    if (!parentId) {
+      setParentTeamworkContext(null);
+      return;
+    }
+
+    let active = true;
+    setParentTeamworkContext((prev) =>
+      prev && prev.parentSessionId === parentId
+        ? {
+            ...prev,
+            parentSessionTitle:
+              prev.parentSessionTitle ?? cachedParentSessionTitle,
+          }
+        : {
+            parentSessionId: parentId,
+            parentSessionTitle: cachedParentSessionTitle,
+            run: null,
+            task: null,
+            loaded: false,
+          },
+    );
+
+    const parentSessionPromise =
+      cachedParentSessionTitle || typeof getSession !== "function"
+        ? Promise.resolve<Session | null>(null)
+        : Promise.resolve(getSession(parentId)).catch(() => null);
+
+    const parentRunsPromise =
+      typeof listTeamworkRunsForSession === "function"
+        ? Promise.resolve(listTeamworkRunsForSession(parentId)).catch(
+            () => [] as TeamworkRun[],
+          )
+        : Promise.resolve([] as TeamworkRun[]);
+
+    void Promise.all([parentSessionPromise, parentRunsPromise])
+      .then(async ([parentSess, runs]) => {
+        if (!active) return;
+        const resolvedTitle =
+          parentSess?.title ?? cachedParentSessionTitle ?? null;
+        let matchedRun: TeamworkRun | null = null;
+        let matchedTask: TeamworkTask | null = null;
+
+        if (Array.isArray(runs) && runs.length > 0) {
+          matchedRun = runs[0];
+          if (typeof getTeamworkRunSnapshot === "function") {
+            for (const run of runs.slice(0, 3)) {
+              try {
+                const snap = await getTeamworkRunSnapshot(run.id);
+                if (!active) return;
+                const foundTask = snap?.tasks?.find(
+                  (t) => t.worker_session_id === session.id,
+                );
+                if (foundTask) {
+                  matchedRun = snap.run ?? run;
+                  matchedTask = foundTask;
+                  break;
+                }
+              } catch {
+                // ignore snapshot lookup errors for individual runs
+              }
+            }
+          }
+        }
+
+        if (!active) return;
+        setParentTeamworkContext({
+          parentSessionId: parentId,
+          parentSessionTitle: resolvedTitle,
+          run: matchedRun,
+          task: matchedTask,
+          loaded: true,
+        });
+      })
+      .catch(() => {
+        if (!active) return;
+        setParentTeamworkContext((prev) =>
+          prev ? { ...prev, loaded: true } : null,
+        );
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [session.id, session.parent_session_id, cachedParentSessionTitle]);
   const [elapsedMs, setElapsedMs] = useState(0);
   const turnStartedAtRef = useRef<number | null>(null);
   const [responseDurations, setResponseDurations] = useState<
@@ -2077,6 +2177,7 @@ export default function SessionView({
     setLiveStateHydratedSessionId(null);
     setInputState(getSessionDraft(session.id));
     setAttachmentsState(getSessionDraftAttachments(session.id));
+    setError(null);
     setDiffComments([]);
     setResponseDurations({});
     setPlanEntries([]);
@@ -2111,6 +2212,7 @@ export default function SessionView({
       if (liveState?.isRunning) {
         isLoadingRef.current = true;
         setIsLoading(true);
+        setError(null);
         setStreamingThought(liveState.streamingThought ?? "");
         const hydratedTools = liveState.toolCalls ?? [];
         setToolCalls(hydratedTools);
@@ -2821,7 +2923,18 @@ export default function SessionView({
 
     listen<TeamworkRun>("teamwork:run_updated", (event) => {
       const run = event.payload;
-      if (!run || run.session_id !== session.id) return;
+      if (!run) return;
+      if (
+        session.parent_session_id &&
+        run.session_id === session.parent_session_id
+      ) {
+        setParentTeamworkContext((prev) =>
+          prev && prev.parentSessionId === run.session_id
+            ? { ...prev, run }
+            : prev,
+        );
+      }
+      if (run.session_id !== session.id) return;
       setActiveTeamworkRun(run);
       if (
         run.status === "synthesizing" ||
@@ -2851,6 +2964,11 @@ export default function SessionView({
     listen<TeamworkTask>("teamwork:task_updated", (event) => {
       const task = event.payload;
       if (!task) return;
+      if (task.worker_session_id === session.id) {
+        setParentTeamworkContext((prev) =>
+          prev ? { ...prev, task } : prev,
+        );
+      }
       setTeamworkTasks((prev) => {
         const idx = prev.findIndex((t) => t.id === task.id);
         if (idx >= 0) {
@@ -6880,6 +6998,82 @@ export default function SessionView({
               onRerunSetup={() => void handleRerunWorktreeSetup()}
               onDismiss={() => setWorktreeSetupDismissed(true)}
             />
+          )}
+          {session.parent_session_id && (
+            <div
+              data-testid="teamwork-child-session-banner"
+              role="region"
+              aria-label="Teamwork subtask context"
+              className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-violet-500/25 bg-violet-500/8 text-xs"
+            >
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-violet-500/15 text-violet-400 font-semibold text-[11px] shrink-0">
+                  <Users className="h-3 w-3 shrink-0" />
+                  <span>
+                    {parentTeamworkContext?.task ||
+                    parentTeamworkContext?.run ||
+                    !parentTeamworkContext?.loaded ||
+                    /^\[T\d+\]|teamwork/i.test(session.title)
+                      ? "Teamwork Subtask"
+                      : "Child Session"}
+                  </span>
+                </span>
+                {parentTeamworkContext?.task?.task_key && (
+                  <span
+                    data-testid="teamwork-child-task-key"
+                    className="px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-400 font-mono text-[10px] font-semibold shrink-0"
+                  >
+                    {parentTeamworkContext.task.task_key}
+                  </span>
+                )}
+                {parentTeamworkContext?.task?.assigned_role && (
+                  <span className="px-1.5 py-0.5 rounded bg-muted/80 text-muted-foreground text-[10px] font-medium shrink-0">
+                    {parentTeamworkContext.task.assigned_role.replace(/_/g, " ")}
+                  </span>
+                )}
+                <nav
+                  aria-label="Teamwork session breadcrumb"
+                  className="inline-flex items-center gap-1 min-w-0 text-muted-foreground"
+                >
+                  {onOpenSession ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenSession(session.parent_session_id!)}
+                      className="truncate max-w-[200px] sm:max-w-[260px] text-foreground/90 hover:text-violet-400 hover:underline font-medium transition-colors cursor-pointer"
+                      title={
+                        parentTeamworkContext?.parentSessionTitle ??
+                        "Parent Teamwork Session"
+                      }
+                    >
+                      {parentTeamworkContext?.parentSessionTitle ??
+                        "Parent Teamwork Session"}
+                    </button>
+                  ) : (
+                    <span className="truncate max-w-[200px] sm:max-w-[260px] text-foreground/90 font-medium">
+                      {parentTeamworkContext?.parentSessionTitle ??
+                        "Parent Teamwork Session"}
+                    </span>
+                  )}
+                  <ChevronRight className="h-3 w-3 shrink-0 opacity-60" />
+                  <span className="truncate max-w-[220px] sm:max-w-[320px] text-foreground">
+                    {parentTeamworkContext?.task?.title ?? session.title}
+                  </span>
+                </nav>
+              </div>
+              {onOpenSession && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  data-testid="teamwork-back-to-parent-btn"
+                  onClick={() => onOpenSession(session.parent_session_id!)}
+                  className="shrink-0 border-violet-500/35 bg-violet-500/10 hover:bg-violet-500/20 text-violet-400 hover:text-violet-300"
+                >
+                  <ArrowLeft className="h-3 w-3 mr-1" />
+                  Back to Parent Teamwork
+                </Button>
+              )}
+            </div>
           )}
           {(teamworkEnabled || activeTeamworkRun) && (
             <div className="shrink-0 h-10 flex items-center justify-between gap-2 px-3.5 border-b border-border bg-card/30">

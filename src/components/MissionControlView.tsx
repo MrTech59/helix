@@ -61,6 +61,7 @@ import type {
   CrossProjectQueuedTask,
   PendingPermissionActionPayload,
   Project,
+  ProjectActivitySessionRef,
   ProjectActivitySummary,
   ProjectHealthState,
   ProjectLifecycleStatus,
@@ -197,6 +198,56 @@ function deriveQuickTaskTitle(prompt: string): string {
   const firstLine = prompt.trim().split(/\r?\n/)[0] ?? "";
   if (firstLine.length <= 72) return firstLine;
   return `${firstLine.slice(0, 69).trimEnd()}…`;
+}
+
+interface GroupedActiveSession {
+  session: ProjectActivitySessionRef;
+  children: ProjectActivitySessionRef[];
+}
+
+function groupActiveSessions(
+  sessions: ProjectActivitySessionRef[],
+): GroupedActiveSession[] {
+  const byId = new Map<string, ProjectActivitySessionRef>();
+  for (const s of sessions) {
+    byId.set(s.sessionId, s);
+  }
+  const childrenByParentId = new Map<string, ProjectActivitySessionRef[]>();
+  const topLevel: ProjectActivitySessionRef[] = [];
+
+  for (const s of sessions) {
+    const parentId = s.parentSessionId ?? null;
+    if (parentId && byId.has(parentId)) {
+      const list = childrenByParentId.get(parentId) ?? [];
+      list.push(s);
+      childrenByParentId.set(parentId, list);
+    } else {
+      topLevel.push(s);
+    }
+  }
+
+  return topLevel.map((session) => ({
+    session,
+    children: childrenByParentId.get(session.sessionId) ?? [],
+  }));
+}
+
+function formatTeamworkRunStatus(status?: string | null): string {
+  switch (status) {
+    case "planning":
+      return "Planning";
+    case "synthesizing":
+      return "Synthesizing";
+    case "running":
+      return "Running";
+    default:
+      return "Running";
+  }
+}
+
+function formatTeamworkRole(role?: string | null): string | null {
+  if (!role) return null;
+  return role.replace(/_/g, " ");
 }
 
 export default function MissionControlView({
@@ -672,7 +723,9 @@ export default function MissionControlView({
           project.name,
           project.description,
           project.group_name ?? "",
-          ...summary.activeSessions.map((s) => s.title),
+          ...summary.activeSessions.map((s) =>
+            [s.title, s.teamworkTaskKey ?? "", s.teamworkRole ?? ""].join(" "),
+          ),
           ...summary.runningTasks.map((t) => t.title),
         ]
           .join(" ")
@@ -890,6 +943,7 @@ export default function MissionControlView({
     const enqueuing = Boolean(busyIds[`enqueue:${project.id}`]);
     const startingQueue = Boolean(busyIds[`startqueue:${project.id}`]);
     const togglingAutoRun = Boolean(busyIds[`autorun:${project.id}`]);
+    const groupedActiveSessions = groupActiveSessions(summary.activeSessions);
     const activePermSessionIds = new Set(
       summary.activeSessions
         .filter((s) => s.hasPendingPermission)
@@ -986,32 +1040,96 @@ export default function MissionControlView({
         </div>
 
         {/* Active Sessions, Tasks & Attention Items */}
-        {(summary.activeSessions.length > 0 ||
+        {(groupedActiveSessions.length > 0 ||
           summary.runningTasks.length > 0 ||
           summary.needsReviewTasks.length > 0 ||
           cardAttentionItems.length > 0) && (
           <div className="space-y-1">
-            {summary.activeSessions.slice(0, 2).map((sess) => (
-              <button
+            {groupedActiveSessions.slice(0, 2).map(({ session: sess, children }) => (
+              <div
                 key={sess.sessionId}
-                type="button"
-                onClick={() => onOpenSession(sess.sessionId, project.id)}
-                className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-muted/40 hover:bg-accent/70 text-xs text-left transition-colors cursor-pointer"
+                data-testid={`mc-session-group-${sess.sessionId}`}
+                className="space-y-1"
               >
-                <span className="inline-flex items-center gap-1.5 min-w-0">
-                  {sess.hasPendingPermission ? (
-                    <ShieldAlert className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-                  ) : sess.isTeamwork ? (
-                    <Users className="h-3.5 w-3.5 text-violet-400 shrink-0" />
-                  ) : (
-                    <Loader2 className="h-3.5 w-3.5 text-primary animate-spin shrink-0" />
-                  )}
-                  <span className="truncate font-medium text-foreground">
-                    {sess.title}
+                <button
+                  type="button"
+                  data-testid={`mc-active-session-${sess.sessionId}`}
+                  onClick={() => onOpenSession(sess.sessionId, project.id)}
+                  className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-muted/40 hover:bg-accent/70 text-xs text-left transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    {sess.hasPendingPermission ? (
+                      <ShieldAlert className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                    ) : sess.isTeamwork ? (
+                      <Users className="h-3.5 w-3.5 text-violet-400 shrink-0" />
+                    ) : (
+                      <Loader2 className="h-3.5 w-3.5 text-primary animate-spin shrink-0" />
+                    )}
+                    <span className="truncate font-medium text-foreground">
+                      {sess.title}
+                    </span>
                   </span>
-                </span>
-                <ArrowUpRight className="h-3 w-3 text-muted-foreground shrink-0" />
-              </button>
+                  <span className="inline-flex items-center gap-1.5 shrink-0">
+                    {sess.isTeamwork && !sess.hasPendingPermission && (
+                      <span
+                        data-testid={`mc-teamwork-status-${sess.sessionId}`}
+                        className="inline-flex items-center gap-1 px-1.5 py-0 rounded-full bg-emerald-500/15 text-emerald-500 text-[10px] font-medium"
+                      >
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                        {formatTeamworkRunStatus(sess.teamworkRunStatus)}
+                      </span>
+                    )}
+                    <ArrowUpRight className="h-3 w-3 text-muted-foreground shrink-0" />
+                  </span>
+                </button>
+                {children.length > 0 && (
+                  <div
+                    data-testid={`mc-session-children-${sess.sessionId}`}
+                    className="ml-3 pl-2.5 border-l-2 border-violet-500/30 space-y-1"
+                  >
+                    {children.slice(0, 4).map((child) => {
+                      const roleLabel = formatTeamworkRole(child.teamworkRole);
+                      return (
+                        <button
+                          key={child.sessionId}
+                          type="button"
+                          data-testid={`mc-subtask-session-${child.sessionId}`}
+                          onClick={() => onOpenSession(child.sessionId, project.id)}
+                          className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-muted/25 hover:bg-accent/60 text-[11px] text-left transition-colors cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-1.5 min-w-0">
+                            {child.hasPendingPermission ? (
+                              <ShieldAlert className="h-3 w-3 text-amber-500 shrink-0" />
+                            ) : (
+                              <Loader2 className="h-3 w-3 text-violet-400 animate-spin shrink-0" />
+                            )}
+                            {child.teamworkTaskKey && (
+                              <span className="px-1 py-0 rounded bg-violet-500/15 text-violet-400 font-mono text-[10px] font-semibold shrink-0">
+                                {child.teamworkTaskKey}
+                              </span>
+                            )}
+                            <span className="truncate text-foreground/90">
+                              {child.title}
+                            </span>
+                            {roleLabel && (
+                              <span className="hidden sm:inline text-[10px] text-muted-foreground truncate shrink-0">
+                                · {roleLabel}
+                              </span>
+                            )}
+                          </span>
+                          <ArrowUpRight className="h-2.5 w-2.5 text-muted-foreground shrink-0" />
+                        </button>
+                      );
+                    })}
+                    {children.length > 4 && (
+                      <div className="px-2 py-0.5 text-[10px] text-muted-foreground">
+                        +{children.length - 4} more active subtask
+                        {children.length - 4 === 1 ? "" : "s"}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             ))}
             {summary.runningTasks.slice(0, 2).map((task) => (
               <button
@@ -1363,6 +1481,7 @@ export default function MissionControlView({
     const isPaused = summary.lifecycleStatus === "paused";
     const isArchived = summary.lifecycleStatus === "archived";
     const runningCount = summary.runningSessionsCount + summary.runningTasksCount;
+    const groupedActiveSessions = groupActiveSessions(summary.activeSessions);
 
     return (
       <tr
@@ -1402,7 +1521,61 @@ export default function MissionControlView({
           </span>
         </td>
         <td className="py-2 px-2 text-xs tabular-nums text-muted-foreground">
-          {runningCount > 0 ? `${runningCount} running` : "—"}
+          {groupedActiveSessions.length > 0 ? (
+            <div className="space-y-1 max-w-xs">
+              {groupedActiveSessions.slice(0, 2).map(({ session: sess, children }) => (
+                <div key={sess.sessionId} className="space-y-0.5">
+                  <button
+                    type="button"
+                    data-testid={`mc-table-session-${sess.sessionId}`}
+                    onClick={() => onOpenSession(sess.sessionId, project.id)}
+                    className="inline-flex items-center gap-1.5 max-w-full text-left text-foreground hover:text-primary transition-colors cursor-pointer"
+                  >
+                    {sess.hasPendingPermission ? (
+                      <ShieldAlert className="h-3 w-3 text-amber-500 shrink-0" />
+                    ) : sess.isTeamwork ? (
+                      <Users className="h-3 w-3 text-violet-400 shrink-0" />
+                    ) : (
+                      <Loader2 className="h-3 w-3 text-primary animate-spin shrink-0" />
+                    )}
+                    <span className="truncate">{sess.title}</span>
+                  </button>
+                  {children.length > 0 && (
+                    <div
+                      data-testid={`mc-table-session-children-${sess.sessionId}`}
+                      className="ml-2.5 pl-2 border-l border-violet-500/35 space-y-0.5"
+                    >
+                      {children.slice(0, 3).map((child) => (
+                        <button
+                          key={child.sessionId}
+                          type="button"
+                          data-testid={`mc-table-subtask-${child.sessionId}`}
+                          onClick={() => onOpenSession(child.sessionId, project.id)}
+                          className="flex items-center gap-1 max-w-full text-[11px] text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                        >
+                          {child.teamworkTaskKey && (
+                            <span className="font-mono text-[10px] text-violet-400 shrink-0">
+                              {child.teamworkTaskKey}
+                            </span>
+                          )}
+                          <span className="truncate">{child.title}</span>
+                        </button>
+                      ))}
+                      {children.length > 3 && (
+                        <div className="text-[10px] text-muted-foreground/80">
+                          +{children.length - 3} more
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : runningCount > 0 ? (
+            `${runningCount} running`
+          ) : (
+            "—"
+          )}
         </td>
         <td className="py-2 px-2 text-xs tabular-nums text-muted-foreground">
           {summary.queuedTasksCount} queued · {summary.maxConcurrency}x

@@ -41,6 +41,12 @@ export interface ProjectActivitySessionRef {
   title: string;
   isTeamwork: boolean;
   hasPendingPermission: boolean;
+  parentSessionId?: string | null;
+  teamworkRunId?: string | null;
+  teamworkRunStatus?: string | null;
+  teamworkTaskKey?: string | null;
+  teamworkRole?: string | null;
+  teamworkTaskStatus?: string | null;
 }
 
 export interface ProjectActivityTaskRef {

@@ -737,4 +737,150 @@ describe("MissionControlView", () => {
       screen.queryByTestId("mc-card-attention-p-attn-pending_question"),
     ).not.toBeInTheDocument();
   });
+
+  it("shows active Teamwork runs under Busy (not Needs Attention) and nests child subtask sessions under their parent in Cards and Table views", async () => {
+    const user = userEvent.setup();
+    const onOpenSession = vi.fn();
+
+    const teamworkRollup: ProjectActivitySummary[] = [
+      {
+        projectId: "p-busy",
+        lifecycleStatus: "active",
+        pinned: false,
+        groupName: "Work",
+        sortOrder: 0,
+        accentColor: null,
+        runningSessionsCount: 3,
+        runningTasksCount: 0,
+        queuedTasksCount: 0,
+        needsReviewTasksCount: 0,
+        pendingPermissionsCount: 0,
+        pendingQuestionsCount: 0,
+        blockedTeamworkCount: 0,
+        actionNotificationsCount: 0,
+        needsAttentionCount: 0,
+        lastActivityAt: "2026-01-03T12:00:00Z",
+        autoStart: true,
+        maxConcurrency: 2,
+        healthState: "busy",
+        activeSessions: [
+          {
+            sessionId: "s-tw-parent",
+            title: "Ship Mission Control improvements",
+            isTeamwork: true,
+            hasPendingPermission: false,
+            parentSessionId: null,
+            teamworkRunId: "run-44",
+            teamworkRunStatus: "running",
+            teamworkTaskKey: null,
+            teamworkRole: null,
+            teamworkTaskStatus: null,
+          },
+          {
+            sessionId: "s-tw-child-1",
+            title: "Fix backend rollup",
+            isTeamwork: true,
+            hasPendingPermission: false,
+            parentSessionId: "s-tw-parent",
+            teamworkRunId: "run-44",
+            teamworkRunStatus: "running",
+            teamworkTaskKey: "T1",
+            teamworkRole: "backend_engineer",
+            teamworkTaskStatus: "in_progress",
+          },
+          {
+            sessionId: "s-tw-child-2",
+            title: "Update Mission Control UI",
+            isTeamwork: true,
+            hasPendingPermission: false,
+            parentSessionId: "s-tw-parent",
+            teamworkRunId: "run-44",
+            teamworkRunStatus: "running",
+            teamworkTaskKey: "T2",
+            teamworkRole: "frontend_engineer",
+            teamworkTaskStatus: "in_progress",
+          },
+        ],
+        runningTasks: [],
+        needsReviewTasks: [],
+        pendingPermissions: [],
+      },
+    ];
+
+    vi.mocked(api.getProjectActivityRollup).mockResolvedValue(teamworkRollup);
+    vi.mocked(api.listAllQueuedTasks).mockResolvedValue([]);
+    vi.mocked(api.listActionNeededItems).mockResolvedValue([]);
+
+    render(
+      <MissionControlView
+        projects={[sampleProjects[1]]}
+        onOpenProject={vi.fn()}
+        onOpenSession={onOpenSession}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    // Project is classified under Busy, NOT Needs Attention / Needs You
+    const busySection = await screen.findByTestId("mc-section-busy");
+    expect(within(busySection).getByText("Search")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("mc-section-needs-attention"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mc-needs-you-strip")).not.toBeInTheDocument();
+    expect(screen.getByTestId("mc-status-pill-p-busy")).toHaveTextContent(
+      "Busy",
+    );
+    expect(
+      screen.getByTestId("mc-teamwork-status-s-tw-parent"),
+    ).toHaveTextContent("Running");
+
+    // Child subtasks are nested inside the parent Teamwork session group, not flat siblings
+    const parentGroup = screen.getByTestId("mc-session-group-s-tw-parent");
+    expect(
+      screen.queryByTestId("mc-session-group-s-tw-child-1"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("mc-session-group-s-tw-child-2"),
+    ).not.toBeInTheDocument();
+
+    const nestedChildren = within(parentGroup).getByTestId(
+      "mc-session-children-s-tw-parent",
+    );
+    const child1Btn = within(nestedChildren).getByTestId(
+      "mc-subtask-session-s-tw-child-1",
+    );
+    const child2Btn = within(nestedChildren).getByTestId(
+      "mc-subtask-session-s-tw-child-2",
+    );
+    expect(child1Btn).toHaveTextContent("T1");
+    expect(child1Btn).toHaveTextContent("Fix backend rollup");
+    expect(child2Btn).toHaveTextContent("T2");
+    expect(child2Btn).toHaveTextContent("Update Mission Control UI");
+
+    // Clicking parent and nested child opens the respective sessions
+    await user.click(
+      within(parentGroup).getByTestId("mc-active-session-s-tw-parent"),
+    );
+    expect(onOpenSession).toHaveBeenCalledWith("s-tw-parent", "p-busy");
+
+    await user.click(child1Btn);
+    expect(onOpenSession).toHaveBeenCalledWith("s-tw-child-1", "p-busy");
+
+    // Table view also visually nests subtasks under their parent Teamwork session
+    await user.click(screen.getByRole("button", { name: "Table view" }));
+    const tableRow = screen.getByTestId("mc-project-row-p-busy");
+    expect(
+      within(tableRow).getByTestId("mc-table-session-s-tw-parent"),
+    ).toHaveTextContent("Ship Mission Control improvements");
+    const tableChildren = within(tableRow).getByTestId(
+      "mc-table-session-children-s-tw-parent",
+    );
+    const tableChild2 = within(tableChildren).getByTestId(
+      "mc-table-subtask-s-tw-child-2",
+    );
+    expect(tableChild2).toHaveTextContent("T2");
+    expect(tableChild2).toHaveTextContent("Update Mission Control UI");
+    await user.click(tableChild2);
+    expect(onOpenSession).toHaveBeenCalledWith("s-tw-child-2", "p-busy");
+  });
 });
