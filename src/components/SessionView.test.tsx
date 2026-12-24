@@ -9002,6 +9002,113 @@ describe("SessionView", () => {
       expect(
         screen.queryByTestId("teamwork-child-session-banner"),
       ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("readonly-child-session-footer"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByText("What would you like to work on?"),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("textbox")).toBeInTheDocument();
+    });
+
+    it("hides empty-chat prompt and composer on Teamwork child sessions and renders a read-only footer", async () => {
+      const user = userEvent.setup();
+      const onOpenSession = vi.fn();
+
+      const childSession: Session = {
+        ...baseSession,
+        id: "s-worker-t3",
+        title: "[T3] Implement new Telegram slash commands",
+        parent_session_id: "s-parent-tw",
+      };
+
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
+
+      render(
+        <SessionView
+          session={childSession}
+          onBack={vi.fn()}
+          onOpenSession={onOpenSession}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(api.listMessagesForSession).toHaveBeenCalledWith("s-worker-t3");
+      });
+
+      // Top starter prompt and quick chips should not appear
+      expect(
+        screen.queryByText("What would you like to work on?"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("Explain this codebase"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("Coordinate a multi-agent team"),
+      ).not.toBeInTheDocument();
+
+      // Composer input/form should not be rendered
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      expect(document.querySelector("form")).not.toBeInTheDocument();
+
+      // Read-only empty state and slim footer should be shown
+      expect(
+        screen.getByTestId("readonly-child-empty-state"),
+      ).toHaveTextContent("No output recorded yet.");
+      const footer = screen.getByTestId("readonly-child-session-footer");
+      expect(footer).toHaveTextContent("Read-only subtask output");
+
+      // Clicking "parent session" in the read-only footer navigates to parent
+      await user.click(
+        within(footer).getByRole("button", { name: "parent session" }),
+      );
+      expect(onOpenSession).toHaveBeenCalledWith("s-parent-tw");
+    });
+
+    it("displays output messages on a read-only Teamwork child session without Quote action or composer", async () => {
+      const childSession: Session = {
+        ...baseSession,
+        id: "s-worker-t4",
+        title: "[T4] Verify worker output",
+        parent_session_id: "s-parent-tw",
+      };
+
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "msg-worker-1",
+          session_id: "s-worker-t4",
+          role: "assistant",
+          content: "Implemented slash commands and verified all unit tests.",
+          created_at: "2026-12-24T10:02:00Z",
+        },
+      ]);
+
+      render(
+        <SessionView
+          session={childSession}
+          onBack={vi.fn()}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      expect(
+        await screen.findByText(
+          "Implemented slash commands and verified all unit tests.",
+        ),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("readonly-child-empty-state"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("What would you like to work on?"),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Quote message" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByTestId("readonly-child-session-footer"),
+      ).toBeInTheDocument();
     });
   });
 

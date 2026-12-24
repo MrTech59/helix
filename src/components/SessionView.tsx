@@ -1634,11 +1634,13 @@ export default function SessionView({
     if (teamworkCanvasTabSessionIdRef.current !== session.id) return;
     setSessionTeamworkCanvasTab(session.id, teamworkCanvasTab);
   }, [session.id, teamworkCanvasTab]);
+  const isReadOnlyChildSession = Boolean(session.parent_session_id);
   const isCenteredEmptyChat =
     messages.length === 0 &&
     !isLoading &&
     !activeTeamworkRun &&
     !isInactiveTile &&
+    !isReadOnlyChildSession &&
     teamworkCanvasTab === "chat";
   const [hasOpenedFilesView, setHasOpenedFilesView] = useState(false);
   const [hasOpenedTerminalPanel, setHasOpenedTerminalPanel] = useState(false);
@@ -3871,6 +3873,7 @@ export default function SessionView({
       };
 
   const send = async (override?: SendOverride) => {
+    if (isReadOnlyChildSession) return;
     const stringOverride = typeof override === "string" ? override : null;
     const payloadOverride =
       override && typeof override === "object" ? override : null;
@@ -6244,6 +6247,7 @@ export default function SessionView({
   };
 
   const handleQuoteSelection = (raw: string) => {
+    if (isReadOnlyChildSession) return;
     const snippet = raw.replace(/\s+/g, " ").trim();
     if (!snippet) return;
     setQuotedSnippets((prev) =>
@@ -6443,7 +6447,11 @@ export default function SessionView({
         setSelectionAction(null);
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === "l" &&
+        !isReadOnlyChildSession
+      ) {
         e.preventDefault();
         handleQuoteSelection(selectionAction.text);
       } else if (
@@ -7505,8 +7513,21 @@ export default function SessionView({
                   : "gap-5 py-5",
               )}
             >
-        {messages.length === 0 && (
-          teamworkEnabled ? (
+        {messages.length === 0 &&
+          !(
+            isLoading ||
+            Boolean(streamingThought) ||
+            toolCalls.length > 0 ||
+            planEntries.length > 0
+          ) &&
+          (isReadOnlyChildSession ? (
+            <div
+              data-testid="readonly-child-empty-state"
+              className="flex flex-col items-center gap-1.5 px-6 mt-10 text-center text-muted-foreground"
+            >
+              <p className="text-xs">No output recorded yet.</p>
+            </div>
+          ) : teamworkEnabled ? (
             <div
               className={cn(
                 "flex flex-col items-center justify-center text-center px-6 space-y-4",
@@ -8458,17 +8479,19 @@ export default function SessionView({
                             : "Save to memory"}
                       </span>
                     </button>
-                    <button
-                      type="button"
-                      aria-label="Quote message"
-                      onClick={() => handleQuoteSelection(msg.content)}
-                      className="relative group/tip p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
-                    >
-                      <Quote className="h-3.5 w-3.5" />
-                      <span role="tooltip" className={tooltipClass}>
-                        Quote message
-                      </span>
-                    </button>
+                    {!isReadOnlyChildSession && (
+                      <button
+                        type="button"
+                        aria-label="Quote message"
+                        onClick={() => handleQuoteSelection(msg.content)}
+                        className="relative group/tip p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+                      >
+                        <Quote className="h-3.5 w-3.5" />
+                        <span role="tooltip" className={tooltipClass}>
+                          Quote message
+                        </span>
+                      </button>
+                    )}
                     {onBtwQuestion && (
                       <button
                         type="button"
@@ -8923,27 +8946,29 @@ export default function SessionView({
       </OverlayScrollArea>
           )}
 
-      {selectionAction && (
+      {selectionAction && (!isReadOnlyChildSession || Boolean(onBtwQuestion)) && (
         <div
           role="toolbar"
           aria-label="Text selection actions"
           style={{ left: selectionAction.left, top: selectionAction.top }}
           className="fixed z-50 rounded-full border border-border bg-card/95 backdrop-blur-sm shadow-lg overflow-hidden text-xs flex items-center"
         >
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => handleQuoteSelection(selectionAction.text)}
-            className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-accent text-foreground transition-colors"
-          >
-            <span className="font-medium">Quote</span>
-            <kbd className="text-[10px] text-muted-foreground font-mono">
-              Ctrl+L
-            </kbd>
-          </button>
+          {!isReadOnlyChildSession && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => handleQuoteSelection(selectionAction.text)}
+              className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-accent text-foreground transition-colors"
+            >
+              <span className="font-medium">Quote</span>
+              <kbd className="text-[10px] text-muted-foreground font-mono">
+                Ctrl+L
+              </kbd>
+            </button>
+          )}
           {onBtwQuestion && (
             <>
-              <div className="h-4 w-px bg-border" />
+              {!isReadOnlyChildSession && <div className="h-4 w-px bg-border" />}
               <button
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
@@ -8966,13 +8991,15 @@ export default function SessionView({
         data-centered={isCenteredEmptyChat ? "true" : "false"}
         className={cn(
           "bg-background helix-glass-canvas shrink-0",
-          isInactiveTile
-            ? "px-2 py-1.5"
-            : isMobileCompactComposer
-              ? "px-2.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
-              : compact
-                ? "px-3 py-2"
-                : "px-2.5 sm:px-6 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:py-3",
+          isReadOnlyChildSession
+            ? "border-t border-border/50 px-3 sm:px-6 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+            : isInactiveTile
+              ? "px-2 py-1.5"
+              : isMobileCompactComposer
+                ? "px-2.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+                : compact
+                  ? "px-3 py-2"
+                  : "px-2.5 sm:px-6 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:py-3",
           isCenteredEmptyChat && "mb-auto pb-8",
         )}
       >
@@ -9014,7 +9041,7 @@ export default function SessionView({
               </button>
             </div>
           )}
-        {(subagentRuns.length > 0 || remoteWorkerRuns.length > 0) && (
+        {!isReadOnlyChildSession && (subagentRuns.length > 0 || remoteWorkerRuns.length > 0) && (
           <div className="mb-2 flex flex-wrap items-center gap-2">
             {subagentRuns.length > 0 && (
               <div className="relative flex items-center">
@@ -9558,6 +9585,32 @@ export default function SessionView({
         )}
 
         <div ref={composerMenuRef}>
+        {isReadOnlyChildSession ? (
+          <div
+            data-testid="readonly-child-session-footer"
+            className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground"
+          >
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              <Users className="h-3.5 w-3.5 shrink-0 text-violet-400" />
+              <span className="truncate">
+                Read-only subtask output — control this run from the{" "}
+                {onOpenSession && session.parent_session_id ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenSession(session.parent_session_id!)}
+                    className="underline decoration-dotted underline-offset-2 text-foreground/90 hover:text-violet-400 transition-colors cursor-pointer"
+                  >
+                    parent session
+                  </button>
+                ) : (
+                  "parent session"
+                )}
+                .
+              </span>
+            </span>
+          </div>
+        ) : (
+        <>
         {isSwitchingContext && (
           <div
             role="status"
@@ -10553,6 +10606,8 @@ export default function SessionView({
           </div>
           )}
         </form>
+        </>
+        )}
 
         {!isInactiveTile && !isMobileCompactComposer && (() => {
               const hasDevinInsights =
@@ -10564,7 +10619,7 @@ export default function SessionView({
                 sessionStats.totalTokens > 0 ||
                 sessionStats.contextSize !== null ||
                 hasDevinInsights;
-              if (!hasStats && !selectedAgentId) return null;
+              if (!hasStats && (isReadOnlyChildSession || !selectedAgentId)) return null;
               const derived = computeDerivedStats(sessionStats);
               const turnsLabel = `${sessionStats.turns} ${sessionStats.turns === 1 ? "turn" : "turns"}`;
               const stepsLabel = `${sessionStats.steps} ${sessionStats.steps === 1 ? "step" : "steps"}`;
