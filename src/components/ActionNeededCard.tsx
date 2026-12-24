@@ -264,6 +264,7 @@ export interface ActionNeededCardProps {
   originPlatform?: string | null;
   selected?: boolean;
   compact?: boolean;
+  hoverJumpButton?: boolean;
   testId?: string;
   onSelect?: () => void;
   onOpenSession: (sessionId: string, projectId?: string | null) => void;
@@ -312,13 +313,124 @@ function extractPermissionPreview(
   return null;
 }
 
-function extractQuestionLines(payload: PendingQuestionActionPayload): {
+export interface QuestionOptionChip {
+  label: string;
+  value: string;
+  title?: string;
+  recommended?: boolean;
+}
+
+const NUMBERED_OPTION_LINE_RE =
+  /^\s*(?:[-*•]\s+)?(?:\[(\d+)\]|(\d+)[.)])\s+(.+?)\s*$/;
+
+function stripBasicMarkdown(text: string): string {
+  return text
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function extractNumberedOptionsFromText(
+  text: string | null | undefined,
+): QuestionOptionChip[] {
+  if (!text) return [];
+  const lines = text.split(/\r?\n/);
+  let current: Array<{ num: number; text: string }> = [];
+  let best: Array<{ num: number; text: string }> = [];
+
+  const flush = () => {
+    if (current.length >= 2 && current.length >= best.length) {
+      best = current;
+    }
+    current = [];
+  };
+
+  for (const line of lines) {
+    const m = line.match(NUMBERED_OPTION_LINE_RE);
+    if (!m) {
+      if (line.trim() === "") continue;
+      if (current.length > 0) flush();
+      continue;
+    }
+    const num = Number(m[1] ?? m[2]);
+    const body = stripBasicMarkdown(m[3] ?? "");
+    if (!Number.isFinite(num) || num <= 0 || !body) continue;
+
+    if (current.length === 0) {
+      if (num === 1) {
+        current.push({ num, text: body });
+      }
+    } else if (num === current[current.length - 1].num + 1) {
+      current.push({ num, text: body });
+    } else {
+      flush();
+      if (num === 1) {
+        current.push({ num, text: body });
+      }
+    }
+  }
+  flush();
+
+  if (best.length < 2) return [];
+
+  return best.slice(0, 6).map(({ num, text: rawText }) => {
+    const recommended = /\(recommended\)/i.test(rawText);
+    const shortBody =
+      rawText.length > 52 ? `${rawText.slice(0, 51).trimEnd()}…` : rawText;
+    return {
+      label: `[${num}] ${shortBody}`,
+      value: String(num),
+      title: rawText,
+      recommended,
+    };
+  });
+}
+
+function normalizeQuestionEntries(
+  raw: PendingQuestionActionPayload["questions"],
+): Array<
+  | string
+  | {
+      question?: string;
+      header?: string;
+      options?: Array<
+        string | { label?: string; value?: string; description?: string }
+      >;
+      multiSelect?: boolean;
+    }
+> {
+  if (Array.isArray(raw)) return raw;
+  if (raw && typeof raw === "object") {
+    if (Array.isArray(raw.questions)) return raw.questions;
+    if (
+      typeof raw.question === "string" ||
+      typeof raw.header === "string" ||
+      Array.isArray(raw.options)
+    ) {
+      return [raw];
+    }
+  }
+  return [];
+}
+
+export function countPendingQuestions(
+  payload: PendingQuestionActionPayload | null | undefined,
+): number {
+  if (!payload) return 0;
+  return normalizeQuestionEntries(payload.questions).length;
+}
+
+function extractQuestionLines(
+  payload: PendingQuestionActionPayload,
+): {
+  questionCount: number;
   prompts: string[];
-  options: Array<{ label: string; value: string }>;
+  options: QuestionOptionChip[];
 } {
-  const list = Array.isArray(payload.questions) ? payload.questions : [];
+  const list = normalizeQuestionEntries(payload.questions);
   const prompts: string[] = [];
-  const options: Array<{ label: string; value: string }> = [];
+  const options: QuestionOptionChip[] = [];
 
   for (const q of list) {
     if (typeof q === "string") {
@@ -326,22 +438,44 @@ function extractQuestionLines(payload: PendingQuestionActionPayload): {
     } else if (q && typeof q === "object") {
       const text = (q.question ?? q.header ?? "").trim();
       if (text) prompts.push(text);
-      if (Array.isArray(q.options)) {
+      if (list.length <= 1 && Array.isArray(q.options)) {
         for (const opt of q.options) {
           if (typeof opt === "string" && opt.trim()) {
-            options.push({ label: opt.trim(), value: opt.trim() });
+            const trimmed = opt.trim();
+            options.push({
+              label: trimmed,
+              value: trimmed,
+              title: trimmed,
+              recommended: /\(recommended\)/i.test(trimmed),
+            });
           } else if (opt && typeof opt === "object") {
             const label = (opt.label ?? opt.value ?? "").trim();
             const value = (opt.value ?? opt.label ?? "").trim();
+            const desc = (opt.description ?? "").trim();
             if (label && value) {
-              options.push({ label, value });
+              options.push({
+                label,
+                value,
+                title: desc ? `${label} — ${desc}` : label,
+                recommended: /\(recommended\)/i.test(label),
+              });
             }
           }
         }
       }
     }
   }
-  return { prompts, options };
+
+  if (list.length <= 1 && options.length === 0) {
+    const parsedFromPrompts = extractNumberedOptionsFromText(
+      prompts.join("\n"),
+    );
+    if (parsedFromPrompts.length > 0) {
+      options.push(...parsedFromPrompts);
+    }
+  }
+
+  return { questionCount: list.length, prompts, options };
 }
 
 export async function runPermissionResolution(
@@ -474,6 +608,7 @@ export default function ActionNeededCard({
   originPlatform,
   selected = false,
   compact = false,
+  hoverJumpButton = false,
   testId,
   onSelect,
   onOpenSession,
@@ -674,6 +809,19 @@ export default function ActionNeededCard({
   const parsedQuestions = questionPayload
     ? extractQuestionLines(questionPayload)
     : null;
+  const isMultiQuestion = (parsedQuestions?.questionCount ?? 0) > 1;
+  const displayTitle = questionPayload
+    ? item.title.replace(/^\s*\d+[.)]\s+/, "")
+    : item.title;
+  const visibleQuestionPrompts = parsedQuestions
+    ? parsedQuestions.prompts.filter((line) => {
+        const trimmed = line.trim();
+        return (
+          trimmed !== item.title.trim() &&
+          trimmed.replace(/^\s*\d+[.)]\s+/, "") !== displayTitle.trim()
+        );
+      })
+    : [];
 
   const snoozeSessionId =
     item.sessionId ||
@@ -712,7 +860,7 @@ export default function ActionNeededCard({
       data-selected={selected ? "true" : undefined}
       onClick={onSelect}
       className={cn(
-        "rounded-lg border bg-card/90 transition-colors",
+        "group rounded-lg border bg-card/90 transition-colors",
         compact ? "px-3 py-2 space-y-2" : "p-3.5 space-y-2.5",
         kindMeta.cardBorder,
         selected && "ring-2 ring-primary/70 border-primary/60 bg-card",
@@ -720,12 +868,22 @@ export default function ActionNeededCard({
     >
       {/* Header Row */}
       <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0 flex-1 space-y-0.5">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <Icon className={cn("h-3.5 w-3.5 shrink-0", kindMeta.iconClass)} />
-            <span className="text-xs font-semibold text-foreground truncate">
-              {item.title}
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex items-start gap-1.5 min-w-0">
+            <Icon
+              className={cn("h-3.5 w-3.5 shrink-0 mt-0.5", kindMeta.iconClass)}
+            />
+            <span
+              title={displayTitle}
+              className={cn(
+                "text-xs font-semibold text-foreground leading-snug break-words",
+                compact ? "truncate" : "line-clamp-2",
+              )}
+            >
+              {displayTitle}
             </span>
+          </div>
+          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground flex-wrap">
             <span
               className={cn(
                 "px-1.5 py-0 rounded-full border font-medium shrink-0",
@@ -749,8 +907,6 @@ export default function ActionNeededCard({
                   : teamworkPayload.taskKey}
               </span>
             )}
-          </div>
-          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground flex-wrap">
             {projectLabel && (
               <span className="font-medium text-foreground/80">
                 {projectLabel}
@@ -784,7 +940,7 @@ export default function ActionNeededCard({
 
         {/* Top-right Jump & Quick Buttons for compact / non-form kinds */}
         <div className="flex items-center gap-1 shrink-0">
-          {canJump && (
+          {canJump && !isMultiQuestion && (
             <Button
               type="button"
               size="xs"
@@ -793,6 +949,10 @@ export default function ActionNeededCard({
                 e.stopPropagation();
                 handleJump();
               }}
+              className={cn(
+                hoverJumpButton &&
+                  "sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus:opacity-100 transition-opacity",
+              )}
             >
               Jump
               {!compact && <ArrowUpRight className="h-3 w-3 ml-0.5" />}
@@ -949,7 +1109,7 @@ export default function ActionNeededCard({
           )}
 
           {snoozeSessionId && typeof snoozeSession === "function" && (
-            <div ref={snoozeRef} className="relative">
+            <div ref={snoozeRef} className="relative group/snooze">
               <Button
                 type="button"
                 size="xs"
@@ -970,6 +1130,14 @@ export default function ActionNeededCard({
                   <Clock className="h-3.5 w-3.5" />
                 )}
               </Button>
+              {!snoozeOpen && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-popover px-1.5 py-0.5 text-[10px] font-medium text-popover-foreground border border-border shadow-md opacity-0 group-hover/snooze:opacity-100 group-focus-within/snooze:opacity-100 transition-opacity z-20"
+                >
+                  Snooze
+                </span>
+              )}
               {snoozeOpen &&
                 typeof document !== "undefined" &&
                 createPortal(
@@ -1067,27 +1235,35 @@ export default function ActionNeededCard({
           )}
 
           {(notifPayload || onDismissItem) && (
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              disabled={isBusy}
-              aria-label={`Dismiss ${notifPayload?.title ?? item.title}`}
-              title="Dismiss / Archive"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleDismissCard();
-              }}
-              className="px-1.5 text-muted-foreground hover:text-foreground"
-            >
-              {busyAction === "dismiss" ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : notifPayload ? (
-                <X className="h-3.5 w-3.5" />
-              ) : (
-                <Archive className="h-3.5 w-3.5" />
-              )}
-            </Button>
+            <div className="relative group/dismiss">
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={isBusy}
+                aria-label={`Dismiss ${notifPayload?.title ?? item.title}`}
+                title={notifPayload ? "Dismiss" : "Archive / Dismiss"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleDismissCard();
+                }}
+                className="px-1.5 text-muted-foreground hover:text-foreground"
+              >
+                {busyAction === "dismiss" ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : notifPayload ? (
+                  <X className="h-3.5 w-3.5" />
+                ) : (
+                  <Archive className="h-3.5 w-3.5" />
+                )}
+              </Button>
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-7 right-0 whitespace-nowrap rounded bg-popover px-1.5 py-0.5 text-[10px] font-medium text-popover-foreground border border-border shadow-md opacity-0 group-hover/dismiss:opacity-100 group-focus-within/dismiss:opacity-100 transition-opacity z-20"
+              >
+                {notifPayload ? "Dismiss" : "Archive"}
+              </span>
+            </div>
           )}
         </div>
       </div>
@@ -1133,70 +1309,103 @@ export default function ActionNeededCard({
           className="space-y-2"
           onClick={(e) => e.stopPropagation()}
         >
-          {parsedQuestions.prompts.length > 0 && (
-            <div className="text-xs text-foreground/90 space-y-1">
-              {parsedQuestions.prompts.slice(0, 2).map((line, idx) => (
-                <p key={idx} className="line-clamp-3">
-                  {line}
-                </p>
-              ))}
-            </div>
-          )}
-          {parsedQuestions.options.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {parsedQuestions.options.slice(0, 5).map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() =>
-                    void runAction("answer_option", async () => {
-                      await answerSessionQuestion(
-                        questionPayload.sessionId,
-                        opt.value,
-                      );
-                    })
-                  }
-                  className="px-2 py-0.5 rounded-md border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          )}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const answer = inlineInput.trim();
-              if (!answer) return;
-              void runAction("answer", async () => {
-                await answerSessionQuestion(questionPayload.sessionId, answer);
-                setInlineInput("");
-              });
-            }}
-            className="flex items-center gap-1.5"
-          >
-            <Input
-              data-action-inline-input="true"
-              value={inlineInput}
-              onChange={(e) => setInlineInput(e.target.value)}
-              placeholder="Type your answer..."
-              aria-label={`Answer question for ${item.sessionTitle ?? item.title}`}
-              className="h-7 text-xs flex-1"
-            />
-            <Button
-              type="submit"
-              size="xs"
-              disabled={isBusy || !inlineInput.trim()}
+          {parsedQuestions.questionCount > 1 ? (
+            <div
+              data-testid={`multi-question-summary-${item.id}`}
+              className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 text-xs"
             >
-              {busyAction === "answer" ? (
-                <Loader2 className="h-3 w-3 animate-spin mr-1" />
-              ) : (
-                <Send className="h-3 w-3 mr-1" />
+              <span className="text-muted-foreground">
+                {parsedQuestions.questionCount} questions waiting for answers
+              </span>
+              {canJump && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={handleJump}
+                >
+                  Answer in chat
+                  <ArrowUpRight className="h-3 w-3 ml-0.5" />
+                </Button>
               )}
-              Answer
-            </Button>
-          </form>
+            </div>
+          ) : (
+            <>
+              {visibleQuestionPrompts.length > 0 && (
+                <div className="text-xs text-foreground/90 space-y-1">
+                  {visibleQuestionPrompts.slice(0, 2).map((line, idx) => (
+                    <p key={idx} className="line-clamp-3">
+                      {line}
+                    </p>
+                  ))}
+                </div>
+              )}
+              {parsedQuestions.options.length > 0 && (
+                <div
+                  data-testid={`question-option-chips-${item.id}`}
+                  className="flex flex-wrap gap-1.5"
+                >
+                  {parsedQuestions.options.slice(0, 6).map((opt) => (
+                    <button
+                      key={`${opt.value}:${opt.label}`}
+                      type="button"
+                      disabled={isBusy}
+                      title={opt.title ?? opt.label}
+                      onClick={() =>
+                        void runAction("answer_option", async () => {
+                          await answerSessionQuestion(
+                            questionPayload.sessionId,
+                            opt.value,
+                          );
+                        })
+                      }
+                      className={cn(
+                        "px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 max-w-full truncate text-left",
+                        opt.recommended
+                          ? "border-primary/45 bg-primary/15 hover:bg-primary/25 text-primary"
+                          : "border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 text-sky-400",
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const answer = inlineInput.trim();
+                  if (!answer) return;
+                  void runAction("answer", async () => {
+                    await answerSessionQuestion(questionPayload.sessionId, answer);
+                    setInlineInput("");
+                  });
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <Input
+                  data-action-inline-input="true"
+                  value={inlineInput}
+                  onChange={(e) => setInlineInput(e.target.value)}
+                  placeholder="Type your answer..."
+                  aria-label={`Answer question for ${item.sessionTitle ?? item.title}`}
+                  className="h-7 text-xs flex-1"
+                />
+                <Button
+                  type="submit"
+                  size="xs"
+                  disabled={isBusy || !inlineInput.trim()}
+                >
+                  {busyAction === "answer" ? (
+                    <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                  ) : (
+                    <Send className="h-3 w-3 mr-1" />
+                  )}
+                  Answer
+                </Button>
+              </form>
+            </>
+          )}
         </div>
       )}
 

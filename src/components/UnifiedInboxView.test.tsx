@@ -679,28 +679,8 @@ describe("UnifiedInboxView", () => {
     }
   });
 
-  it("invalidates conversation preview cache on Refresh and syncs external dismissedActionIds", async () => {
+  it("refreshes summary on Refresh and syncs external dismissedActionIds", async () => {
     const user = userEvent.setup();
-    vi.mocked(api.listMessagesForSession)
-      .mockResolvedValueOnce([
-        {
-          id: "m-old",
-          session_id: "s-perm",
-          role: "assistant",
-          content: "Old message",
-          created_at: "2026-01-03T11:59:00Z",
-        },
-      ])
-      .mockResolvedValueOnce([
-        {
-          id: "m-new",
-          session_id: "s-perm",
-          role: "assistant",
-          content: "Fresh message after refresh",
-          created_at: "2026-01-03T12:01:00Z",
-        },
-      ]);
-
     render(
       <UnifiedInboxView
         projects={sampleProjects}
@@ -708,13 +688,17 @@ describe("UnifiedInboxView", () => {
       />,
     );
 
-    expect(await screen.findByText("Old message")).toBeInTheDocument();
+    await screen.findByTestId("inbox-action-list");
+    expect(screen.queryByTestId("inbox-context-preview")).not.toBeInTheDocument();
 
-    // Clicking Refresh invalidates preview cache and fetches fresh messages
+    // Clicking Refresh re-fetches inbox summary
+    const callsBefore = vi.mocked(api.getInboxSummary).mock.calls.length;
     await user.click(screen.getByRole("button", { name: "Refresh Inbox" }));
-    expect(
-      await screen.findByText("Fresh message after refresh"),
-    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(vi.mocked(api.getInboxSummary).mock.calls.length).toBeGreaterThan(
+        callsBefore,
+      );
+    });
 
     // External dismissal syncs immediately via subscribeDismissedActionItemIds
     await act(async () => {
@@ -746,5 +730,139 @@ describe("UnifiedInboxView", () => {
     expect(
       screen.getByRole("button", { name: /Dismiss all/i }),
     ).not.toBeDisabled();
+  });
+
+  it("handles multi-question vs single-question payloads cleanly in the single-column Inbox", async () => {
+    const user = userEvent.setup();
+    const onOpenSession = vi.fn();
+
+    const multiQuestionItem: ActionNeededItem = {
+      id: "question:s-quiz:m-10",
+      kind: "pending_question",
+      projectId: "p1",
+      projectName: "Quick Chat",
+      projectAccentColor: null,
+      sessionId: "s-quiz",
+      sessionTitle: "General Knowledge Quiz Questions",
+      title: "1. Geography: What is the capital city of Australia?",
+      subtitle: "Waiting for your answer",
+      createdAt: "2026-01-03T12:00:00Z",
+      payload: {
+        sessionId: "s-quiz",
+        messageId: "m-10",
+        questions: {
+          questions: [
+            {
+              question: "1. Geography: What is the capital city of Australia?",
+              options: ["Sydney", "Melbourne", "Canberra", "Brisbane"],
+            },
+            {
+              question: "2. Chemistry: What is the chemical symbol for gold?",
+              options: ["Ag", "Au", "Gd", "Go"],
+            },
+            {
+              question: "3. History: In what year did the Berlin Wall fall?",
+              options: ["1985", "1987", "1989", "1991"],
+            },
+          ],
+        },
+      },
+    };
+
+    const singleQuestionItem: ActionNeededItem = {
+      id: "question:s-single:m-11",
+      kind: "pending_question",
+      projectId: "p1",
+      projectName: "Helix",
+      projectAccentColor: null,
+      sessionId: "s-single",
+      sessionTitle: "Transport Decision",
+      title: "Which transport endpoint should worker sessions use?",
+      subtitle: "Waiting for your answer",
+      createdAt: "2026-01-03T11:55:00Z",
+      payload: {
+        sessionId: "s-single",
+        messageId: "m-11",
+        questions: {
+          questions: [
+            {
+              question: "Which transport endpoint should worker sessions use?",
+              options: [
+                {
+                  label: "(Recommended) Dedicated /api/worker/sessions/*",
+                  value: "dedicated",
+                },
+                {
+                  label: "Reuse /api/sessions/* with worker flag",
+                  value: "reuse",
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      ...sampleSummary,
+      actionNeededCount: 2,
+      actionNeeded: [multiQuestionItem, singleQuestionItem],
+    });
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={onOpenSession}
+      />,
+    );
+
+    await screen.findByTestId("inbox-action-list");
+    expect(screen.queryByTestId("inbox-context-preview")).not.toBeInTheDocument();
+
+    // Multi-question card: trims leading "1. " prefix, wraps title to 2 lines, shows quiet summary + Answer in chat, no mixed chips or inline input
+    const multiCard = screen.getByTestId("action-needed-card-question:s-quiz:m-10");
+    const multiTitle = within(multiCard).getByText(
+      "Geography: What is the capital city of Australia?",
+    );
+    expect(multiTitle.className).toContain("line-clamp-2");
+    expect(multiTitle.className).not.toContain("truncate");
+
+    expect(
+      within(multiCard).getByText("3 questions waiting for answers"),
+    ).toBeInTheDocument();
+    expect(
+      within(multiCard).queryByTestId("question-option-chips-question:s-quiz:m-10"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(multiCard).queryByPlaceholderText("Type your answer..."),
+    ).not.toBeInTheDocument();
+    // Keyboard hint omits "Reply" when a multi-question card is selected
+    const hints = screen.getByTestId("inbox-keyboard-hints");
+    expect(within(hints).queryByText("Reply")).not.toBeInTheDocument();
+
+    await user.click(
+      within(multiCard).getByRole("button", { name: /Answer in chat/i }),
+    );
+    expect(onOpenSession).toHaveBeenCalledWith("s-quiz", "p1");
+
+    // Single-question card: keeps inline option chips + text input
+    const singleCard = screen.getByTestId(
+      "action-needed-card-question:s-single:m-11",
+    );
+    expect(
+      within(singleCard).getByPlaceholderText("Type your answer..."),
+    ).toBeInTheDocument();
+    const chips = within(singleCard).getByTestId(
+      "question-option-chips-question:s-single:m-11",
+    );
+    await user.click(
+      within(chips).getByRole("button", {
+        name: /\(Recommended\) Dedicated/i,
+      }),
+    );
+    expect(api.answerSessionQuestion).toHaveBeenCalledWith(
+      "s-single",
+      "dedicated",
+    );
   });
 });

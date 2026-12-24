@@ -153,18 +153,27 @@ export interface PendingPermissionActionPayload {
   eventPayload?: PermissionRequestEvent | Record<string, unknown> | null;
 }
 
+export type PendingQuestionEntry =
+  | string
+  | {
+      question?: string;
+      header?: string;
+      options?: Array<string | { label?: string; value?: string; description?: string }>;
+      multiSelect?: boolean;
+    };
+
 export interface PendingQuestionActionPayload {
   sessionId: string;
   messageId: string;
-  questions: Array<
-    | string
+  questions:
+    | PendingQuestionEntry[]
     | {
+        questions?: PendingQuestionEntry[];
         question?: string;
         header?: string;
         options?: Array<string | { label?: string; value?: string; description?: string }>;
         multiSelect?: boolean;
-      }
-  >;
+      };
 }
 
 export interface TeamworkBlockedActionPayload {

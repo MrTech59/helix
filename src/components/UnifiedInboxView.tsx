@@ -12,7 +12,6 @@ import {
   Clock,
   Inbox,
   Loader2,
-  MessageSquare,
   RefreshCw,
   Send,
   Trash2,
@@ -22,7 +21,6 @@ import {
   dismissAllNotifications,
   dismissNotification,
   getInboxSummary,
-  listMessagesForSession,
   listNotifications,
   markAllNotificationsRead,
   markNotificationRead,
@@ -37,9 +35,9 @@ import type {
   ActionNeededItem,
   AgentNotificationActionPayload,
   InboxSummary,
-  Message,
   Notification,
   PendingPermissionActionPayload,
+  PendingQuestionActionPayload,
   Project,
   Session,
   TaskNeedsReviewActionPayload,
@@ -48,6 +46,7 @@ import type {
 import { cn } from "../lib/utils";
 import ActionNeededCard, {
   canQuickApproveActionNeededItem,
+  countPendingQuestions,
   loadDismissedActionItemIds,
   pruneDismissedActionItemIds,
   quickApproveActionNeededItem,
@@ -149,10 +148,6 @@ export default function UnifiedInboxView({
   const [dismissedActionIds, setDismissedActionIds] = useState<Set<string>>(
     () => loadDismissedActionItemIds(),
   );
-  const [previewMessages, setPreviewMessages] = useState<Message[]>([]);
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const [previewVersion, setPreviewVersion] = useState(0);
-  const previewCacheRef = useRef<Map<string, Message[]>>(new Map());
   const loadSeqRef = useRef(0);
   const isMountedRef = useRef(true);
   const keyboardActionBusyRef = useRef(false);
@@ -213,8 +208,6 @@ export default function UnifiedInboxView({
     const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
-    previewCacheRef.current.clear();
-    setPreviewVersion((v) => v + 1);
     try {
       const [nextSummary, nextNotifications] = await Promise.all([
         typeof getInboxSummary === "function"
@@ -379,66 +372,18 @@ export default function UnifiedInboxView({
 
   const selectedActionItem = filteredActionItems[selectedIndex] ?? null;
 
-  const selectedPreviewSessionId = useMemo(() => {
-    if (!selectedActionItem) return null;
-    if (selectedActionItem.kind === "teamwork_blocked") {
-      const p = selectedActionItem.payload as TeamworkBlockedActionPayload;
-      return p.workerSessionId || p.sessionId || selectedActionItem.sessionId;
-    }
-    if (selectedActionItem.kind === "task_needs_review") {
-      const p = selectedActionItem.payload as TaskNeedsReviewActionPayload;
-      return p.sessionId || selectedActionItem.sessionId;
-    }
-    return selectedActionItem.sessionId;
-  }, [selectedActionItem]);
-
   const canQuickApproveSelected =
     canQuickApproveActionNeededItem(selectedActionItem);
 
   const canInlineReplySelected = Boolean(
     selectedActionItem &&
-      (selectedActionItem.kind === "pending_question" ||
+      ((selectedActionItem.kind === "pending_question" &&
+        countPendingQuestions(
+          selectedActionItem.payload as PendingQuestionActionPayload,
+        ) <= 1) ||
         (selectedActionItem.kind === "agent_notification" &&
           Boolean(selectedActionItem.sessionId))),
   );
-
-  useEffect(() => {
-    if (activeTab !== "action_needed" || !selectedPreviewSessionId) {
-      setPreviewMessages([]);
-      setPreviewLoading(false);
-      return;
-    }
-    const cached = previewCacheRef.current.get(selectedPreviewSessionId);
-    if (cached) {
-      setPreviewMessages(cached);
-      setPreviewLoading(false);
-      return;
-    }
-    if (typeof listMessagesForSession !== "function") {
-      setPreviewMessages([]);
-      return;
-    }
-    let active = true;
-    setPreviewLoading(true);
-    void listMessagesForSession(selectedPreviewSessionId)
-      .then((msgs) => {
-        if (!active) return;
-        const recent = (Array.isArray(msgs) ? msgs : [])
-          .filter((m) => m.role === "user" || m.role === "assistant")
-          .slice(-6);
-        previewCacheRef.current.set(selectedPreviewSessionId, recent);
-        setPreviewMessages(recent);
-      })
-      .catch(() => {
-        if (active) setPreviewMessages([]);
-      })
-      .finally(() => {
-        if (active) setPreviewLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [activeTab, selectedPreviewSessionId, previewVersion]);
 
   const jumpToActionItem = useCallback(
     (item: ActionNeededItem) => {
@@ -794,14 +739,19 @@ export default function UnifiedInboxView({
 
       {/* Filter Toolbar (aligned with main content container) */}
       <div className="border-b border-border/60 bg-card/20 shrink-0">
-        <div className="px-5 py-2.5 max-w-6xl mx-auto w-full flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="px-5 py-2.5 max-w-3xl mx-auto w-full flex flex-wrap items-center justify-between gap-2">
+          <div
+            className={cn(
+              "flex flex-wrap items-center gap-2",
+              activeTab === "action_needed" && "w-full justify-between",
+            )}
+          >
             <Input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Filter inbox..."
               aria-label="Filter inbox"
-              className="h-7 w-52 text-xs"
+              className="h-7 w-52 sm:w-64 text-xs"
             />
             <div className="w-44">
               <SearchableConfigSelect
@@ -877,7 +827,7 @@ export default function UnifiedInboxView({
 
       <OverlayScrollArea
         className="flex-1 min-h-0"
-        contentClassName="p-5 space-y-4 max-w-6xl mx-auto w-full"
+        contentClassName="p-5 space-y-4 max-w-3xl mx-auto w-full"
       >
         {activeTab === "action_needed" ? (
           <>
@@ -949,110 +899,34 @@ export default function UnifiedInboxView({
                 )}
               </div>
             ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-4 items-start">
-                <div
-                  data-testid="inbox-action-list"
-                  className="space-y-2.5 min-w-0"
-                >
-                  {filteredActionItems.map((item, idx) => {
-                    const resolvedOrigin =
-                      getOriginPlatform(item) ??
-                      (item.sessionId
-                        ? sessionOriginById.get(item.sessionId) ?? null
-                        : null);
-                    return (
-                      <ActionNeededCard
-                        key={item.id}
-                        item={item}
-                        originPlatform={resolvedOrigin}
-                        selected={idx === selectedIndex}
-                        onSelect={() => setSelectedIndex(idx)}
-                        onOpenSession={onOpenSession}
-                        onOpenTaskReview={(_taskId, pid) =>
-                          onOpenMissionControlTaskQueue?.(pid)
-                        }
-                        onDismissItem={handleDismissActionItem}
-                        onResolved={loadInbox}
-                        onError={setError}
-                      />
-                    );
-                  })}
-                </div>
-
-                {/* Right-hand Context Preview Pane on wide screens */}
-                <aside
-                  data-testid="inbox-context-preview"
-                  aria-label="Conversation context preview"
-                  className="hidden lg:flex flex-col rounded-xl border border-border/70 bg-card/40 overflow-hidden sticky top-0 max-h-[calc(100vh-220px)]"
-                >
-                  <div className="px-3.5 py-2.5 border-b border-border/60 flex items-center justify-between gap-2 bg-card/60">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                        <MessageSquare className="h-3.5 w-3.5 text-primary shrink-0" />
-                        <span className="truncate">
-                          {selectedActionItem?.sessionTitle ||
-                            selectedActionItem?.title ||
-                            "Conversation Context"}
-                        </span>
-                      </div>
-                      {selectedActionItem?.projectName && (
-                        <div className="text-[11px] text-muted-foreground truncate">
-                          {selectedActionItem.projectName}
-                        </div>
-                      )}
-                    </div>
-                    {selectedActionItem && selectedPreviewSessionId && (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        onClick={() => jumpToActionItem(selectedActionItem)}
-                      >
-                        Jump
-                        <ArrowUpRight className="h-3 w-3 ml-0.5" />
-                      </Button>
-                    )}
-                  </div>
-
-                  <div className="p-3 space-y-2 overflow-y-auto flex-1 min-h-[160px]">
-                    {!selectedPreviewSessionId ? (
-                      <p className="text-xs text-muted-foreground py-6 text-center">
-                        Select an item linked to a chat session to preview recent messages.
-                      </p>
-                    ) : previewLoading ? (
-                      <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        <span>Loading recent messages…</span>
-                      </div>
-                    ) : previewMessages.length === 0 ? (
-                      <p className="text-xs text-muted-foreground py-6 text-center">
-                        No recent messages in this session yet.
-                      </p>
-                    ) : (
-                      previewMessages.map((msg) => (
-                        <div
-                          key={msg.id}
-                          className={cn(
-                            "rounded-lg px-2.5 py-2 text-xs space-y-0.5 border",
-                            msg.role === "user"
-                              ? "bg-primary/10 border-primary/20 ml-4"
-                              : "bg-muted/40 border-border/60 mr-2",
-                          )}
-                        >
-                          <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-muted-foreground">
-                            <span>
-                              {msg.role === "user" ? "You" : "Agent"}
-                            </span>
-                            <span>{formatRelativeTime(msg.created_at)}</span>
-                          </div>
-                          <p className="text-[11px] text-foreground/90 whitespace-pre-wrap line-clamp-5 break-words">
-                            {msg.content}
-                          </p>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </aside>
+              <div
+                data-testid="inbox-action-list"
+                className="space-y-2.5 min-w-0"
+              >
+                {filteredActionItems.map((item, idx) => {
+                  const resolvedOrigin =
+                    getOriginPlatform(item) ??
+                    (item.sessionId
+                      ? sessionOriginById.get(item.sessionId) ?? null
+                      : null);
+                  return (
+                    <ActionNeededCard
+                      key={item.id}
+                      item={item}
+                      originPlatform={resolvedOrigin}
+                      selected={idx === selectedIndex}
+                      hoverJumpButton
+                      onSelect={() => setSelectedIndex(idx)}
+                      onOpenSession={onOpenSession}
+                      onOpenTaskReview={(_taskId, pid) =>
+                        onOpenMissionControlTaskQueue?.(pid)
+                      }
+                      onDismissItem={handleDismissActionItem}
+                      onResolved={loadInbox}
+                      onError={setError}
+                    />
+                  );
+                })}
               </div>
             )}
 
