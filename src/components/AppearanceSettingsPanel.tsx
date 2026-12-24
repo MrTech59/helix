@@ -894,7 +894,7 @@ export default function AppearanceSettingsPanel({
           <div className="rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive">
             {importError}
           </div>
-        )
+        )}
 
         {visibleCustomThemes.length === 0 ? (
           <div className="rounded-md border border-dashed border-border/80 bg-muted/20 px-4 py-4 text-center space-y-2">
@@ -1172,7 +1172,7 @@ export default function AppearanceSettingsPanel({
         importPreview.length > 0 &&
         createPortal(
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center"
+            className="fixed inset-0 z-[60] flex items-center justify-center"
             role="dialog"
             aria-modal="true"
             aria-label="Import custom themes"
