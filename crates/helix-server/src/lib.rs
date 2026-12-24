@@ -2601,6 +2601,26 @@ async fn dispatch_command_core(
             let res = service::list_directory_workspace_files(&dir, q.as_deref());
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "list_session_workspace_directory" => {
+            let res = service::list_session_workspace_directory_with_manager(
+                db,
+                acp,
+                str_arg(args, "sessionId")?,
+                opt_str_arg(args, "path"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_directory_workspace_entries" => {
+            let dir = str_arg(args, "dir")?;
+            let rel = opt_str_arg(args, "path");
+            let res = tokio::task::spawn_blocking(move || {
+                service::list_workspace_directory_entries(&dir, rel.as_deref())
+            })
+            .await
+            .map_err(|e| format!("Failed to list workspace directory: {}", e))??;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "list_session_remote_directory" => {
             let res = service::list_session_remote_directory_with_manager(
                 db,

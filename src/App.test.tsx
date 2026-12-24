@@ -291,6 +291,7 @@ vi.mock("./api", () => ({
   sessionSupportsImages: vi.fn(),
   probeAgentConfigOptions: vi.fn(),
   cancelPrompt: vi.fn(),
+  listSessionWorkspaceDirectory: vi.fn().mockResolvedValue([]),
   listSessionWorkspaceFiles: vi.fn(),
   readSessionWorkspaceFile: vi.fn(),
   sendPrompt: vi.fn(),

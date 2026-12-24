@@ -132,6 +132,7 @@ vi.mock("../api", () => ({
   probeAgentConfigOptions: vi.fn().mockResolvedValue([]),
   pushSessionGitBranch: vi.fn(),
   listSessionAvailableCommands: vi.fn(),
+  listSessionWorkspaceDirectory: vi.fn().mockResolvedValue([]),
   listSessionWorkspaceFiles: vi.fn(),
   readSessionWorkspaceFile: vi.fn(),
   readSubagentActivity: vi.fn(),
@@ -4222,6 +4223,15 @@ describe("SessionView", () => {
 
   it("opens side panel on launcher with no pre-loaded tabs, adds tabs via +, and closes tabs", async () => {
     const user = userEvent.setup();
+    vi.mocked(api.listSessionWorkspaceDirectory).mockResolvedValue([
+      {
+        name: "README.md",
+        path: "README.md",
+        isDir: false,
+        isSymlink: false,
+        isIgnored: false,
+      },
+    ]);
     vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValue(["README.md"]);
 
     render(<SessionView session={baseSession} onBack={vi.fn()} />);

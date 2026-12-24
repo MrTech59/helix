@@ -110,6 +110,7 @@ vi.mock("../api", () => ({
   listRemoteDelegations: vi.fn().mockResolvedValue([]),
   listSessionAvailableCommands: vi.fn().mockResolvedValue([]),
   listSessionSourceControlLinks: vi.fn().mockResolvedValue([]),
+  listSessionWorkspaceDirectory: vi.fn().mockResolvedValue([]),
   listSessionWorkspaceFiles: vi.fn().mockResolvedValue([]),
   listTeamPresets: vi.fn().mockResolvedValue([]),
   listTeamworkRunsForSession: vi.fn().mockResolvedValue([]),

@@ -2575,6 +2575,17 @@ pub async fn list_session_workspace_files(
 }
 
 #[tauri::command]
+pub async fn list_session_workspace_directory(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    path: Option<String>,
+) -> Result<Vec<helix_core::service::WorkspaceDirectoryEntry>, String> {
+    service::list_session_workspace_directory_with_manager(&db, &acp_manager, session_id, path)
+        .await
+}
+
+#[tauri::command]
 pub async fn list_session_remote_directory(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,

@@ -1145,6 +1145,14 @@ export interface WorkspaceFileContent {
   mimeType?: string;
 }
 
+export interface WorkspaceDirectoryEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  isSymlink: boolean;
+  isIgnored: boolean;
+}
+
 export interface SessionRemoteDirectoryEntry {
   name: string;
   path: string;

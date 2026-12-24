@@ -642,6 +642,7 @@ pub fn run() {
             commands::delete_permission_rule,
             commands::cancel_prompt,
             commands::list_session_workspace_files,
+            commands::list_session_workspace_directory,
             commands::list_session_remote_directory,
             commands::read_session_workspace_file,
             commands::reveal_session_workspace_file,

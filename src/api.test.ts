@@ -250,6 +250,12 @@ describe("api Tauri invoke wrappers", () => {
       query: "App",
     });
 
+    await api.listSessionWorkspaceDirectory("s1", "src");
+    expect(mockedInvoke).toHaveBeenCalledWith("list_session_workspace_directory", {
+      sessionId: "s1",
+      path: "src",
+    });
+
     await api.listSessionRemoteDirectory("s1", "/home/justim");
     expect(mockedInvoke).toHaveBeenCalledWith("list_session_remote_directory", {
       sessionId: "s1",

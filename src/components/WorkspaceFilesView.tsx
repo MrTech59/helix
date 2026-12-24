@@ -20,6 +20,7 @@ import {
   FolderOpen,
   Home,
   Image as ImageIcon,
+  Link2,
   Loader2,
   MoreVertical,
   Music,
@@ -32,6 +33,7 @@ import {
 } from "lucide-react";
 import {
   listSessionRemoteDirectory,
+  listSessionWorkspaceDirectory,
   listSessionWorkspaceFiles,
   openExternalBrowserUrl,
   openFileInDefaultApp,
@@ -43,6 +45,7 @@ import { copyImageToClipboard } from "../utils/clipboardImage";
 import { startWorkspaceFileDownload } from "../utils/fileDownloads";
 import type {
   SessionRemoteDirectoryEntry,
+  WorkspaceDirectoryEntry,
   WorkspaceFileContent,
 } from "../types";
 import { cn } from "../lib/utils";
@@ -55,66 +58,6 @@ import MarkdownMessage from "./MarkdownMessage";
 import WorkspaceMediaPlayer from "./WorkspaceMediaPlayer";
 import { subscribeWorkerStreamStore } from "./teamwork/workerStreamStore";
 import { getWorkerKindStyle } from "./SessionWorkerPill";
-
-interface TreeNode {
-  name: string;
-  path: string;
-  isDir: boolean;
-  children: TreeNode[];
-}
-
-function buildFileTree(paths: string[]): TreeNode[] {
-  const root: TreeNode[] = [];
-  const dirMap = new Map<string, TreeNode>();
-
-  for (const rawPath of paths) {
-    const clean = rawPath.replace(/\\/g, "/").replace(/^\/+/, "");
-    if (!clean) continue;
-    const parts = clean.split("/");
-    let currentChildren = root;
-    let accum = "";
-
-    for (let i = 0; i < parts.length; i += 1) {
-      const part = parts[i];
-      accum = accum ? `${accum}/${part}` : part;
-      const isFile = i === parts.length - 1;
-
-      if (isFile) {
-        currentChildren.push({
-          name: part,
-          path: clean,
-          isDir: false,
-          children: [],
-        });
-      } else {
-        let dirNode = dirMap.get(accum);
-        if (!dirNode) {
-          dirNode = {
-            name: part,
-            path: accum,
-            isDir: true,
-            children: [],
-          };
-          dirMap.set(accum, dirNode);
-          currentChildren.push(dirNode);
-        }
-        currentChildren = dirNode.children;
-      }
-    }
-  }
-
-  const sortNodes = (nodes: TreeNode[]) => {
-    nodes.sort((a, b) => {
-      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-      return a.name.localeCompare(b.name);
-    });
-    for (const n of nodes) {
-      if (n.isDir) sortNodes(n.children);
-    }
-  };
-  sortNodes(root);
-  return root;
-}
 
 type PreviewKind = "markdown" | "svg" | "html" | "json" | "csv" | null;
 
@@ -411,7 +354,13 @@ export default function WorkspaceFilesView({
   const [browseMode, setBrowseMode] = useState<"remote" | "local">(
     isRemoteHermes ? "remote" : "local",
   );
-  const [files, setFiles] = useState<string[]>([]);
+  const [dirEntriesByPath, setDirEntriesByPath] = useState<
+    Record<string, WorkspaceDirectoryEntry[]>
+  >({});
+  const [loadingDirs, setLoadingDirs] = useState<Record<string, boolean>>({});
+  const [dirErrors, setDirErrors] = useState<Record<string, string>>({});
+  const [searchResults, setSearchResults] = useState<string[]>([]);
+  const [loadingSearch, setLoadingSearch] = useState(false);
   const [remotePath, setRemotePath] = useState<string | null>(null);
   const [remotePathInput, setRemotePathInput] = useState("");
   const [remoteParentPath, setRemoteParentPath] = useState<string | null>(null);
@@ -423,6 +372,8 @@ export default function WorkspaceFilesView({
   const [listError, setListError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
+  const expandedDirsRef = useRef<Record<string, boolean>>({});
+  const searchReqIdRef = useRef(0);
   const [openTabs, setOpenTabs] = useState<OpenFileTab[]>([]);
   const [activeTab, setActiveTab] = useState<string>("__files__");
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
@@ -463,29 +414,100 @@ export default function WorkspaceFilesView({
   const effectiveRemoteMode = isRemoteHermes && browseMode === "remote";
 
   useEffect(() => {
+    expandedDirsRef.current = expandedDirs;
+  }, [expandedDirs]);
+
+  useEffect(() => {
     setBrowseMode(isRemoteHermes ? "remote" : "local");
+    setDirEntriesByPath({});
+    setLoadingDirs({});
+    setDirErrors({});
+    setExpandedDirs({});
+    setSearchResults([]);
     setRemotePath(null);
     setRemotePathInput("");
     setRemoteParentPath(null);
     setRemoteDefaultPath(null);
     setRemoteEntries([]);
     setListError(null);
-  }, [sessionId, isRemoteHermes]);
+  }, [sessionId, isRemoteHermes, workspaceDir]);
+
+  const loadDirectory = useCallback(
+    async (dirPath: string, opts?: { silent?: boolean }) => {
+      const isRoot = dirPath === "";
+      if (isRoot) {
+        if (!opts?.silent) setLoadingList(true);
+        setListError(null);
+      } else {
+        if (!opts?.silent) {
+          setLoadingDirs((prev) => ({ ...prev, [dirPath]: true }));
+        }
+        setDirErrors((prev) => {
+          if (!(dirPath in prev)) return prev;
+          const next = { ...prev };
+          delete next[dirPath];
+          return next;
+        });
+      }
+      try {
+        const entries = await listSessionWorkspaceDirectory(
+          sessionId,
+          isRoot ? undefined : dirPath,
+        );
+        setDirEntriesByPath((prev) => ({
+          ...prev,
+          [dirPath]: Array.isArray(entries) ? entries : [],
+        }));
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : String(err || "Failed to list files");
+        if (isRoot) {
+          setListError(msg);
+        } else {
+          setDirErrors((prev) => ({ ...prev, [dirPath]: msg }));
+        }
+      } finally {
+        if (isRoot) {
+          if (!opts?.silent) setLoadingList(false);
+        } else {
+          if (!opts?.silent) {
+            setLoadingDirs((prev) => {
+              if (!prev[dirPath]) return prev;
+              const next = { ...prev };
+              delete next[dirPath];
+              return next;
+            });
+          }
+        }
+      }
+    },
+    [sessionId],
+  );
 
   const loadFiles = useCallback(async () => {
-    setLoadingList(true);
-    setListError(null);
-    try {
-      const list = await listSessionWorkspaceFiles(sessionId);
-      setFiles(Array.isArray(list) ? list : []);
-    } catch (err) {
-      setListError(
-        err instanceof Error ? err.message : String(err || "Failed to list files"),
-      );
-    } finally {
-      setLoadingList(false);
-    }
-  }, [sessionId]);
+    const openPaths = Object.entries(expandedDirsRef.current)
+      .filter(([, isOpen]) => isOpen)
+      .map(([path]) => path);
+    await Promise.all([
+      loadDirectory(""),
+      ...openPaths.map((p) => loadDirectory(p, { silent: true })),
+    ]);
+  }, [loadDirectory]);
+
+  const toggleDir = useCallback(
+    (dirPath: string) => {
+      const wasOpen = Boolean(expandedDirsRef.current[dirPath]);
+      const nextOpen = !wasOpen;
+      setExpandedDirs((prev) => ({
+        ...prev,
+        [dirPath]: nextOpen,
+      }));
+      if (nextOpen && (dirEntriesByPath[dirPath] === undefined || dirErrors[dirPath])) {
+        void loadDirectory(dirPath);
+      }
+    },
+    [dirEntriesByPath, dirErrors, loadDirectory],
+  );
 
   const loadRemoteDirectory = useCallback(
     async (targetPath?: string | null) => {
@@ -764,11 +786,39 @@ export default function WorkspaceFilesView({
     }, 0);
   }, []);
 
-  const filteredFiles = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return files;
-    return files.filter((f) => f.toLowerCase().includes(q));
-  }, [files, searchQuery]);
+  useEffect(() => {
+    if (effectiveRemoteMode) {
+      setSearchResults([]);
+      setLoadingSearch(false);
+      return;
+    }
+    const q = searchQuery.trim();
+    if (!q) {
+      setSearchResults([]);
+      setLoadingSearch(false);
+      return;
+    }
+    const reqId = ++searchReqIdRef.current;
+    setLoadingSearch(true);
+    const timer = setTimeout(() => {
+      void listSessionWorkspaceFiles(sessionId, q)
+        .then((list) => {
+          if (searchReqIdRef.current !== reqId) return;
+          setSearchResults(Array.isArray(list) ? list : []);
+        })
+        .catch(() => {
+          if (searchReqIdRef.current !== reqId) return;
+          setSearchResults([]);
+        })
+        .finally(() => {
+          if (searchReqIdRef.current !== reqId) return;
+          setLoadingSearch(false);
+        });
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [effectiveRemoteMode, searchQuery, sessionId]);
+
+  const rootEntries = dirEntriesByPath[""] ?? [];
 
   const filteredRemoteEntries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -779,8 +829,6 @@ export default function WorkspaceFilesView({
         entry.path.toLowerCase().includes(q),
     );
   }, [remoteEntries, searchQuery]);
-
-  const tree = useMemo(() => buildFileTree(filteredFiles), [filteredFiles]);
 
   const activeFileTab =
     activeTab !== "__files__"
@@ -1033,25 +1081,34 @@ export default function WorkspaceFilesView({
     );
   };
 
-  const renderTreeNodes = (nodes: TreeNode[], depth = 0) =>
-    nodes.map((node) => {
-      if (node.isDir) {
-        const isOpen = Boolean(expandedDirs[node.path]);
+  const renderDirectoryEntries = (entries: WorkspaceDirectoryEntry[], depth = 0) =>
+    entries.map((entry) => {
+      if (entry.isDir) {
+        const isOpen = Boolean(expandedDirs[entry.path]);
+        const isLoadingDir = Boolean(loadingDirs[entry.path]);
+        const dirError = dirErrors[entry.path];
+        const children = dirEntriesByPath[entry.path];
+        const dirTitle = [
+          entry.path,
+          entry.isSymlink ? "symlink" : null,
+          entry.isIgnored ? "ignored by search" : null,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+
         return (
-          <div key={node.path}>
+          <div key={entry.path}>
             <button
               type="button"
-              onClick={() =>
-                setExpandedDirs((prev) => ({
-                  ...prev,
-                  [node.path]: !prev[node.path],
-                }))
-              }
+              title={dirTitle}
+              data-ignored={entry.isIgnored ? "true" : undefined}
+              data-symlink={entry.isSymlink ? "true" : undefined}
+              onClick={() => toggleDir(entry.path)}
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
                 setFileContextMenu({
-                  path: node.path,
+                  path: entry.path,
                   isDir: true,
                   inViewer: false,
                   x: Math.min(e.clientX, window.innerWidth - 210),
@@ -1059,37 +1116,89 @@ export default function WorkspaceFilesView({
                 });
               }}
               style={{ paddingLeft: `${8 + depth * 14}px` }}
-              className="w-full flex items-center gap-1.5 py-2 md:py-1 pr-2 rounded hover:bg-accent/60 text-left text-xs text-foreground"
+              className={cn(
+                "w-full flex items-center gap-1.5 py-2 md:py-1 pr-2 rounded hover:bg-accent/60 text-left text-xs",
+                entry.isIgnored
+                  ? "text-muted-foreground opacity-60 hover:opacity-90"
+                  : "text-foreground",
+              )}
             >
-              {isOpen ? (
+              {isLoadingDir ? (
+                <Loader2 className="h-3.5 w-3.5 text-muted-foreground shrink-0 animate-spin" />
+              ) : isOpen ? (
                 <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
               ) : (
                 <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
               )}
               {isOpen ? (
-                <FolderOpen className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                <FolderOpen
+                  className={cn(
+                    "h-3.5 w-3.5 shrink-0",
+                    entry.isIgnored ? "text-muted-foreground/80" : "text-amber-400",
+                  )}
+                />
               ) : (
-                <Folder className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                <Folder
+                  className={cn(
+                    "h-3.5 w-3.5 shrink-0",
+                    entry.isIgnored ? "text-muted-foreground/80" : "text-amber-400",
+                  )}
+                />
               )}
-              <span className="truncate font-medium">{node.name}</span>
+              <span className="truncate font-medium">{entry.name}</span>
+              {entry.isSymlink && (
+                <Link2
+                  aria-label="Symlinked folder"
+                  className="h-3 w-3 text-muted-foreground/70 shrink-0"
+                />
+              )}
             </button>
-            {isOpen && renderTreeNodes(node.children, depth + 1)}
+            {isOpen && (
+              <>
+                {dirError && (
+                  <div
+                    style={{ paddingLeft: `${26 + (depth + 1) * 14}px` }}
+                    className="py-1 pr-2 text-[11px] text-destructive/80 truncate"
+                    title={dirError}
+                  >
+                    {dirError}
+                  </div>
+                )}
+                {!dirError &&
+                  children !== undefined &&
+                  children.length === 0 &&
+                  !isLoadingDir && (
+                    <div
+                      style={{ paddingLeft: `${26 + (depth + 1) * 14}px` }}
+                      className="py-1 pr-2 text-[11px] italic text-muted-foreground/60"
+                    >
+                      Empty folder
+                    </div>
+                  )}
+                {!dirError &&
+                  children !== undefined &&
+                  children.length > 0 &&
+                  renderDirectoryEntries(children, depth + 1)}
+              </>
+            )}
           </div>
         );
       }
 
-      const { Icon, colorClass } = getFileIconMeta(node.name);
+      const { Icon, colorClass } = getFileIconMeta(entry.name);
       return (
         <div
-          key={node.path}
+          key={entry.path}
           role="button"
           tabIndex={0}
-          onClick={() => void openFile(node.path)}
+          title={entry.isSymlink ? `${entry.path} · symlink` : entry.path}
+          data-symlink={entry.isSymlink ? "true" : undefined}
+          onClick={() => void openFile(entry.path)}
           onContextMenu={(e) => {
             e.preventDefault();
             e.stopPropagation();
             setFileContextMenu({
-              path: node.path,
+              path: entry.path,
               isDir: false,
               inViewer: false,
               x: Math.min(e.clientX, window.innerWidth - 210),
@@ -1099,15 +1208,21 @@ export default function WorkspaceFilesView({
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
-              void openFile(node.path);
+              void openFile(entry.path);
             }
           }}
           style={{ paddingLeft: `${26 + depth * 14}px` }}
           className="group w-full flex items-center gap-1.5 py-2 md:py-1 pr-2 rounded hover:bg-accent/60 text-left text-xs text-foreground/90 cursor-pointer"
         >
           <Icon className={cn("h-3.5 w-3.5 shrink-0", colorClass)} />
-          <span className="truncate">{node.name}</span>
-          {renderFileRowActions(node.path)}
+          <span className="truncate">{entry.name}</span>
+          {entry.isSymlink && (
+            <Link2
+              aria-label="Symlinked file"
+              className="h-3 w-3 text-muted-foreground/70 shrink-0"
+            />
+          )}
+          {renderFileRowActions(entry.path)}
         </div>
       );
     });
@@ -1471,15 +1586,20 @@ export default function WorkspaceFilesView({
               </>
             ) : (
               <>
-                {!loadingList && filteredFiles.length === 0 && !listError && (
-                  <div className="text-center text-muted-foreground text-xs py-10">
-                    {searchQuery.trim()
-                      ? "No matching workspace files."
-                      : "No files found in this workspace."}
-                  </div>
-                )}
-                {searchQuery.trim()
-                  ? filteredFiles.map((filePath) => {
+                {searchQuery.trim() ? (
+                  <>
+                    {loadingSearch && (
+                      <div className="flex items-center justify-center gap-1.5 text-muted-foreground text-xs py-6">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>Searching workspace...</span>
+                      </div>
+                    )}
+                    {!loadingSearch && searchResults.length === 0 && !listError && (
+                      <div className="text-center text-muted-foreground text-xs py-10">
+                        No matching workspace files.
+                      </div>
+                    )}
+                    {searchResults.map((filePath) => {
                       const { Icon, colorClass } = getFileIconMeta(filePath);
                       return (
                         <div
@@ -1511,8 +1631,18 @@ export default function WorkspaceFilesView({
                           {renderFileRowActions(filePath)}
                         </div>
                       );
-                    })
-                  : renderTreeNodes(tree)}
+                    })}
+                  </>
+                ) : (
+                  <>
+                    {!loadingList && rootEntries.length === 0 && !listError && (
+                      <div className="text-center text-muted-foreground text-xs py-10">
+                        No files found in this workspace.
+                      </div>
+                    )}
+                    {renderDirectoryEntries(rootEntries)}
+                  </>
+                )}
               </>
             )}
           </div>

@@ -2433,6 +2433,43 @@ pub async fn list_remote_session_workspace_files(
     .await
 }
 
+pub async fn list_remote_session_workspace_directory(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session: &Session,
+    relative_path: Option<String>,
+) -> Result<Vec<crate::service::WorkspaceDirectoryEntry>, String> {
+    let endpoint = resolve_endpoint_for_bound_session(db, acp_manager, session).await?;
+    if let Some(rsid) = session
+        .remote_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(entries) = peer_rpc_call::<Vec<crate::service::WorkspaceDirectoryEntry>>(
+            &endpoint,
+            "list_session_workspace_directory",
+            json!({ "sessionId": rsid, "path": relative_path }),
+        )
+        .await
+        {
+            return Ok(entries);
+        }
+    }
+    let dir = session
+        .remote_working_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Remote session has no remote_working_dir configured".to_string())?;
+    peer_rpc_call::<Vec<crate::service::WorkspaceDirectoryEntry>>(
+        &endpoint,
+        "list_directory_workspace_entries",
+        json!({ "dir": dir, "path": relative_path }),
+    )
+    .await
+}
+
 pub async fn list_remote_session_directory(
     db: &Db,
     acp_manager: &AcpSessionManager,

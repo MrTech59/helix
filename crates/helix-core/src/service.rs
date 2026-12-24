@@ -8985,27 +8985,151 @@ pub async fn cancel_agent_auth(
     acp_manager.auth_manager.cancel_flow(&flow_id, sink).await
 }
 
+/// Directories that are skipped during recursive workspace scans (e.g. search /
+/// @-mention autocomplete) and displayed dimmed in the lazy folder tree so they
+/// are still accessible on demand without slowing down initial scans.
+pub const IGNORED_WORKSPACE_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    "dist",
+    ".next",
+    "build",
+    "__pycache__",
+    ".venv",
+    "vendor",
+    ".turbo",
+    ".cache",
+];
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDirectoryEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub is_ignored: bool,
+}
+
+fn sanitize_workspace_relative_dir(relative_path: Option<&str>) -> Result<std::path::PathBuf, String> {
+    let raw = relative_path
+        .map(str::trim)
+        .unwrap_or("")
+        .replace('\\', "/");
+    let trimmed = raw.trim_matches('/');
+    if trimmed.is_empty() {
+        return Ok(std::path::PathBuf::new());
+    }
+    if raw.starts_with('/') || (trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':') {
+        return Err("Path is outside the workspace directory".to_string());
+    }
+    let mut clean = std::path::PathBuf::new();
+    for comp in std::path::Path::new(trimmed).components() {
+        match comp {
+            std::path::Component::Normal(part) => clean.push(part),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => {
+                return Err("Path is outside the workspace directory".to_string());
+            }
+        }
+    }
+    Ok(clean)
+}
+
+/// Lists only the immediate children (depth 1) of `working_dir` or a relative
+/// subdirectory within it. Follows symlinked directories/files (marking them
+/// with `is_symlink: true` while skipping broken symlinks) without recursing,
+/// so symlink loops cannot occur and large subdirectories do not slow down
+/// listing. Ignored build/VCS directories are included with `is_ignored: true`
+/// so the UI can render them dimmed and expand them only on demand.
+pub fn list_workspace_directory_entries(
+    working_dir: &str,
+    relative_path: Option<&str>,
+) -> Result<Vec<WorkspaceDirectoryEntry>, String> {
+    let root = std::path::PathBuf::from(working_dir);
+    if !root.is_dir() {
+        return Err(format!("Workspace directory does not exist: {}", working_dir));
+    }
+
+    let clean_rel = sanitize_workspace_relative_dir(relative_path)?;
+    let target_dir = if clean_rel.as_os_str().is_empty() {
+        root.clone()
+    } else {
+        root.join(&clean_rel)
+    };
+
+    let target_meta = std::fs::metadata(&target_dir)
+        .map_err(|e| format!("Failed to read directory: {}", e))?;
+    if !target_meta.is_dir() {
+        return Err("Requested path is not a directory".to_string());
+    }
+
+    let read_dir = std::fs::read_dir(&target_dir)
+        .map_err(|e| format!("Failed to list directory: {}", e))?;
+
+    let rel_prefix = if clean_rel.as_os_str().is_empty() {
+        String::new()
+    } else {
+        clean_rel.to_string_lossy().replace('\\', "/")
+    };
+
+    let mut entries = Vec::new();
+    for entry in read_dir.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.is_empty() {
+            continue;
+        }
+        let Ok(raw_ft) = entry.file_type() else {
+            continue;
+        };
+        let is_symlink = raw_ft.is_symlink();
+        let (is_dir, is_file) = if is_symlink {
+            match std::fs::metadata(entry.path()) {
+                Ok(meta) => (meta.is_dir(), meta.is_file()),
+                Err(_) => continue, // Skip broken symlinks
+            }
+        } else {
+            (raw_ft.is_dir(), raw_ft.is_file())
+        };
+
+        if !is_dir && !is_file {
+            continue;
+        }
+
+        let entry_rel_path = if rel_prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{}/{}", rel_prefix, name)
+        };
+        let is_ignored = is_dir && IGNORED_WORKSPACE_DIRS.contains(&name.as_str());
+
+        entries.push(WorkspaceDirectoryEntry {
+            name,
+            path: entry_rel_path,
+            is_dir,
+            is_symlink,
+            is_ignored,
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    Ok(entries)
+}
+
 pub fn list_workspace_files(
     working_dir: &str,
     query_str: Option<&str>,
     limit: usize,
 ) -> Vec<String> {
-    // Directories that are never listed by default: VCS metadata, build outputs,
-    // and dependency directories. These are large and noisy and are not useful in
-    // the workspace file browser or @-mention autocomplete. Dotfiles and hidden
-    // config directories (e.g. `.github`, `.env`) are still traversed.
-    const IGNORED_DIRS: &[&str] = &[
-        ".git",
-        "node_modules",
-        "target",
-        "dist",
-        ".next",
-        "build",
-        "__pycache__",
-        ".venv",
-    ];
-    const MAX_VISITED: usize = 2000;
-
     let root = std::path::PathBuf::from(working_dir);
     if !root.is_dir() {
         return Vec::new();
@@ -9014,20 +9138,25 @@ pub fn list_workspace_files(
     let needle = query_str
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
+    let max_visited: usize = if needle.is_some() { 10_000 } else { 2_000 };
 
-    let mut stack: Vec<std::path::PathBuf> = vec![root.clone()];
+    // Use breadth-first traversal so one large subfolder does not starve
+    // sibling top-level folders before hitting `limit` or `max_visited`.
+    let mut queue: std::collections::VecDeque<std::path::PathBuf> =
+        std::collections::VecDeque::from([root.clone()]);
     let mut results = Vec::new();
     let mut visited = 0usize;
 
-    while let Some(dir) = stack.pop() {
-        if results.len() >= limit || visited >= MAX_VISITED {
+    while let Some(dir) = queue.pop_front() {
+        if results.len() >= limit || visited >= max_visited {
             break;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
+        let mut subdirs = Vec::new();
         for entry in entries.flatten() {
-            if results.len() >= limit || visited >= MAX_VISITED {
+            if results.len() >= limit || visited >= max_visited {
                 break;
             }
             visited += 1;
@@ -9037,18 +9166,15 @@ pub fn list_workspace_files(
             };
             if file_type.is_dir() {
                 // file_type() does not follow symlinks, so symlinked directories
-                // are not traversed and traversal cannot loop.
+                // are not traversed recursively and traversal cannot loop.
                 let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                     continue;
                 };
-                if IGNORED_DIRS.contains(&name) {
+                if IGNORED_WORKSPACE_DIRS.contains(&name) {
                     continue;
                 }
-                stack.push(path);
+                subdirs.push(path);
             } else if file_type.is_file() {
-                // Only regular files are listed. Symlinks (to directories or
-                // broken) are intentionally excluded so they are not mistaken for
-                // readable files.
                 if let Ok(rel) = path.strip_prefix(&root) {
                     let rel_str = rel.to_string_lossy().replace('\\', "/");
                     let matches = match &needle {
@@ -9061,6 +9187,8 @@ pub fn list_workspace_files(
                 }
             }
         }
+        subdirs.sort();
+        queue.extend(subdirs);
     }
 
     results.sort();
@@ -9070,6 +9198,56 @@ pub fn list_workspace_files(
 
 pub fn list_directory_workspace_files(dir: &str, query_str: Option<&str>) -> Vec<String> {
     list_workspace_files(dir, query_str, 200)
+}
+
+pub async fn list_session_workspace_directory(
+    db: &Db,
+    session_id: String,
+    relative_path: Option<String>,
+) -> Result<Vec<WorkspaceDirectoryEntry>, String> {
+    let session = fetch_session(db, &session_id).await?;
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let agent_config = match session.agent_connection_id.as_deref() {
+        Some(aid) => fetch_agent_connection(db, aid)
+            .await
+            .map(|a| a.config)
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
+    tokio::task::spawn_blocking(move || {
+        list_workspace_directory_entries(&cwd, relative_path.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Failed to list workspace directory: {}", e))?
+}
+
+pub async fn list_session_workspace_directory_with_manager(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    relative_path: Option<String>,
+) -> Result<Vec<WorkspaceDirectoryEntry>, String> {
+    let session = fetch_session(db, &session_id).await?;
+    if session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
+        return crate::worker::remote_session::list_remote_session_workspace_directory(
+            db,
+            acp_manager,
+            &session,
+            relative_path,
+        )
+        .await;
+    }
+    list_session_workspace_directory(db, session_id, relative_path).await
 }
 
 pub async fn list_session_workspace_files(
@@ -10169,6 +10347,13 @@ pub fn resolve_workspace_path_at(
     let root = std::fs::canonicalize(working_dir)
         .map_err(|e| format!("Failed to resolve workspace directory: {}", e))?;
     let req_p = std::path::PathBuf::from(&norm_req);
+    let is_lexical_workspace_child = !req_p.is_absolute()
+        && req_p.components().all(|c| {
+            matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        });
     let mut candidate = if req_p.is_absolute() {
         req_p
     } else {
@@ -10205,6 +10390,7 @@ pub fn resolve_workspace_path_at(
         .map_err(|e| format!("Failed to resolve '{}': {}", norm_req, e))?;
 
     if !canonical.starts_with(&root)
+        && !is_lexical_workspace_child
         && !is_allowed_external_image_path(&canonical)
         && !is_allowed_teamwork_artifact_path(&canonical)
         && !is_allowed_agent_artifact_path(&canonical)
