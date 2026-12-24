@@ -9,6 +9,7 @@ import {
   AlertTriangle,
   Check,
   Copy,
+  Download,
   Monitor,
   Moon,
   Pencil,
@@ -53,6 +54,7 @@ import {
   type ThemePresetId,
 } from "../themes";
 import { cn } from "../lib/utils";
+import { exportCustomThemes } from "../api";
 import CustomThemeEditorModal from "./CustomThemeEditorModal";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -378,6 +380,7 @@ export default function AppearanceSettingsPanel({
   const [confirmDeleteId, setConfirmDeleteId] = useState<CustomThemeId | null>(
     null,
   );
+  const [exporting, setExporting] = useState(false);
   useEffect(() => {
     setPolarityChoice(null);
   }, [appearance.colorMode]);
@@ -516,6 +519,28 @@ export default function AppearanceSettingsPanel({
     onDeleteCustomTheme?.(theme.id);
   };
 
+  const handleExportThemes = async () => {
+    if (customThemes.length === 0) return;
+    setExporting(true);
+    try {
+      const result = await exportCustomThemes();
+      // eslint-disable-next-line no-console
+      console.info(
+        `Exported ${customThemes.length} custom theme(s) to ${result.saved_path}`,
+      );
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error("Failed to export custom themes", err);
+      alert(
+        `Failed to export custom themes: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div className="space-y-3">
       {/* 1. Header + live mini preview (paints live CSS variables) */}
@@ -612,17 +637,60 @@ export default function AppearanceSettingsPanel({
             )}
           </div>
           {visibleCustomThemes.length > 0 && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={atCustomThemeLimit}
-              onClick={openCreateCustomTheme}
-              className="h-7 px-2.5 text-xs shrink-0"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              New theme
-            </Button>
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={atCustomThemeLimit || exporting}
+                onClick={openCreateCustomTheme}
+                className="h-7 px-2.5 text-xs shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                New theme
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={handleExportThemes}
+                disabled={exporting}
+                className="h-7 px-2.5 text-xs shrink-0"
+              >
+                {exporting ? (
+                  <>
+                    <span className="flex items-center gap-1">
+                      <svg
+                        className="animate-spin h-3.5 w-3.5"
+                        xmlns="http://www.w3.org/2000/svg"
+                        fill="none"
+                        viewBox="0 0 24 24"
+                      >
+                        <circle
+                          className="opacity-25"
+                          cx="12"
+                          cy="12"
+                          r="10"
+                          stroke="currentColor"
+                          strokeWidth="4"
+                        ></circle>
+                        <path
+                          className="opacity-75"
+                          fill="currentColor"
+                          d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+                        ></path>
+                      </svg>
+                      Exporting…
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="h-3.5 w-3.5" />
+                    Export themes
+                  </>
+                )}
+              </Button>
+            </>
           )}
         </div>
 

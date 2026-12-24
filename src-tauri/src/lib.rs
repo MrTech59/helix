@@ -554,6 +554,7 @@ pub fn run() {
             commands::update_app_control_config,
             commands::get_custom_themes,
             commands::save_custom_themes,
+            commands::export_custom_themes,
             commands::get_ui_preferences,
             commands::get_ui_settings,
             commands::update_ui_settings,

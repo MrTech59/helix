@@ -1583,6 +1583,18 @@ pub async fn save_custom_themes(
 }
 
 #[tauri::command]
+pub async fn export_custom_themes(
+    app: AppHandle,
+    db: State<'_, Db>,
+) -> Result<service::SavedDownloadResult, String> {
+    let downloads_dir = app
+        .path()
+        .download_dir()
+        .map_err(|e| format!("Failed to locate Downloads folder: {}", e))?;
+    service::export_custom_themes(&db, &downloads_dir).await
+}
+
+#[tauri::command]
 pub async fn get_ui_preferences(
     db: State<'_, Db>,
 ) -> Result<helix_core::ui_preferences::UiPreferencesSnapshot, String> {

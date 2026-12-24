@@ -9525,6 +9525,8 @@ pub async fn read_session_workspace_file_for_download_with_secrets(
 
     let local_err = match resolve_workspace_path_with_fallback(&cwd, fallback_project_dir, &path, false) {
         Ok(canonical) => {
+            // Enforce the 200 MB cap on local workspace downloads so files over
+            // the limit are rejected before being read into memory + base64.
             let meta = std::fs::metadata(&canonical)
                 .map_err(|e| format!("Failed to stat '{}': {}", path, e))?;
             let size_bytes = meta.len();
@@ -13656,6 +13658,24 @@ pub async fn save_custom_themes(
         },
     );
     Ok(saved)
+}
+
+/// Export all custom themes to a JSON file in `dest_dir`. The file is written
+/// with a versioned envelope so it can be re-imported later. Returns the saved
+/// path and file name.
+pub async fn export_custom_themes(
+    db: &Db,
+    dest_dir: &std::path::Path,
+) -> Result<crate::service::SavedDownloadResult, String> {
+    let themes = crate::theme_ai::get_custom_themes(db).await;
+    let payload = serde_json::json!({
+        "version": 1,
+        "exported_at": Utc::now().to_rfc3339(),
+        "themes": themes,
+    });
+    let bytes = serde_json::to_vec_pretty(&payload)
+        .map_err(|e| format!("Failed to serialize themes: {}", e))?;
+    write_bytes_to_dir_unique("helix-custom-themes.json", &bytes, dest_dir)
 }
 
 pub async fn get_ui_preferences(db: &Db) -> crate::ui_preferences::UiPreferencesSnapshot {

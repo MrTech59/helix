@@ -2167,6 +2167,9 @@ export const generateCustomTheme = (
   input: GenerateCustomThemeInput,
 ): Promise<GeneratedCustomTheme> => invoke("generate_custom_theme", { input });
 
+export const exportCustomThemes = (): Promise<import("./types").SavedDownloadResult> =>
+  invoke("export_custom_themes");
+
 // On-Disk History Importers (Claude Code, Codex, Gemini CLI)
 export const discoverExternalSessions = (params?: {
   source?: ImportSource | "all" | null;
