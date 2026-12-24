@@ -292,4 +292,42 @@ describe("TaskQueueBoard", () => {
       );
     });
   });
+
+  it("lets the user select Local (this machine) and Current branch workspace when queueing a task", async () => {
+    render(<TaskQueueBoard project={SAMPLE_PROJECT} sourceControl={null} />);
+    await screen.findByText("Add health check");
+
+    fireEvent.click(screen.getByRole("button", { name: /Add Task/i }));
+    expect(await screen.findByText("Queue New Unattended Task")).toBeInTheDocument();
+
+    const targetBtn = screen.getByRole("button", { name: /Task worker target/i });
+    expect(targetBtn).toHaveTextContent("Local (this machine)");
+    expect(screen.queryByText(/Local isolated worktree/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Task workspace/i }));
+    fireEvent.click(
+      await screen.findByRole("option", {
+        name: "Current branch (working directory)",
+      }),
+    );
+
+    fireEvent.change(screen.getByPlaceholderText(/Add pagination to audit log/i), {
+      target: { value: "Quick branch fix" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/Describe the implementation/i), {
+      target: { value: "Fix lint warning on current branch" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Queue Task/i }));
+    await waitFor(() => {
+      expect(api.createQueuedTask).toHaveBeenCalledWith(
+        expect.objectContaining({
+          projectId: "proj-1",
+          title: "Quick branch fix",
+          targetNodeId: null,
+          useWorktree: false,
+        }),
+      );
+    });
+  });
 });

@@ -25,6 +25,11 @@ const PRIORITY_OPTIONS = [
   { value: "3", name: "Urgent (3)" },
 ];
 
+const WORKSPACE_OPTIONS = [
+  { value: "worktree", name: "Isolated git worktree (new branch)" },
+  { value: "current", name: "Current branch (working directory)" },
+];
+
 export interface QueueIssueTaskTarget {
   projectId: string;
   projectName?: string;
@@ -130,7 +135,7 @@ export default function QueueIssueTaskModal({
 
   const workerOptions = useMemo(
     () => [
-      { value: "", name: "Local isolated worktree" },
+      { value: "", name: "Local (this machine)" },
       ...workerNodes.map((n) => ({
         value: n.id,
         name: `${n.name} (${n.os || "remote"})`,
@@ -286,14 +291,18 @@ export default function QueueIssueTaskModal({
             </div>
           </div>
 
-          <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer">
-            <input
-              type="checkbox"
-              checked={useWorktree}
-              onChange={(e) => setUseWorktree(e.target.checked)}
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-foreground">
+              Workspace
+            </label>
+            <SearchableConfigSelect
+              value={useWorktree ? "worktree" : "current"}
+              choices={WORKSPACE_OPTIONS}
+              optionName="Workspace"
+              onChange={(v) => setUseWorktree(v !== "current")}
+              ariaLabel="Issue task workspace"
             />
-            Run in isolated git worktree
-          </label>
+          </div>
 
           <div className="space-y-1">
             <label

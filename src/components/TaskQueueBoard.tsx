@@ -456,7 +456,7 @@ export default function TaskQueueBoard({
 
   const workerOptions = useMemo(
     () => [
-      { value: "", name: "Local isolated worktree" },
+      { value: "", name: "Local (this machine)" },
       ...workerNodes
         .filter((n) => n.enabled)
         .map((n) => ({
@@ -466,6 +466,14 @@ export default function TaskQueueBoard({
         })),
     ],
     [workerNodes],
+  );
+
+  const workspaceOptions = useMemo(
+    () => [
+      { value: "worktree", name: "Isolated git worktree (new branch)" },
+      { value: "current", name: "Current branch (working directory)" },
+    ],
+    [],
   );
 
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
@@ -1122,7 +1130,17 @@ export default function TaskQueueBoard({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-foreground">Workspace</label>
+                    <SearchableConfigSelect
+                      value={useWorktree ? "worktree" : "current"}
+                      choices={workspaceOptions}
+                      optionName="Workspace"
+                      onChange={(v) => setUseWorktree(v !== "current")}
+                      ariaLabel="Task workspace"
+                    />
+                  </div>
                   <div className="space-y-1">
                     <label className="text-xs font-medium text-foreground">Max Retries</label>
                     <SearchableConfigSelect
@@ -1133,14 +1151,6 @@ export default function TaskQueueBoard({
                       ariaLabel="Max retries"
                     />
                   </div>
-                  <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer pt-4">
-                    <input
-                      type="checkbox"
-                      checked={useWorktree}
-                      onChange={(e) => setUseWorktree(e.target.checked)}
-                    />
-                    Run in isolated git worktree
-                  </label>
                 </div>
               </div>
 
@@ -1232,14 +1242,26 @@ export default function TaskQueueBoard({
                 </div>
                 <div className="space-y-1">
                   <label className="text-xs font-medium text-foreground">
-                    Default Remote Worker
+                    Default Execution Target
                   </label>
                   <SearchableConfigSelect
                     value={cfgNodeId}
                     choices={workerOptions}
-                    optionName="Default Remote Worker"
+                    optionName="Default Execution Target"
                     onChange={setCfgNodeId}
                     ariaLabel="Default worker node"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-foreground">
+                    Default Workspace
+                  </label>
+                  <SearchableConfigSelect
+                    value={cfgUseWorktree ? "worktree" : "current"}
+                    choices={workspaceOptions}
+                    optionName="Default Workspace"
+                    onChange={(v) => setCfgUseWorktree(v !== "current")}
+                    ariaLabel="Default workspace"
                   />
                 </div>
                 <div className="flex flex-col gap-2 pt-1 text-xs text-foreground">
@@ -1250,14 +1272,6 @@ export default function TaskQueueBoard({
                       onChange={(e) => setCfgAutoStart(e.target.checked)}
                     />
                     Automatically claim and run queued tasks
-                  </label>
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={cfgUseWorktree}
-                      onChange={(e) => setCfgUseWorktree(e.target.checked)}
-                    />
-                    Default to isolated git worktrees
                   </label>
                 </div>
               </div>

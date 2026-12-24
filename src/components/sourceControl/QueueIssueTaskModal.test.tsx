@@ -159,4 +159,52 @@ describe("QueueIssueTaskModal", () => {
     );
     expect(onClose).toHaveBeenCalled();
   });
+
+  it("shows Local (this machine) target and lets the user choose Current branch workspace", async () => {
+    const user = userEvent.setup();
+    const onQueued = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <QueueIssueTaskModal
+        target={{
+          projectId: "p-1",
+          projectName: "Helix",
+          issueKey: "58",
+          displayKey: "#58",
+          title: "Fix tab overflow",
+        }}
+        onClose={onClose}
+        onQueued={onQueued}
+      />,
+    );
+
+    const targetBtn = screen.getByRole("button", {
+      name: /Issue task execution target/i,
+    });
+    expect(targetBtn).toHaveTextContent("Local (this machine)");
+    expect(screen.queryByText(/Local isolated worktree/i)).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: /Issue task workspace/i }),
+    );
+    await user.click(
+      await screen.findByRole("option", {
+        name: "Current branch (working directory)",
+      }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Queue Task" }));
+
+    await waitFor(() => {
+      expect(api.createQueuedTaskFromIssue).toHaveBeenCalledWith(
+        expect.objectContaining({
+          projectId: "p-1",
+          issueKey: "58",
+          targetNodeId: null,
+          useWorktree: false,
+        }),
+      );
+    });
+  });
 });

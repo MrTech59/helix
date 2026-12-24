@@ -472,3 +472,13 @@ async fn task_queue_worktree_isolation_diff_and_merge_approval() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn issue_task_workspace_instruction_matches_worktree_setting() {
+    let worktree_msg = helix_core::task_queue::issue_task_workspace_instruction(true);
+    assert!(worktree_msg.contains("isolated branch/worktree"));
+
+    let current_branch_msg = helix_core::task_queue::issue_task_workspace_instruction(false);
+    assert!(current_branch_msg.contains("current branch"));
+    assert!(!current_branch_msg.contains("worktree"));
+}

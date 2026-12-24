@@ -522,6 +522,14 @@ pub async fn create_queued_task(
     Ok(created)
 }
 
+pub fn issue_task_workspace_instruction(use_worktree: bool) -> &'static str {
+    if use_worktree {
+        "\nWork cleanly in this isolated branch/worktree, add or update tests, and summarize your changes."
+    } else {
+        "\nWork cleanly on the current branch, add or update tests, and summarize your changes."
+    }
+}
+
 pub async fn create_queued_task_from_issue(
     db: &Db,
     acp_manager: &AcpSessionManager,
@@ -557,9 +565,14 @@ pub async fn create_queued_task_from_issue(
             prompt.push('\n');
         }
     }
-    prompt.push_str(
-        "\nWork cleanly in this isolated branch/worktree, add or update tests, and summarize your changes.",
-    );
+    let effective_use_worktree = match input.use_worktree {
+        Some(v) => v,
+        None => get_project_task_queue_config(db, &input.project_id)
+            .await
+            .map(|c| c.default_use_worktree)
+            .unwrap_or(true),
+    };
+    prompt.push_str(issue_task_workspace_instruction(effective_use_worktree));
 
     let title = format!("{}: {}", summary.display_key, summary.title);
     create_queued_task(
