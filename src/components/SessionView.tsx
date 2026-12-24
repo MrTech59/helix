@@ -2305,6 +2305,7 @@ export default function SessionView({
       if (isLoadingRef.current || isLocalSendInFlightRef.current) return;
       isLoadingRef.current = true;
       setIsLoading(true);
+      setError(null);
       void listMessagesForSession(session.id)
         .then((data) => {
           if (!active) return;
@@ -2642,6 +2643,7 @@ export default function SessionView({
         priorityId: payload.priorityId,
       });
       if (payload.dispatched) {
+        setError(null);
         setPendingCancelError(null);
         if (sendNowWatchdogRef.current) {
           clearTimeout(sendNowWatchdogRef.current);
@@ -4592,6 +4594,7 @@ export default function SessionView({
   const handleSendNow = async (id: string) => {
     if (isConnectingAgent) return;
     const sendNowSessionId = session.id;
+    setError(null);
     setPendingCancelError(null);
     try {
       const nextState = await apiSendPendingMessageNow?.(sendNowSessionId, id);
@@ -8374,8 +8377,19 @@ export default function SessionView({
           />
         )}
         {error && (
-          <div className="p-3 rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-100">
-            {error}
+          <div
+            role="alert"
+            className="p-3 rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-100 flex items-start justify-between gap-2"
+          >
+            <span className="min-w-0 break-words">{error}</span>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="text-red-700/80 hover:text-red-900 dark:text-red-100/80 dark:hover:text-red-50 shrink-0 mt-0.5"
+              aria-label="Dismiss error"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
         )}
         {composerNotice && (

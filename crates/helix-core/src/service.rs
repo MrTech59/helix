@@ -7837,6 +7837,9 @@ async fn send_prompt_inner(
         .stop_reason
         .unwrap_or_else(|| "end_turn".to_string());
 
+    let was_cancelled = stop_reason.eq_ignore_ascii_case("cancelled")
+        || stop_reason.eq_ignore_ascii_case("canceled");
+
     emit_console(
         sink.as_ref(),
         Some(&acp_manager.session_console_logs),
@@ -7846,7 +7849,7 @@ async fn send_prompt_inner(
         format!("Turn finished (stopReason: {})", stop_reason),
     );
 
-    if final_content.is_empty() && !compacted_this_turn {
+    if final_content.is_empty() && !compacted_this_turn && !was_cancelled {
         emit_event(
             sink.as_ref(),
             "prompt-update",
@@ -8012,7 +8015,7 @@ async fn send_prompt_inner(
         }
     }
 
-    let turn_terminal_status = if stop_reason.eq_ignore_ascii_case("cancelled") {
+    let turn_terminal_status = if was_cancelled {
         "cancelled"
     } else {
         "completed"
@@ -8080,7 +8083,7 @@ async fn send_prompt_inner(
         let should_try_auto_retain = mem_cfg.auto_retain
             && helix_memory_active
             && !is_slash
-            && !stop_reason.eq_ignore_ascii_case("cancelled")
+            && !was_cancelled
             && !is_teamwork_worker_session
             && crate::memory::is_substantive_turn(&original_content, &final_content)
             && mem_target
@@ -8188,8 +8191,6 @@ async fn send_prompt_inner(
     }
 
     drop(active_turn_guard);
-
-    let was_cancelled = stop_reason.eq_ignore_ascii_case("cancelled");
 
     emit_event(
         sink.as_ref(),

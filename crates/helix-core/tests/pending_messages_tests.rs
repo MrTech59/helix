@@ -41,6 +41,25 @@ impl RecordingEventSink {
             .filter_map(|(_, payload)| serde_json::from_value(payload.clone()).ok())
             .collect()
     }
+
+    fn prompt_error_events(&self) -> Vec<String> {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name == "prompt-update")
+            .filter_map(|(_, payload)| {
+                if payload.get("type").and_then(|v| v.as_str()) == Some("error") {
+                    payload
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
 }
 
 impl EventSink for RecordingEventSink {
@@ -63,6 +82,7 @@ struct MockPendingTransport {
     wait_for_cancel_on_first: bool,
     fail_first_prompt: bool,
     fail_cancel: AtomicBool,
+    skip_first_delta: AtomicBool,
 }
 
 impl MockPendingTransport {
@@ -84,6 +104,7 @@ impl MockPendingTransport {
             wait_for_cancel_on_first,
             fail_first_prompt,
             fail_cancel: AtomicBool::new(fail_cancel),
+            skip_first_delta: AtomicBool::new(false),
         })
     }
 
@@ -179,22 +200,24 @@ impl Transport for MockPendingTransport {
             ));
         }
 
-        let delta_notif = json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": "acp-mock-session",
-                "update": {
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {
-                        "type": "text",
-                        "text": format!("reply:{}", prompt_text)
+        if !(turn_num == 0 && self.skip_first_delta.load(Ordering::SeqCst)) {
+            let delta_notif = json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "acp-mock-session",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {
+                            "type": "text",
+                            "text": format!("reply:{}", prompt_text)
+                        }
                     }
                 }
-            }
-        })
-        .to_string();
-        on_notification(delta_notif);
+            })
+            .to_string();
+            on_notification(delta_notif);
+        }
 
         self.turn_finished.notify_waiters();
 
@@ -732,4 +755,101 @@ async fn idle_session_enqueue_drains_immediately_and_remove_works() {
         remove_pending_message(Some(sink.clone()), &acp_manager, session_id.clone(), msg.id)
             .unwrap();
     assert!(removed_state.items.is_empty());
+}
+
+#[tokio::test]
+async fn cancelled_empty_turn_on_send_now_does_not_emit_prompt_error() {
+    let db = init_memory_db().await.unwrap();
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let sink = RecordingEventSink::new();
+    let transport = MockPendingTransport::new(true, true, false, false);
+    transport.skip_first_delta.store(true, Ordering::SeqCst);
+    let (session_id, _) = setup_session_with_transport(&db, &acp_manager, transport.clone()).await;
+
+    let first_started = transport.first_started.notified();
+    let db_t1 = db.clone();
+    let mgr_t1 = Arc::clone(&acp_manager);
+    let sink_t1: Option<Arc<dyn EventSink>> = Some(sink.clone());
+    let sid_t1 = session_id.clone();
+    let t1 = tokio::spawn(async move {
+        send_prompt(sink_t1, &db_t1, &mgr_t1, sid_t1, "slow-turn".to_string(), None).await
+    });
+
+    tokio::time::timeout(Duration::from_secs(3), first_started)
+        .await
+        .expect("first turn should start");
+
+    let queued = enqueue_pending_message(
+        Some(sink.clone()),
+        &db,
+        &acp_manager,
+        session_id.clone(),
+        PendingMessageInput {
+            text: "urgent-msg".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let msg_id = queued.items[0].id.clone();
+
+    send_pending_message_now(
+        Some(sink.clone()),
+        &db,
+        &acp_manager,
+        session_id.clone(),
+        msg_id,
+    )
+    .await
+    .unwrap();
+
+    t1.await.unwrap().unwrap();
+
+    wait_until(Duration::from_secs(3), || {
+        transport.prompts() == vec!["slow-turn", "urgent-msg"]
+            && !acp_manager.pending_messages.is_dispatching(&session_id)
+    })
+    .await;
+
+    assert!(
+        sink.prompt_error_events().is_empty(),
+        "cancelled turn with no text must not emit PromptUpdate::Error, got: {:?}",
+        sink.prompt_error_events()
+    );
+
+    let messages = list_messages_for_session(&db, session_id.clone())
+        .await
+        .unwrap();
+    assert!(messages
+        .iter()
+        .any(|m| m.role == "assistant" && m.content == "reply:urgent-msg"));
+}
+
+#[tokio::test]
+async fn non_cancelled_empty_turn_still_emits_prompt_error() {
+    let db = init_memory_db().await.unwrap();
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let sink = RecordingEventSink::new();
+    let transport = MockPendingTransport::new(false, false, false, false);
+    transport.skip_first_delta.store(true, Ordering::SeqCst);
+    let (session_id, _) = setup_session_with_transport(&db, &acp_manager, transport.clone()).await;
+
+    send_prompt(
+        Some(sink.clone()),
+        &db,
+        &acp_manager,
+        session_id,
+        "empty-turn".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let errors = sink.prompt_error_events();
+    assert_eq!(errors.len(), 1);
+    assert!(
+        errors[0].contains("Agent returned no text response (stopReason: end_turn)"),
+        "unexpected error message: {}",
+        errors[0]
+    );
 }

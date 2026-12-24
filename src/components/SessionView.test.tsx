@@ -5422,6 +5422,110 @@ describe("SessionView", () => {
       ).toBeInTheDocument();
     });
 
+    it("allows dismissing error banners and clears stale errors on backend-drained turns", async () => {
+      const user = userEvent.setup();
+      let promptUpdateCb:
+        | ((event: { payload: Record<string, unknown> }) => void)
+        | undefined;
+      let pendingUpdatedCb:
+        | ((event: { payload: Record<string, unknown> }) => void)
+        | undefined;
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        if (eventName === "prompt-update") {
+          promptUpdateCb = cb as unknown as typeof promptUpdateCb;
+        } else if (eventName === "pending-messages-updated") {
+          pendingUpdatedCb = cb as unknown as typeof pendingUpdatedCb;
+        }
+        return () => {};
+      });
+      vi.mocked(api.getPendingMessages).mockResolvedValue({
+        items: [],
+        paused: false,
+        priorityId: null,
+      });
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(promptUpdateCb).toBeDefined();
+        expect(pendingUpdatedCb).toBeDefined();
+      });
+
+      // 1. Error banner can be dismissed manually
+      await act(async () => {
+        promptUpdateCb?.({
+          payload: {
+            session_id: "s1",
+            type: "error",
+            message: "Transient agent error",
+          },
+        });
+      });
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Transient agent error",
+      );
+      await user.click(screen.getByRole("button", { name: /dismiss error/i }));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+      // 2. Error banner clears automatically when backend dispatches a pending message
+      await act(async () => {
+        promptUpdateCb?.({
+          payload: {
+            session_id: "s1",
+            type: "error",
+            message: "Stale error before dispatch",
+          },
+        });
+      });
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Stale error before dispatch",
+      );
+
+      await act(async () => {
+        pendingUpdatedCb?.({
+          payload: {
+            sessionId: "s1",
+            items: [],
+            paused: false,
+            priorityId: null,
+            dispatched: true,
+            dispatchedMessageId: "m-dispatched-clear",
+          },
+        });
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      });
+
+      // 3. Error banner clears automatically when a remote/backend turn begins streaming
+      await act(async () => {
+        promptUpdateCb?.({
+          payload: {
+            session_id: "s1",
+            type: "error",
+            message: "Stale error before stream",
+          },
+        });
+      });
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Stale error before stream",
+      );
+
+      await act(async () => {
+        promptUpdateCb?.({
+          payload: {
+            session_id: "s1",
+            type: "delta",
+            delta: "Next turn response",
+          },
+        });
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      });
+    });
+
     it("recovers and auto-drains queued messages in fallback mode when reconnect reports session is idle", async () => {
       const user = userEvent.setup();
       let reconnectCb: (() => void) | undefined;
