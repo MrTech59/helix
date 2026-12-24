@@ -39,6 +39,7 @@ import type {
   PermissionRequestEvent,
   Project,
   ProjectActivitySummary,
+  ProjectHealthState,
   TaskNeedsReviewActionPayload,
   TeamworkBlockedActionPayload,
 } from "../types";
@@ -118,6 +119,143 @@ export function pruneDismissedActionItemIds(
     saveDismissedActionItemIds(next);
   }
   return next;
+}
+
+export function deriveProjectHealthState(
+  lifecycleStatus: string,
+  needsAttentionCount: number,
+  runningSessionsCount: number,
+  runningTasksCount: number,
+  queuedTasksCount: number,
+  autoStart: boolean,
+  globalQueuePaused = false,
+): ProjectHealthState {
+  if (lifecycleStatus === "archived") return "archived";
+  if (needsAttentionCount > 0) return "needs_you";
+  if (runningSessionsCount > 0 || runningTasksCount > 0) return "busy";
+  if (lifecycleStatus === "paused") return "paused";
+  if (queuedTasksCount > 0 && (!autoStart || globalQueuePaused)) {
+    return "queued_paused";
+  }
+  return "idle";
+}
+
+/**
+ * Reconcile a backend ProjectActivitySummary against client-side dismissed Action Needed IDs
+ * so dismissing pending questions, failed teamwork runs, notifications, or review items
+ * clears the project's `needsAttentionCount` and `healthState` ("needs_you") consistently.
+ */
+export function reconcileProjectActivitySummary(
+  summary: ProjectActivitySummary,
+  rawActionItems: ActionNeededItem[] | null | undefined,
+  dismissedActionIds: Set<string>,
+  globalQueuePaused = false,
+): ProjectActivitySummary {
+  if (!rawActionItems || rawActionItems.length === 0 || dismissedActionIds.size === 0) {
+    return summary;
+  }
+
+  let dismissedPerms = 0;
+  let dismissedReviews = 0;
+  let dismissedQuestions = 0;
+  let dismissedTeamwork = 0;
+  let dismissedNotifs = 0;
+
+  for (const item of rawActionItems) {
+    if (item.projectId !== summary.projectId) continue;
+    if (!dismissedActionIds.has(item.id)) continue;
+    switch (item.kind) {
+      case "pending_permission":
+        dismissedPerms += 1;
+        break;
+      case "task_needs_review":
+        dismissedReviews += 1;
+        break;
+      case "pending_question":
+        dismissedQuestions += 1;
+        break;
+      case "teamwork_blocked":
+        dismissedTeamwork += 1;
+        break;
+      case "agent_notification":
+        dismissedNotifs += 1;
+        break;
+    }
+  }
+
+  const totalDismissed =
+    dismissedPerms +
+    dismissedReviews +
+    dismissedQuestions +
+    dismissedTeamwork +
+    dismissedNotifs;
+
+  if (totalDismissed === 0) {
+    return summary;
+  }
+
+  const needsReviewTasks =
+    dismissedReviews > 0
+      ? summary.needsReviewTasks.filter(
+          (t) => !dismissedActionIds.has(`task_review:${t.taskId}`),
+        )
+      : summary.needsReviewTasks;
+  const pendingPermissions =
+    dismissedPerms > 0
+      ? summary.pendingPermissions.filter(
+          (p) => !dismissedActionIds.has(`perm:${p.requestId}`),
+        )
+      : summary.pendingPermissions;
+
+  const needsReviewTasksCount = Math.max(
+    0,
+    summary.needsReviewTasksCount - dismissedReviews,
+  );
+  const pendingPermissionsCount = Math.max(
+    0,
+    summary.pendingPermissionsCount - dismissedPerms,
+  );
+  const pendingQuestionsCount =
+    summary.pendingQuestionsCount !== undefined
+      ? Math.max(0, summary.pendingQuestionsCount - dismissedQuestions)
+      : undefined;
+  const blockedTeamworkCount =
+    summary.blockedTeamworkCount !== undefined
+      ? Math.max(0, summary.blockedTeamworkCount - dismissedTeamwork)
+      : undefined;
+  const actionNotificationsCount =
+    summary.actionNotificationsCount !== undefined
+      ? Math.max(0, summary.actionNotificationsCount - dismissedNotifs)
+      : undefined;
+  const needsAttentionCount = Math.max(
+    0,
+    summary.needsAttentionCount - totalDismissed,
+  );
+
+  const healthState = deriveProjectHealthState(
+    summary.lifecycleStatus,
+    needsAttentionCount,
+    summary.runningSessionsCount,
+    summary.runningTasksCount,
+    summary.queuedTasksCount,
+    summary.autoStart,
+    globalQueuePaused,
+  );
+
+  return {
+    ...summary,
+    needsReviewTasks,
+    pendingPermissions,
+    needsReviewTasksCount,
+    pendingPermissionsCount,
+    ...(pendingQuestionsCount !== undefined ? { pendingQuestionsCount } : {}),
+    ...(blockedTeamworkCount !== undefined ? { blockedTeamworkCount } : {}),
+    ...(actionNotificationsCount !== undefined
+      ? { actionNotificationsCount }
+      : {}),
+    needsAttentionCount,
+    healthState,
+  };
 }
 
 export interface ActionNeededCardProps {

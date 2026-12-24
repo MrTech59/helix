@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import MissionControlView from "./MissionControlView";
 import {
@@ -635,5 +635,106 @@ describe("MissionControlView", () => {
     expect(await screen.findByTestId("mc-task-queue-tab")).toBeInTheDocument();
     expect(screen.getByTestId("mc-task-item-t-rev-1")).toBeInTheDocument();
     expect(screen.queryByTestId("mc-task-item-t-run-1")).not.toBeInTheDocument();
+  });
+
+  it("renders clickable question & teamwork rows on project cards and moves project to Idle when all items are dismissed", async () => {
+    const onOpenSession = vi.fn();
+    vi.mocked(api.getProjectActivityRollup).mockResolvedValue([
+      {
+        projectId: "p-attn",
+        lifecycleStatus: "active",
+        pinned: false,
+        groupName: null,
+        sortOrder: 0,
+        accentColor: null,
+        runningSessionsCount: 0,
+        runningTasksCount: 0,
+        queuedTasksCount: 0,
+        needsReviewTasksCount: 0,
+        pendingPermissionsCount: 0,
+        pendingQuestionsCount: 1,
+        blockedTeamworkCount: 1,
+        actionNotificationsCount: 0,
+        needsAttentionCount: 2,
+        lastActivityAt: "2026-01-03T12:00:00Z",
+        autoStart: false,
+        maxConcurrency: 1,
+        healthState: "needs_you",
+        activeSessions: [],
+        runningTasks: [],
+        needsReviewTasks: [],
+        pendingPermissions: [],
+      },
+    ]);
+    vi.mocked(api.listActionNeededItems).mockResolvedValue([
+      {
+        id: "question:s-q1:m-1",
+        kind: "pending_question",
+        projectId: "p-attn",
+        projectName: "Payments",
+        projectAccentColor: null,
+        sessionId: "s-q1",
+        sessionTitle: "Grill Me Session",
+        title: "Which transport?",
+        subtitle: "Waiting for your answer",
+        createdAt: "2026-01-03T12:00:00Z",
+        payload: { sessionId: "s-q1", messageId: "m-1", questions: {} },
+      },
+      {
+        id: "teamwork:run:r-1",
+        kind: "teamwork_blocked",
+        projectId: "p-attn",
+        projectName: "Payments",
+        projectAccentColor: null,
+        sessionId: "s-tw1",
+        sessionTitle: "Teamwork Planning",
+        title: "Teamwork failed",
+        subtitle: "Planner produced no tasks",
+        createdAt: "2026-01-02T12:00:00Z",
+        payload: { runId: "r-1", sessionId: "s-tw1", runStatus: "failed" },
+      },
+    ]);
+
+    render(
+      <MissionControlView
+        projects={[sampleProjects[0]]}
+        onOpenProject={vi.fn()}
+        onOpenSession={onOpenSession}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    const questionBtn = await screen.findByTestId(
+      "mc-card-attention-p-attn-pending_question",
+    );
+    const teamworkBtn = screen.getByTestId(
+      "mc-card-attention-p-attn-teamwork_blocked",
+    );
+    expect(screen.getByTestId("mc-status-pill-p-attn")).toHaveTextContent(
+      "Needs You",
+    );
+
+    fireEvent.click(questionBtn);
+    expect(onOpenSession).toHaveBeenCalledWith("s-q1", "p-attn");
+
+    fireEvent.click(teamworkBtn);
+    expect(onOpenSession).toHaveBeenCalledWith("s-tw1", "p-attn");
+
+    // Dismiss both items -> Needs You strip disappears AND project transitions to Idle
+    await act(async () => {
+      saveDismissedActionItemIds(
+        new Set(["question:s-q1:m-1", "teamwork:run:r-1"]),
+      );
+    });
+
+    expect(
+      screen.queryByTestId("mc-needs-you-strip"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("mc-status-pill-p-attn")).toHaveTextContent(
+      "Idle",
+    );
+    expect(
+      screen.queryByTestId("mc-card-attention-p-attn-pending_question"),
+    ).not.toBeInTheDocument();
   });
 });

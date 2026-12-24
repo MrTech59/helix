@@ -4,6 +4,7 @@ import {
   Archive,
   ArchiveRestore,
   ArrowUpRight,
+  BellRing,
   Bot,
   CheckCircle2,
   CircleDot,
@@ -13,6 +14,7 @@ import {
   GitBranch,
   GitMerge,
   GitPullRequest,
+  HelpCircle,
   LayoutGrid,
   List,
   ListTodo,
@@ -64,12 +66,14 @@ import type {
   ProjectLifecycleStatus,
   TaskDiffDetail,
   TaskNeedsReviewActionPayload,
+  TeamworkBlockedActionPayload,
 } from "../types";
 import { cn } from "../lib/utils";
 import ActionNeededCard, {
   buildActionNeededFallbackFromActivity,
   loadDismissedActionItemIds,
   pruneDismissedActionItemIds,
+  reconcileProjectActivitySummary,
   saveDismissedActionItemIds,
   subscribeDismissedActionItemIds,
 } from "./ActionNeededCard";
@@ -584,29 +588,49 @@ export default function MissionControlView({
     };
   }, []);
 
+  // Shared Action Needed items for the top Needs You strip (same backbone as UnifiedInboxView)
+  const rawActionNeededItems = useMemo<ActionNeededItem[]>(() => {
+    return actionNeededFromApi !== null
+      ? actionNeededFromApi
+      : initialActionNeededItems !== null
+        ? initialActionNeededItems
+        : buildActionNeededFallbackFromActivity(projects, activityById);
+  }, [actionNeededFromApi, initialActionNeededItems, projects, activityById]);
+
+  const needsYouItems = useMemo<ActionNeededItem[]>(() => {
+    return rawActionNeededItems.filter(
+      (item) => !dismissedActionIds.has(item.id),
+    );
+  }, [rawActionNeededItems, dismissedActionIds]);
+
+  const needsYouItemsByProjectId = useMemo(() => {
+    const map: Record<string, ActionNeededItem[]> = {};
+    for (const item of needsYouItems) {
+      if (!item.projectId) continue;
+      if (!map[item.projectId]) map[item.projectId] = [];
+      map[item.projectId].push(item);
+    }
+    return map;
+  }, [needsYouItems]);
+
   const enrichedProjects = useMemo(() => {
     return projects.map((project) => {
-      const summary =
+      const rawSummary =
         activityById[project.id] ?? buildFallbackSummary(project);
+      const summary = reconcileProjectActivitySummary(
+        rawSummary,
+        rawActionNeededItems,
+        dismissedActionIds,
+        globalPaused,
+      );
       return { project, summary };
     });
-  }, [projects, activityById]);
-
-  // Shared Action Needed items for the top Needs You strip (same backbone as UnifiedInboxView)
-  const needsYouItems = useMemo<ActionNeededItem[]>(() => {
-    const raw =
-      actionNeededFromApi !== null
-        ? actionNeededFromApi
-        : initialActionNeededItems !== null
-          ? initialActionNeededItems
-          : buildActionNeededFallbackFromActivity(projects, activityById);
-    return raw.filter((item) => !dismissedActionIds.has(item.id));
   }, [
-    actionNeededFromApi,
-    initialActionNeededItems,
     projects,
     activityById,
+    rawActionNeededItems,
     dismissedActionIds,
+    globalPaused,
   ]);
 
   const groupChoices = useMemo(() => {
@@ -866,6 +890,24 @@ export default function MissionControlView({
     const enqueuing = Boolean(busyIds[`enqueue:${project.id}`]);
     const startingQueue = Boolean(busyIds[`startqueue:${project.id}`]);
     const togglingAutoRun = Boolean(busyIds[`autorun:${project.id}`]);
+    const activePermSessionIds = new Set(
+      summary.activeSessions
+        .filter((s) => s.hasPendingPermission)
+        .map((s) => s.sessionId),
+    );
+    const cardAttentionItems = (needsYouItemsByProjectId[project.id] ?? []).filter(
+      (item) => {
+        if (item.kind === "task_needs_review") return false;
+        if (
+          item.kind === "pending_permission" &&
+          item.sessionId &&
+          activePermSessionIds.has(item.sessionId)
+        ) {
+          return false;
+        }
+        return true;
+      },
+    );
 
     return (
       <div
@@ -943,10 +985,11 @@ export default function MissionControlView({
           </div>
         </div>
 
-        {/* Active Sessions & Tasks */}
+        {/* Active Sessions, Tasks & Attention Items */}
         {(summary.activeSessions.length > 0 ||
           summary.runningTasks.length > 0 ||
-          summary.needsReviewTasks.length > 0) && (
+          summary.needsReviewTasks.length > 0 ||
+          cardAttentionItems.length > 0) && (
           <div className="space-y-1">
             {summary.activeSessions.slice(0, 2).map((sess) => (
               <button
@@ -1010,6 +1053,59 @@ export default function MissionControlView({
                 </span>
               </button>
             ))}
+            {cardAttentionItems.slice(0, 2).map((item) => {
+              const targetSessionId =
+                item.kind === "teamwork_blocked"
+                  ? ((item.payload as TeamworkBlockedActionPayload)
+                      .workerSessionId ||
+                      (item.payload as TeamworkBlockedActionPayload)
+                        .sessionId ||
+                      item.sessionId)
+                  : item.sessionId;
+              const badgeLabel =
+                item.kind === "pending_question"
+                  ? "Question"
+                  : item.kind === "teamwork_blocked"
+                    ? "Teamwork"
+                    : item.kind === "agent_notification"
+                      ? "Alert"
+                      : "Approve";
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-testid={`mc-card-attention-${project.id}-${item.kind}`}
+                  onClick={() => {
+                    if (targetSessionId) {
+                      onOpenSession(targetSessionId, project.id);
+                    } else if (onOpenInbox) {
+                      onOpenInbox();
+                    } else {
+                      onOpenProject(project.id);
+                    }
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-amber-500/10 hover:bg-amber-500/15 text-xs text-left transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    {item.kind === "pending_question" ? (
+                      <HelpCircle className="h-3 w-3 text-amber-500 shrink-0" />
+                    ) : item.kind === "teamwork_blocked" ? (
+                      <AlertTriangle className="h-3 w-3 text-amber-500 shrink-0" />
+                    ) : item.kind === "agent_notification" ? (
+                      <BellRing className="h-3 w-3 text-amber-500 shrink-0" />
+                    ) : (
+                      <ShieldAlert className="h-3 w-3 text-amber-500 shrink-0" />
+                    )}
+                    <span className="truncate text-foreground">
+                      {item.sessionTitle || item.title}
+                    </span>
+                  </span>
+                  <span className="text-[10px] text-amber-500 font-semibold shrink-0">
+                    {badgeLabel}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         )}
 

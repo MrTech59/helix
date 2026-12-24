@@ -149,6 +149,7 @@ import UnifiedInboxView from "./components/UnifiedInboxView";
 import {
   loadDismissedActionItemIds,
   pruneDismissedActionItemIds,
+  reconcileProjectActivitySummary,
   subscribeDismissedActionItemIds,
 } from "./components/ActionNeededCard";
 import ProjectSidebar, {
@@ -4057,6 +4058,23 @@ function App() {
       !(showProjectDetail && focusedProjectTab) &&
       visibleSessions.length === 0);
 
+  const reconciledProjectActivityById: Record<string, ProjectActivitySummary> =
+    (() => {
+      const rawItems = inboxSummary?.actionNeeded;
+      if (dismissedActionIds.size === 0 || !rawItems || rawItems.length === 0) {
+        return projectActivityById;
+      }
+      const next: Record<string, ProjectActivitySummary> = {};
+      for (const [pid, summary] of Object.entries(projectActivityById)) {
+        next[pid] = reconcileProjectActivitySummary(
+          summary,
+          rawItems,
+          dismissedActionIds,
+        );
+      }
+      return next;
+    })();
+
   const sidebarNode = (
     <ProjectSidebar
       width={isMobile ? 288 : sidebarWidth}
@@ -4065,7 +4083,7 @@ function App() {
       standaloneSessions={visibleStandaloneSessions}
       agentConnections={agentConnections}
       workerNodes={workerNodes}
-      projectActivityById={projectActivityById}
+      projectActivityById={reconciledProjectActivityById}
       selectedProjectId={
         focusedProjectTabId ??
         (focusedPrTabId || focusedIssueTabId || showMissionControl || showInbox

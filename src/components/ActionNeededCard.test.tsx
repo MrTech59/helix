@@ -8,6 +8,7 @@ import ActionNeededCard, {
   loadDismissedActionItemIds,
   pruneDismissedActionItemIds,
   quickApproveActionNeededItem,
+  reconcileProjectActivitySummary,
   saveDismissedActionItemIds,
   subscribeDismissedActionItemIds,
 } from "./ActionNeededCard";
@@ -325,5 +326,91 @@ describe("ActionNeededCard helpers & component", () => {
     expect(items[0].sessionTitle).toBe("Stripe fix");
     expect(items[1].id).toBe("task_review:t-1");
     expect(items[1].subtitle).toBe("task/review · Needs review");
+  });
+
+  it("reconciles project activity summary when action items are dismissed", () => {
+    const summary: ProjectActivitySummary = {
+      projectId: "p1",
+      lifecycleStatus: "active",
+      pinned: false,
+      groupName: null,
+      sortOrder: 0,
+      accentColor: null,
+      runningSessionsCount: 0,
+      runningTasksCount: 0,
+      queuedTasksCount: 0,
+      needsReviewTasksCount: 0,
+      pendingPermissionsCount: 0,
+      pendingQuestionsCount: 1,
+      blockedTeamworkCount: 1,
+      actionNotificationsCount: 0,
+      needsAttentionCount: 2,
+      lastActivityAt: "2026-01-03T12:00:00Z",
+      autoStart: false,
+      maxConcurrency: 1,
+      healthState: "needs_you",
+      activeSessions: [],
+      runningTasks: [],
+      needsReviewTasks: [],
+      pendingPermissions: [],
+    };
+    const rawItems: ActionNeededItem[] = [
+      {
+        id: "question:s1:m1",
+        kind: "pending_question",
+        projectId: "p1",
+        projectName: "Helix",
+        projectAccentColor: null,
+        sessionId: "s1",
+        sessionTitle: "Grill Me",
+        title: "Which transport?",
+        subtitle: "Waiting for your answer",
+        createdAt: "2026-01-03T11:00:00Z",
+        payload: { sessionId: "s1", messageId: "m1", questions: {} },
+      },
+      {
+        id: "teamwork:run:r1",
+        kind: "teamwork_blocked",
+        projectId: "p1",
+        projectName: "Helix",
+        projectAccentColor: null,
+        sessionId: "s2",
+        sessionTitle: "Teamwork Planning",
+        title: "Teamwork failed",
+        subtitle: "Planner produced no tasks",
+        createdAt: "2026-01-02T10:00:00Z",
+        payload: { runId: "r1", sessionId: "s2", runStatus: "failed" },
+      },
+    ];
+
+    // Partial dismissal keeps healthState as needs_you with count 1
+    const partial = reconcileProjectActivitySummary(
+      summary,
+      rawItems,
+      new Set(["question:s1:m1"]),
+    );
+    expect(partial.needsAttentionCount).toBe(1);
+    expect(partial.pendingQuestionsCount).toBe(0);
+    expect(partial.blockedTeamworkCount).toBe(1);
+    expect(partial.healthState).toBe("needs_you");
+
+    // Dismissing all items clears needs_you -> idle
+    const cleared = reconcileProjectActivitySummary(
+      summary,
+      rawItems,
+      new Set(["question:s1:m1", "teamwork:run:r1"]),
+    );
+    expect(cleared.needsAttentionCount).toBe(0);
+    expect(cleared.pendingQuestionsCount).toBe(0);
+    expect(cleared.blockedTeamworkCount).toBe(0);
+    expect(cleared.healthState).toBe("idle");
+
+    // If project has running sessions, clearing all attention items transitions to busy
+    const busyReconciled = reconcileProjectActivitySummary(
+      { ...summary, runningSessionsCount: 1 },
+      rawItems,
+      new Set(["question:s1:m1", "teamwork:run:r1"]),
+    );
+    expect(busyReconciled.healthState).toBe("busy");
   });
 });
