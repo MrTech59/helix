@@ -223,6 +223,7 @@ export default function IssueDetailView({
 
   return (
     <div
+      data-testid="issue-detail-root"
       className={cn(
         "flex flex-col min-h-0",
         fullHeight ? "h-full bg-background" : "space-y-3",
@@ -342,6 +343,7 @@ export default function IssueDetailView({
 
       {/* Main Content */}
       <div
+        data-testid="issue-detail-content"
         className={cn(
           "flex-1 min-h-0 overflow-y-auto",
           fullHeight ? "px-5 py-4" : "pt-1",

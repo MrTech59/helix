@@ -228,4 +228,41 @@ describe("IssueDetailView", () => {
       );
     });
   });
+
+  it("applies h-full height constraint when fullHeight is true and omits it by default", async () => {
+    const { rerender } = render(
+      <IssueDetailView
+        projectId="proj-1"
+        projectName="Helix"
+        issueKey="42"
+      />,
+    );
+
+    expect(
+      await screen.findByText("Fix retry loop in webhook dispatcher"),
+    ).toBeInTheDocument();
+
+    expect(screen.getByTestId("issue-detail-root").className).not.toContain(
+      "h-full",
+    );
+
+    rerender(
+      <IssueDetailView
+        fullHeight
+        projectId="proj-1"
+        projectName="Helix"
+        issueKey="42"
+      />,
+    );
+
+    const root = screen.getByTestId("issue-detail-root");
+    expect(root.className).toContain("h-full");
+    expect(root.className).toContain("flex-col");
+    expect(root.className).toContain("min-h-0");
+
+    const content = screen.getByTestId("issue-detail-content");
+    expect(content.className).toContain("flex-1");
+    expect(content.className).toContain("min-h-0");
+    expect(content.className).toContain("overflow-y-auto");
+  });
 });

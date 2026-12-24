@@ -279,4 +279,34 @@ describe("AllIssuesView", () => {
       screen.getByPlaceholderText(/Search issues/i),
     );
   });
+
+  it("constrains height and enables independent scrolling on both left list and right preview panes", async () => {
+    render(
+      <AllIssuesView projects={PROJECTS} onOpenIssueTab={vi.fn()} />,
+    );
+
+    const firstRow = await screen.findByTestId("issue-row-p-1-101");
+    const listPane = screen.getByTestId("issues-list-pane");
+    expect(listPane.className).toContain("min-h-0");
+    expect(listPane.className).toContain("overflow-y-auto");
+
+    // Open split-pane preview
+    fireEvent.click(firstRow);
+    expect(
+      await screen.findByText("Stripe retry details"),
+    ).toBeInTheDocument();
+
+    const previewPane = screen.getByTestId("issues-preview-pane");
+    expect(previewPane.className).toContain("min-h-0");
+    expect(previewPane.className).toContain("overflow-hidden");
+
+    const detailRoot = screen.getByTestId("issue-detail-root");
+    expect(detailRoot.className).toContain("h-full");
+    expect(detailRoot.className).toContain("min-h-0");
+
+    const detailContent = screen.getByTestId("issue-detail-content");
+    expect(detailContent.className).toContain("flex-1");
+    expect(detailContent.className).toContain("min-h-0");
+    expect(detailContent.className).toContain("overflow-y-auto");
+  });
 });

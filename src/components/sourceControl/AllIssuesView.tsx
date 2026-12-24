@@ -1161,8 +1161,9 @@ export default function AllIssuesView({
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {/* Left: Issue List */}
         <div
+          data-testid="issues-list-pane"
           className={cn(
-            "flex-1 min-w-0 overflow-y-auto px-5 py-4 space-y-3",
+            "flex-1 min-w-0 min-h-0 overflow-y-auto px-5 py-4 space-y-3",
             previewItem && "hidden lg:block lg:max-w-[54%] border-r border-border",
           )}
         >
@@ -1521,8 +1522,12 @@ export default function AllIssuesView({
 
         {/* Right: Split-pane IssueDetailView Preview */}
         {previewItem && (
-          <div className="flex-1 min-w-0 overflow-hidden p-4 bg-card/20">
+          <div
+            data-testid="issues-preview-pane"
+            className="flex-1 min-w-0 min-h-0 overflow-hidden bg-background"
+          >
             <IssueDetailView
+              fullHeight
               projectId={previewItem.projectId}
               projectName={previewItem.projectName}
               issueScope={previewItem.issueScope}
