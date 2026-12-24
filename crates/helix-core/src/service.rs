@@ -15456,6 +15456,55 @@ pub async fn export_custom_themes(
     write_bytes_to_dir_unique("helix-custom-themes.json", &bytes, dest_dir)
 }
 
+/// Read a theme export JSON file and return the list of themes it contains,
+/// without saving anything. Used to let the user choose which themes to import.
+pub async fn preview_custom_themes_import(
+    file_path: &std::path::Path,
+) -> Result<Vec<crate::theme_ai::CustomThemeRecord>, String> {
+    let contents = std::fs::read_to_string(file_path)
+        .map_err(|e| format!("Failed to read file '{}': {}", file_path.display(), e))?;
+
+    let payload: serde_json::Value = serde_json::from_str(&contents)
+        .map_err(|e| format!("Failed to parse JSON: {}", e))?;
+
+    let themes_array = payload
+        .get("themes")
+        .and_then(|t| t.as_array())
+        .ok_or_else(|| "Import file is missing a 'themes' array".to_string())?;
+
+    let theme_records: Vec<crate::theme_ai::CustomThemeRecord> =
+        serde_json::from_value(serde_json::Value::Array(themes_array.clone()))
+            .map_err(|e| format!("Failed to deserialize themes: {}", e))?;
+
+    Ok(theme_records)
+}
+
+/// Import selected custom themes into the database. Themes are validated and
+/// deduplicated by `sanitize_custom_themes` before saving.
+pub async fn import_custom_themes(
+    db: &Db,
+    themes: Vec<crate::theme_ai::CustomThemeRecord>,
+    event_sink: Option<&Arc<dyn EventSink>>,
+) -> Result<Vec<crate::theme_ai::CustomThemeRecord>, String> {
+    let sanitized = crate::theme_ai::sanitize_custom_themes(themes);
+    if sanitized.is_empty() {
+        return Ok(Vec::new());
+    }
+    let saved = crate::theme_ai::save_custom_themes(db, sanitized.clone()).await?;
+    crate::ui_preferences::emit_preferences_updated(
+        event_sink,
+        crate::ui_preferences::UiPreferencesUpdatedEvent {
+            kind: "custom_themes".to_string(),
+            settings: None,
+            appearance: None,
+            custom_themes: Some(saved.clone()),
+            pinned_session_ids: None,
+            updated_at: Utc::now().to_rfc3339(),
+        },
+    );
+    Ok(saved)
+}
+
 pub async fn get_ui_preferences(db: &Db) -> crate::ui_preferences::UiPreferencesSnapshot {
     crate::ui_preferences::get_ui_preferences(db).await
 }

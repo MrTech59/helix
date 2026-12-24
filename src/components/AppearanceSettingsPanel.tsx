@@ -16,6 +16,7 @@ import {
   Plus,
   Sun,
   Trash2,
+  Upload,
 } from "lucide-react";
 import {
   ACCENT_COLOR_PRESETS,
@@ -54,7 +55,11 @@ import {
   type ThemePresetId,
 } from "../themes";
 import { cn } from "../lib/utils";
-import { exportCustomThemes } from "../api";
+import {
+  exportCustomThemes,
+  importCustomThemes,
+  previewCustomThemesImport,
+} from "../api";
 import CustomThemeEditorModal from "./CustomThemeEditorModal";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -381,6 +386,12 @@ export default function AppearanceSettingsPanel({
     null,
   );
   const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importPreview, setImportPreview] = useState<CustomTheme[]>([]);
+  const [importDialogOpen, setImportDialogOpen] = useState(false);
+  const [selectedImportIds, setSelectedImportIds] = useState<Set<string>>(
+    new Set(),
+  );
   useEffect(() => {
     setPolarityChoice(null);
   }, [appearance.colorMode]);
@@ -541,8 +552,96 @@ export default function AppearanceSettingsPanel({
     }
   };
 
+  const handleImportClick = () => {
+    const input = document.getElementById(
+      "import-themes-file",
+    ) as HTMLInputElement | null;
+    if (input) input.click();
+  };
+
+  const handleFileSelect = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setImportDialogOpen(false);
+    setSelectedImportIds(new Set());
+    setImportPreview([]);
+
+    const filePath = file.path ?? file.name;
+    try {
+      const themes = await previewCustomThemesImport(filePath);
+      if (themes.length === 0) {
+        alert("No importable themes found in the selected file.");
+        return;
+      }
+      // Pre-select all themes by default
+      setImportPreview(themes);
+      setSelectedImportIds(new Set(themes.map((t) => t.id)));
+      setImportDialogOpen(true);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error("Failed to preview themes for import", err);
+      alert(
+        `Failed to read themes file: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  };
+
+  const toggleImportSelection = (id: string) => {
+    setSelectedImportIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleImportSelectAll = () => {
+    setSelectedImportIds(
+      selectedImportIds.size >= importPreview.length
+        ? new Set()
+        : new Set(importPreview.map((t) => t.id)),
+    );
+  };
+
+  const handleConfirmImport = async () => {
+    if (selectedImportIds.size === 0) {
+      setImportDialogOpen(false);
+      return;
+    }
+    setImportDialogOpen(false);
+    setImporting(true);
+    try {
+      const toImport = importPreview.filter((t) => selectedImportIds.has(t.id));
+      await importCustomThemes(toImport);
+      // eslint-disable-next-line no-console
+      console.info(`Imported ${toImport.length} custom theme(s)`);
+      alert(`Imported ${toImport.length} custom theme(s).`);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error("Failed to import custom themes", err);
+      alert(
+        `Failed to import custom themes: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    } finally {
+      setImporting(false);
+      setImportPreview([]);
+      setSelectedImportIds(new Set());
+    }
+  };
+
   return (
     <div className="space-y-3">
+      <input
+        id="import-themes-file"
+        type="file"
+        accept=".json"
+        style={{ display: "none" }}
+        onChange={handleFileSelect}
+      />
       {/* 1. Header + live mini preview (paints live CSS variables) */}
       <div className="space-y-2.5">
         <div>
@@ -692,6 +791,45 @@ export default function AppearanceSettingsPanel({
               </Button>
             </>
           )}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={handleImportClick}
+            disabled={importing}
+            className="h-7 px-2.5 text-xs shrink-0 ml-2"
+          >
+            {importing ? (
+              <span className="flex items-center gap-1">
+                <svg
+                  className="animate-spin h-3.5 w-3.5"
+                  xmlns="http://www.w3.org/2000/svg"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                >
+                  <circle
+                    className="opacity-25"
+                    cx="12"
+                    cy="12"
+                    r="10"
+                    stroke="currentColor"
+                    strokeWidth="4"
+                  ></circle>
+                  <path
+                    className="opacity-75"
+                    fill="currentColor"
+                    d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+                  ></path>
+                </svg>
+                Importing…
+              </span>
+            ) : (
+              <>
+                <Upload className="h-3.5 w-3.5" />
+                Import themes
+              </>
+            )}
+          </Button>
         </div>
 
         {visibleCustomThemes.length === 0 ? (
@@ -951,6 +1089,103 @@ export default function AppearanceSettingsPanel({
           onSave={handleSaveEditorTheme}
           onClose={() => setEditorState(null)}
         />
+      )}
+      {importDialogOpen && importPreview.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Import custom themes"
+        >
+          <div
+            className="fixed inset-0 bg-black/40 backdrop-blur-sm"
+            onClick={() => setImportDialogOpen(false)}
+          />
+          <div className="relative w-full max-w-md mx-4 bg-background rounded-lg border border-border p-6 shadow-xl">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-sm font-semibold">Import custom themes</h3>
+              <button
+                type="button"
+                onClick={() => setImportDialogOpen(false)}
+                className="rounded-sm p-1.5 text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+              >
+                <span className="sr-only">Close</span>
+                <× />
+              </button>
+            </div>
+            <p className="text-xs text-muted-foreground mb-4">
+              Select which themes to import ({selectedImportIds.size} of{" "}
+              {importPreview.length} selected):
+            </p>
+            <div className="mb-4">
+              <button
+                type="button"
+                onClick={toggleImportSelectAll}
+                className="flex items-center gap-1.5 text-xs text-primary hover:underline"
+              >
+                {selectedImportIds.size >= importPreview.length
+                  ? "Deselect all"
+                  : "Select all"}
+              </button>
+            </div>
+            <div className="max-h-60 overflow-y-auto space-y-1.5 mb-4">
+              {importPreview.map((theme) => {
+                const isSelected = selectedImportIds.has(theme.id);
+                const resolved = resolveCustomThemeAsPreset(theme);
+                return (
+                  <div
+                    key={theme.id}
+                    className="flex items-center gap-2 p-1.5 rounded-md border transition-colors cursor-pointer hover:bg-accent/50"
+                    onClick={() => toggleImportSelection(theme.id)}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => toggleImportSelection(theme.id)}
+                      className="h-4 w-4 shrink-0 text-primary"
+                      readOnly
+                    />
+                    <div className="flex h-6 w-14 shrink-0 items-center gap-1 rounded-sm border px-1">
+                      <span
+                        className="h-3 w-5 rounded-sm"
+                        style={{ background: `hsl(${resolved.tokens.background})` }}
+                      />
+                      <span
+                        className="h-1 w-full rounded-sm"
+                        style={{ background: `hsl(${resolved.tokens.card})` }}
+                      />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-xs font-medium truncate">
+                        {theme.name}
+                      </div>
+                      <div className="text-[10px] text-muted-foreground truncate">
+                        custom-{theme.id.slice(7, 11)} · {theme.polarity}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setImportDialogOpen(false)}
+                className="px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent rounded-md"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmImport}
+                disabled={selectedImportIds.size === 0 || importing}
+                className="px-3 py-1.5 text-xs text-primary bg-primary/10 hover:bg-primary/20 rounded-md disabled:opacity-50"
+              >
+                {importing ? "Importing…" : "Import selected"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

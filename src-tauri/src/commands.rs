@@ -1745,6 +1745,23 @@ pub async fn export_custom_themes(
 }
 
 #[tauri::command]
+pub async fn preview_custom_themes_import(
+    file_path: String,
+) -> Result<Vec<helix_core::theme_ai::CustomThemeRecord>, String> {
+    service::preview_custom_themes_import(std::path::Path::new(&file_path)).await
+}
+
+#[tauri::command]
+pub async fn import_custom_themes(
+    app: AppHandle,
+    db: State<'_, Db>,
+    themes: Vec<helix_core::theme_ai::CustomThemeRecord>,
+) -> Result<Vec<helix_core::theme_ai::CustomThemeRecord>, String> {
+    let sink = sink_for(&app);
+    service::import_custom_themes(&db, themes, Some(&sink)).await
+}
+
+#[tauri::command]
 pub async fn get_ui_preferences(
     db: State<'_, Db>,
 ) -> Result<helix_core::ui_preferences::UiPreferencesSnapshot, String> {
