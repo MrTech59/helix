@@ -2336,9 +2336,41 @@ export const exportCustomThemes = async (): Promise<import("./types").SavedDownl
   return themes;
 };
 
-export const previewCustomThemesImport = (
-  filePath: string,
-): Promise<CustomTheme[]> => invoke("preview_custom_themes_import", { filePath });
+export type CustomThemesImportPreview = {
+  themes: CustomTheme[];
+  filePath?: string;
+  fileName?: string;
+  jsonText?: string;
+};
+
+export const previewCustomThemesImport = async (
+  source: string | { filePath?: string; jsonText?: string; fileName?: string },
+): Promise<CustomThemesImportPreview> => {
+  if (typeof source === "string") {
+    const themes = await invoke<CustomTheme[]>("preview_custom_themes_import", { filePath: source });
+    return { themes, filePath: source };
+  }
+  if (source.filePath && isLocalBackend()) {
+    const themes = await invoke<CustomTheme[]>("preview_custom_themes_import", { filePath: source.filePath });
+    return { themes, filePath: source.filePath, fileName: source.fileName };
+  }
+  const jsonText = source.jsonText ?? "";
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch (e) {
+    throw new Error(`Failed to parse JSON: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  const rawThemes = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === "object" && Array.isArray((parsed as { themes?: unknown }).themes)
+      ? (parsed as { themes: unknown[] }).themes
+      : null;
+  if (!rawThemes) {
+    throw new Error("Import file is missing a 'themes' array");
+  }
+  return { themes: rawThemes as CustomTheme[], fileName: source.fileName, jsonText };
+};
 
 export const importCustomThemes = (
   themes: CustomTheme[],

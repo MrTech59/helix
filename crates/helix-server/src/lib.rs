@@ -2662,6 +2662,13 @@ async fn dispatch_command_core(
             let themes = service::get_custom_themes(db).await;
             Ok(serde_json::to_value(themes).map_err(|e| e.to_string())?)
         }
+        "import_custom_themes" => {
+            let themes: Vec<helix_core::theme_ai::CustomThemeRecord> =
+                serde_json::from_value(arg(args, "themes")?)
+                    .map_err(|e| format!("Invalid themes: {}", e))?;
+            let saved = service::import_custom_themes(db, themes, Some(&sink)).await?;
+            Ok(serde_json::to_value(saved).map_err(|e| e.to_string())?)
+        }
         "read_workspace_file_for_download_for_dir" => {
             let res = service::read_workspace_file_for_download_for_dir(
                 &str_arg(args, "dir")?,

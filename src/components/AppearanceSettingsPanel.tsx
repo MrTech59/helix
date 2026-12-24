@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   Check,
@@ -18,6 +19,7 @@ import {
   Sun,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import {
   ACCENT_COLOR_PRESETS,
@@ -644,17 +646,26 @@ export default function AppearanceSettingsPanel({
   };
 
   const handleFileSelect = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const input = event.target;
+    const file = input.files?.[0];
+    // Allow re-selecting the same file.
+    input.value = "";
     if (!file) return;
     setImportDialogOpen(false);
     setSelectedImportIds(new Set());
     setImportPreview([]);
+    setImportError(null);
+    setImportMessage(null);
 
-    const filePath = file.path ?? file.name;
     try {
-      const themes = await previewCustomThemesImport(filePath);
+      const jsonText = await file.text();
+      const preview = await previewCustomThemesImport({
+        jsonText,
+        fileName: file.name,
+      });
+      const themes = preview.themes;
       if (themes.length === 0) {
-        alert("No importable themes found in the selected file.");
+        setImportError("No importable themes found in the selected file.");
         return;
       }
       // Pre-select all themes by default
@@ -834,7 +845,7 @@ export default function AppearanceSettingsPanel({
                   className="h-7 px-2.5 text-xs shrink-0"
                 >
                   {exporting ? (
-                    <Loader2 className="animate-spin h-3.5 w-3.5" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
                     <>
                       <Download className="h-3.5 w-3.5" />
@@ -853,7 +864,7 @@ export default function AppearanceSettingsPanel({
               className="h-7 px-2.5 text-xs shrink-0"
             >
               {importing ? (
-                <Loader2 className="animate-spin h-3.5 w-3.5" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <>
                   <Upload className="h-3.5 w-3.5" />
@@ -862,27 +873,28 @@ export default function AppearanceSettingsPanel({
               )}
             </Button>
           </div>
-          {exportMessage && (
-            <div className="mb-2 p-2 rounded-md border border-green-200 bg-green-50 text-green-800 text-xs">
-              {exportMessage}
-            </div>
-          )}
-          {exportError && (
-            <div className="mb-2 p-2 rounded-md border border-red-200 bg-red-50 text-red-800 text-xs">
-              {exportError}
-            </div>
-          )}
-          {importMessage && (
-            <div className="mb-2 p-2 rounded-md border border-green-200 bg-green-50 text-green-800 text-xs">
-              {importMessage}
-            </div>
-          )}
-          {importError && (
-            <div className="mb-2 p-2 rounded-md border border-red-200 bg-red-50 text-red-800 text-xs">
-              {importError}
-            </div>
-          )}
         </div>
+
+        {exportMessage && (
+          <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2 text-xs text-emerald-700 dark:text-emerald-300">
+            {exportMessage}
+          </div>
+        )}
+        {exportError && (
+          <div className="rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive">
+            {exportError}
+          </div>
+        )}
+        {importMessage && (
+          <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2 text-xs text-emerald-700 dark:text-emerald-300">
+            {importMessage}
+          </div>
+        )}
+        {importError && (
+          <div className="rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive">
+            {importError}
+          </div>
+        )
 
         {visibleCustomThemes.length === 0 ? (
           <div className="rounded-md border border-dashed border-border/80 bg-muted/20 px-4 py-4 text-center space-y-2">
@@ -1156,103 +1168,115 @@ export default function AppearanceSettingsPanel({
           onClose={() => setEditorState(null)}
         />
       )}
-      {importDialogOpen && importPreview.length > 0 && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Import custom themes"
-        >
+      {importDialogOpen &&
+        importPreview.length > 0 &&
+        createPortal(
           <div
-            className="fixed inset-0 bg-black/40 backdrop-blur-sm"
-            onClick={() => setImportDialogOpen(false)}
-          />
-          <div className="relative w-full max-w-md mx-4 bg-background rounded-lg border border-border p-6 shadow-xl">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-sm font-semibold">Import custom themes</h3>
-              <button
-                type="button"
-                onClick={() => setImportDialogOpen(false)}
-                className="rounded-sm p-1.5 text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-              >
-                <span className="sr-only">Close</span>
-                <× />
-              </button>
-            </div>
-            <p className="text-xs text-muted-foreground mb-4">
-              Select which themes to import ({selectedImportIds.size} of{" "}
-              {importPreview.length} selected):
-            </p>
-            <div className="mb-4">
-              <button
-                type="button"
-                onClick={toggleImportSelectAll}
-                className="flex items-center gap-1.5 text-xs text-primary hover:underline"
-              >
-                {selectedImportIds.size >= importPreview.length
-                  ? "Deselect all"
-                  : "Select all"}
-              </button>
-            </div>
-            <div className="max-h-60 overflow-y-auto space-y-1.5 mb-4">
-              {importPreview.map((theme) => {
-                const isSelected = selectedImportIds.has(theme.id);
-                const resolved = resolveCustomThemeAsPreset(theme);
-                return (
-                  <div
-                    key={theme.id}
-                    className="flex items-center gap-2 p-1.5 rounded-md border transition-colors cursor-pointer hover:bg-accent/50"
-                    onClick={() => toggleImportSelection(theme.id)}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={isSelected}
-                      onChange={() => toggleImportSelection(theme.id)}
-                      className="h-4 w-4 shrink-0 text-primary"
-                      readOnly
-                    />
-                    <div className="flex h-6 w-14 shrink-0 items-center gap-1 rounded-sm border px-1">
-                      <span
-                        className="h-3 w-5 rounded-sm"
-                        style={{ background: `hsl(${resolved.tokens.background})` }}
+            className="fixed inset-0 z-50 flex items-center justify-center"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Import custom themes"
+          >
+            <div
+              className="fixed inset-0 bg-black/40 backdrop-blur-sm"
+              onClick={() => setImportDialogOpen(false)}
+            />
+            <div className="relative mx-4 w-full max-w-md rounded-lg border border-border bg-background p-6 shadow-xl">
+              <div className="mb-4 flex items-center justify-between">
+                <h3 className="text-sm font-semibold">Import custom themes</h3>
+                <button
+                  type="button"
+                  onClick={() => setImportDialogOpen(false)}
+                  className="rounded-sm p-1.5 text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span className="sr-only">Close</span>
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+              <p className="mb-4 text-xs text-muted-foreground">
+                Select which themes to import ({selectedImportIds.size} of{" "}
+                {importPreview.length} selected):
+              </p>
+              <div className="mb-4">
+                <button
+                  type="button"
+                  onClick={toggleImportSelectAll}
+                  className="flex items-center gap-1.5 text-xs text-primary hover:underline"
+                >
+                  {selectedImportIds.size >= importPreview.length
+                    ? "Deselect all"
+                    : "Select all"}
+                </button>
+              </div>
+              <div className="mb-4 max-h-60 space-y-1.5 overflow-y-auto">
+                {importPreview.map((theme) => {
+                  const isSelected = selectedImportIds.has(theme.id);
+                  const resolved = resolveCustomThemeAsPreset(theme);
+                  return (
+                    <div
+                      key={theme.id}
+                      role="button"
+                      tabIndex={0}
+                      className="flex cursor-pointer items-center gap-2 rounded-md border p-1.5 transition-colors hover:bg-accent/50"
+                      onClick={() => toggleImportSelection(theme.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          toggleImportSelection(theme.id);
+                        }
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleImportSelection(theme.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        className="h-4 w-4 shrink-0 text-primary"
+                        aria-label={`Select ${theme.name}`}
                       />
-                      <span
-                        className="h-1 w-full rounded-sm"
-                        style={{ background: `hsl(${resolved.tokens.card})` }}
-                      />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-xs font-medium truncate">
-                        {theme.name}
+                      <div className="flex h-6 w-14 shrink-0 items-center gap-1 rounded-sm border px-1">
+                        <span
+                          className="h-3 w-5 rounded-sm"
+                          style={{ background: `hsl(${resolved.tokens.background})` }}
+                        />
+                        <span
+                          className="h-1 w-full rounded-sm"
+                          style={{ background: `hsl(${resolved.tokens.card})` }}
+                        />
                       </div>
-                      <div className="text-[10px] text-muted-foreground truncate">
-                        custom-{theme.id.slice(7, 11)} · {theme.polarity}
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs font-medium">
+                          {theme.name}
+                        </div>
+                        <div className="truncate text-[10px] text-muted-foreground">
+                          custom-{theme.id.slice(7, 11)} · {theme.polarity}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setImportDialogOpen(false)}
+                  className="rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmImport}
+                  disabled={selectedImportIds.size === 0 || importing}
+                  className="rounded-md bg-primary/10 px-3 py-1.5 text-xs text-primary hover:bg-primary/20 disabled:opacity-50"
+                >
+                  {importing ? "Importing…" : "Import selected"}
+                </button>
+              </div>
             </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setImportDialogOpen(false)}
-                className="px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent rounded-md"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmImport}
-                disabled={selectedImportIds.size === 0 || importing}
-                className="px-3 py-1.5 text-xs text-primary bg-primary/10 hover:bg-primary/20 rounded-md disabled:opacity-50"
-              >
-                {importing ? "Importing…" : "Import selected"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

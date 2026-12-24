@@ -9177,6 +9177,10 @@ pub fn list_workspace_files(
     query_str: Option<&str>,
     limit: usize,
 ) -> Vec<String> {
+    // Directories that are never listed by default: VCS metadata, build outputs,
+    // and dependency directories. These are large and noisy and are not useful in
+    // the workspace file browser or @-mention autocomplete. Dotfiles and hidden
+    // config directories (e.g. `.github`, `.env`) are still traversed.
     let root = std::path::PathBuf::from(working_dir);
     if !root.is_dir() {
         return Vec::new();
@@ -10686,9 +10690,21 @@ pub async fn read_session_workspace_file_for_download_with_secrets(
 
     let local_err = match resolve_workspace_path_with_fallback(&cwd, fallback_project_dir, &path, false) {
         Ok(canonical) => {
+            // Enforce the 200 MB cap on local workspace downloads so files over
+            // the limit are rejected before being read into memory + base64.
+            let meta = std::fs::metadata(&canonical)
+                .map_err(|e| format!("Failed to stat '{}': {}", path, e))?;
+            let size_bytes = meta.len();
+            if size_bytes > MAX_DOWNLOAD_BYTES {
+                return Err(format!(
+                    "File '{}' is too large to download ({} bytes, max {} bytes)",
+                    path,
+                    size_bytes,
+                    MAX_DOWNLOAD_BYTES
+                ));
+            }
             let raw_bytes = std::fs::read(&canonical)
                 .map_err(|e| format!("Failed to read '{}': {}", path, e))?;
-            let size_bytes = raw_bytes.len() as u64;
             let name = canonical
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -15473,7 +15489,9 @@ pub async fn preview_custom_themes_import(
 }
 
 /// Import selected custom themes into the database. Themes are validated and
-/// deduplicated by `sanitize_custom_themes` before saving.
+/// deduplicated by `sanitize_custom_themes` before merging with existing
+/// themes. Imported themes replace existing themes with the same ID; new IDs
+/// are appended (up to MAX_CUSTOM_THEMES total).
 pub async fn import_custom_themes(
     db: &Db,
     themes: Vec<crate::theme_ai::CustomThemeRecord>,
@@ -15481,9 +15499,20 @@ pub async fn import_custom_themes(
 ) -> Result<Vec<crate::theme_ai::CustomThemeRecord>, String> {
     let sanitized = crate::theme_ai::sanitize_custom_themes(themes);
     if sanitized.is_empty() {
-        return Ok(Vec::new());
+        return Ok(crate::theme_ai::get_custom_themes(db).await);
     }
-    let saved = crate::theme_ai::save_custom_themes(db, sanitized.clone()).await?;
+
+    let mut merged = crate::theme_ai::get_custom_themes(db).await;
+    for incoming in sanitized {
+        if let Some(existing) = merged.iter_mut().find(|t| t.id == incoming.id) {
+            *existing = incoming;
+        } else if merged.len() < crate::theme_ai::MAX_CUSTOM_THEMES {
+            merged.push(incoming);
+        }
+        // If at cap and ID is new, skip it.
+    }
+
+    let saved = crate::theme_ai::save_custom_themes(db, merged).await?;
     crate::ui_preferences::emit_preferences_updated(
         event_sink,
         crate::ui_preferences::UiPreferencesUpdatedEvent {
