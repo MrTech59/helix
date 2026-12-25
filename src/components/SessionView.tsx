@@ -9359,6 +9359,44 @@ export default function SessionView({
             </>
           );
         })()}
+        {isCaptainSession && isLoading && (() => {
+          const liveSummary =
+            captainLiveState && captainLiveState.state !== "idle"
+              ? captainLiveState.summary?.trim()
+              : "";
+          const captainStatusLabel =
+            liveSummary ||
+            (displayedActivityPhase === "thinking"
+              ? "Thinking…"
+              : displayedActivityPhase === "responding"
+                ? "Responding…"
+                : "Working…");
+          return (
+            <div
+              role="status"
+              aria-label="Captain is working"
+              data-testid="captain-working-indicator"
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-border bg-muted/40 text-xs text-muted-foreground"
+            >
+              <span className="flex items-center gap-1">
+                <span className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce" />
+                <span
+                  className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
+                  style={{ animationDelay: "150ms" }}
+                />
+                <span
+                  className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
+                  style={{ animationDelay: "300ms" }}
+                />
+              </span>
+              <Compass className="h-3.5 w-3.5 text-primary/80 shrink-0" />
+              <span>{captainStatusLabel}</span>
+              <span className="font-mono tabular-nums text-[11px] text-muted-foreground/80">
+                {formatElapsedDuration(elapsedMs)}
+              </span>
+            </div>
+          );
+        })()}
         {pendingQuestions.length > 0 && (
           <QuestionChoiceCard
             questions={pendingQuestions}

@@ -617,7 +617,7 @@ describe("SessionView Captain Mode integration", () => {
       contextSize: 200_000,
     });
 
-    const { rerender } = render(
+    const { unmount } = render(
       <SessionView
         session={captainSession}
         projectName="helix-acp"
@@ -632,15 +632,19 @@ describe("SessionView Captain Mode integration", () => {
     expect(screen.queryByText(/undefined/i)).toBeNull();
     expect(screen.queryByRole("button", { name: "Session statistics" })).toBeNull();
 
-    // In Simple Mode, CaptainStatusBar above the composer is hidden to avoid duplicate Workstreams button
-    rerender(
+    unmount();
+
+    // In Simple Mode, CaptainStatusBar above the composer is hidden, but the inline busy indicator still shows while loading
+    render(
       <SessionView
         session={captainSession}
         projectName="helix-acp"
         settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+        initialIsLoading={true}
         onOpenSession={vi.fn()}
       />,
     );
     expect(screen.queryByTestId("captain-status-bar")).toBeNull();
+    expect(screen.getByTestId("captain-working-indicator")).toBeTruthy();
   });
 });
