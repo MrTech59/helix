@@ -23,7 +23,7 @@ export function getCaptainHeaderDisplay(
   const normalized = trimmed.toLowerCase();
 
   if (!projectId) {
-    if (!trimmed || normalized === "workspace captain") {
+    if (!trimmed || normalized === "workspace captain" || normalized === "new thread") {
       return {
         badgeLabel: "Workspace Captain",
         showTitle: false,
@@ -52,6 +52,7 @@ export function getCaptainHeaderDisplay(
   if (
     !trimmed ||
     normalized === "captain" ||
+    normalized === "new thread" ||
     (normalizedProject &&
       (normalized === `captain · ${normalizedProject}` ||
         normalized === `captain - ${normalizedProject}`))
@@ -147,4 +148,60 @@ export function disambiguateCaptainTabTitles(
   }
 
   return result;
+}
+
+/**
+ * Returns true if a Captain session still has an auto-generated default title
+ * (before the first user message auto-titles it or the user renames it).
+ */
+export function isDefaultCaptainTitle(
+  title: string,
+  projectName?: string | null,
+): boolean {
+  const normalized = title.trim().toLowerCase();
+  if (!normalized) return true;
+  if (
+    normalized === "new thread" ||
+    normalized === "workspace captain" ||
+    normalized.startsWith("workspace captain #") ||
+    normalized === "new workspace captain" ||
+    normalized === "captain" ||
+    normalized.startsWith("captain #")
+  ) {
+    return true;
+  }
+  if (
+    normalized.startsWith("captain · ") ||
+    normalized.startsWith("captain - ")
+  ) {
+    if (!projectName) return true;
+    const normalizedProject = projectName.trim().toLowerCase();
+    if (
+      normalized === `captain · ${normalizedProject}` ||
+      normalized === `captain - ${normalizedProject}` ||
+      normalized.startsWith(`captain · ${normalizedProject} #`) ||
+      normalized.startsWith(`captain - ${normalizedProject} #`)
+    ) {
+      return true;
+    }
+  }
+  if (normalized.startsWith("new ") && normalized.endsWith(" captain")) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Formats a Captain session title for the Simple Mode thread switcher, where
+ * the scope subtitle ("Workspace" / project name) is already rendered below.
+ */
+export function formatCaptainSwitcherLabel(
+  session: Session,
+  projectName?: string | null,
+): { title: string; isPlaceholder: boolean } {
+  const trimmed = session.title.trim();
+  if (isDefaultCaptainTitle(trimmed, projectName)) {
+    return { title: "New thread", isPlaceholder: true };
+  }
+  return { title: trimmed, isPlaceholder: false };
 }

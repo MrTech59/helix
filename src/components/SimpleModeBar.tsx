@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  ArrowLeft,
   Bell,
   Check,
   ChevronDown,
@@ -8,6 +9,38 @@ import {
 } from "lucide-react";
 import type { Project, Session } from "../types";
 import { cn } from "../lib/utils";
+import { formatCaptainSwitcherLabel } from "../utils/captainTitle";
+
+export function formatCompactRelativeTime(
+  iso?: string | null,
+  nowMs: number = Date.now(),
+): string {
+  if (!iso) return "";
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return "";
+  const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
+  if (diffSec < 60) return "now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay}d`;
+  const diffMo = Math.max(1, Math.floor(diffDay / 30));
+  return `${diffMo}mo`;
+}
+
+function getProjectMonogram(name: string): string {
+  const parts = name
+    .trim()
+    .split(/[\s\-_/]+/)
+    .filter(Boolean);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+  const single = parts[0] ?? "PR";
+  return single.slice(0, 2).toUpperCase();
+}
 
 export interface SimpleModeBarProps {
   captainSessions: Session[];
@@ -18,7 +51,7 @@ export interface SimpleModeBarProps {
   showingInbox: boolean;
   isCreatingSession?: boolean;
   onSelectCaptainSession: (session: Session) => void;
-  onNewCaptainSession: () => void;
+  onNewCaptainSession: (projectId: string | null) => void;
   onToggleInbox: () => void;
 }
 
@@ -35,6 +68,7 @@ export default function SimpleModeBar({
   onToggleInbox,
 }: SimpleModeBarProps) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [pickerMode, setPickerMode] = useState<"threads" | "new">("threads");
   const switcherRef = useRef<HTMLDivElement | null>(null);
 
   const activeSession =
@@ -43,6 +77,23 @@ export default function SimpleModeBar({
     null;
 
   const projectNameById = new Map(projects.map((p) => [p.id, p.name]));
+  const activeProjectName = activeSession?.project_id
+    ? projectNameById.get(activeSession.project_id)
+    : undefined;
+  const activeLabelInfo = activeSession
+    ? formatCaptainSwitcherLabel(activeSession, activeProjectName)
+    : null;
+  const triggerLabel =
+    activeLabelInfo && !activeLabelInfo.isPlaceholder
+      ? activeLabelInfo.title
+      : activeProjectName
+        ? `Captain · ${activeProjectName}`
+        : "Workspace Captain";
+
+  const closeSwitcher = () => {
+    setSwitcherOpen(false);
+    setPickerMode("threads");
+  };
 
   useEffect(() => {
     if (!switcherOpen) return;
@@ -51,12 +102,12 @@ export default function SimpleModeBar({
         switcherRef.current &&
         !switcherRef.current.contains(e.target as Node)
       ) {
-        setSwitcherOpen(false);
+        closeSwitcher();
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setSwitcherOpen(false);
+        closeSwitcher();
       }
     };
     window.addEventListener("mousedown", onMouseDown);
@@ -79,13 +130,16 @@ export default function SimpleModeBar({
             data-testid="simple-captain-switcher"
             aria-haspopup="menu"
             aria-expanded={switcherOpen}
-            onClick={() => setSwitcherOpen((v) => !v)}
+            onClick={() => {
+              setSwitcherOpen((v) => {
+                if (v) setPickerMode("threads");
+                return !v;
+              });
+            }}
             className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-border/70 bg-muted/40 hover:bg-accent text-xs font-medium text-foreground transition-colors cursor-pointer max-w-[260px]"
           >
             <Compass className="h-3.5 w-3.5 text-primary shrink-0" />
-            <span className="truncate">
-              {activeSession?.title || "Workspace Captain"}
-            </span>
+            <span className="truncate">{triggerLabel}</span>
             <ChevronDown
               className={cn(
                 "h-3 w-3 text-muted-foreground shrink-0 transition-transform duration-150",
@@ -97,78 +151,180 @@ export default function SimpleModeBar({
           {switcherOpen && (
             <div
               role="menu"
-              aria-label="Captain threads"
+              aria-label={
+                pickerMode === "new" ? "New Captain scope" : "Captain threads"
+              }
               data-testid="simple-captain-switcher-menu"
               className="absolute left-0 top-full mt-1.5 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border bg-popover text-popover-foreground shadow-xl py-1.5 z-50 text-xs"
             >
-              <div className="px-3 py-1 flex items-center justify-between border-b border-border/60 mb-1">
-                <span className="text-[11px] font-medium text-muted-foreground">
-                  Captain Threads
-                </span>
-                <button
-                  type="button"
-                  data-testid="simple-new-captain-btn"
-                  disabled={isCreatingSession}
-                  onClick={() => {
-                    setSwitcherOpen(false);
-                    onNewCaptainSession();
-                  }}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium text-primary hover:bg-primary/10 transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  <Plus className="h-3 w-3" />
-                  <span>New Captain</span>
-                </button>
-              </div>
-              {captainSessions.length === 0 ? (
-                <div className="px-3 py-2 text-[11px] text-muted-foreground">
-                  No Captain threads yet.
+              {pickerMode === "new" ? (
+                <div data-testid="simple-new-captain-scope-picker">
+                  <div className="px-2.5 py-1 flex items-center justify-between border-b border-border/60 mb-1">
+                    <button
+                      type="button"
+                      data-testid="simple-new-captain-back"
+                      onClick={() => setPickerMode("threads")}
+                      className="inline-flex items-center gap-1 px-1 py-0.5 rounded text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors cursor-pointer"
+                    >
+                      <ArrowLeft className="h-3 w-3" />
+                      <span>Back</span>
+                    </button>
+                    <span className="text-[11px] font-medium text-muted-foreground pr-1">
+                      New Captain
+                    </span>
+                  </div>
+                  <div className="py-0.5">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="simple-new-captain-workspace"
+                      disabled={isCreatingSession}
+                      onClick={() => {
+                        closeSwitcher();
+                        onNewCaptainSession(null);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-primary/15 text-primary border border-primary/25 shrink-0">
+                        <Compass className="h-3.5 w-3.5" />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block font-medium text-foreground truncate">
+                          Workspace
+                        </span>
+                        <span className="block text-[10px] text-muted-foreground truncate">
+                          All projects
+                        </span>
+                      </span>
+                    </button>
+                    {projects.length > 0 && (
+                      <>
+                        <div className="my-1 border-t border-border/60" />
+                        <div className="max-h-56 overflow-y-auto">
+                          {projects.map((proj) => (
+                            <button
+                              key={proj.id}
+                              type="button"
+                              role="menuitem"
+                              data-testid={`simple-new-captain-project-${proj.id}`}
+                              disabled={isCreatingSession}
+                              onClick={() => {
+                                closeSwitcher();
+                                onNewCaptainSession(proj.id);
+                              }}
+                              className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-muted text-[10px] font-semibold text-foreground/85 border border-border/70 shrink-0">
+                                {getProjectMonogram(proj.name)}
+                              </span>
+                              <span className="truncate font-medium text-foreground/90">
+                                {proj.name}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </div>
                 </div>
               ) : (
-                <div className="max-h-64 overflow-y-auto py-0.5">
-                  {captainSessions.map((sess) => {
-                    const isSelected = sess.id === activeCaptainSessionId;
-                    const isRunning = runningSessionIds?.has(sess.id) ?? false;
-                    const scopeLabel = sess.project_id
-                      ? (projectNameById.get(sess.project_id) ?? "Project")
-                      : "Workspace";
-                    return (
-                      <button
-                        key={sess.id}
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setSwitcherOpen(false);
-                          onSelectCaptainSession(sess);
-                        }}
-                        className={cn(
-                          "w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer",
-                          isSelected && "bg-accent/60 font-medium",
-                        )}
-                      >
-                        <span className="flex items-center gap-2 min-w-0">
-                          <Compass className="h-3.5 w-3.5 text-primary/80 shrink-0" />
-                          <span className="min-w-0">
-                            <span className="block truncate">{sess.title}</span>
-                            <span className="block text-[10px] text-muted-foreground truncate">
-                              {scopeLabel}
+                <>
+                  <div className="px-3 py-1 flex items-center justify-between border-b border-border/60 mb-1">
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      Captain Threads
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="simple-new-captain-btn"
+                      disabled={isCreatingSession}
+                      onClick={() => {
+                        if (projects.length === 0) {
+                          closeSwitcher();
+                          onNewCaptainSession(null);
+                        } else {
+                          setPickerMode("new");
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium text-primary hover:bg-primary/10 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <Plus className="h-3 w-3" />
+                      <span>New</span>
+                    </button>
+                  </div>
+                  {captainSessions.length === 0 ? (
+                    <div className="px-3 py-2 text-[11px] text-muted-foreground">
+                      No Captain threads yet.
+                    </div>
+                  ) : (
+                    <div className="max-h-64 overflow-y-auto py-0.5">
+                      {captainSessions.map((sess) => {
+                        const isSelected = sess.id === activeCaptainSessionId;
+                        const isRunning =
+                          runningSessionIds?.has(sess.id) ?? false;
+                        const projName = sess.project_id
+                          ? projectNameById.get(sess.project_id)
+                          : undefined;
+                        const scopeLabel = sess.project_id
+                          ? (projName ?? "Project")
+                          : "Workspace";
+                        const { title: rowTitle, isPlaceholder } =
+                          formatCaptainSwitcherLabel(sess, projName);
+                        const relTime = formatCompactRelativeTime(
+                          sess.updated_at || sess.created_at,
+                        );
+                        return (
+                          <button
+                            key={sess.id}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              closeSwitcher();
+                              onSelectCaptainSession(sess);
+                            }}
+                            className={cn(
+                              "w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer",
+                              isSelected && "bg-accent/60 font-medium",
+                            )}
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <Compass className="h-3.5 w-3.5 text-primary/80 shrink-0" />
+                              <span className="min-w-0">
+                                <span
+                                  className={cn(
+                                    "block truncate",
+                                    isPlaceholder &&
+                                      "text-muted-foreground italic font-normal",
+                                  )}
+                                >
+                                  {rowTitle}
+                                </span>
+                                <span className="block text-[10px] text-muted-foreground truncate">
+                                  {scopeLabel}
+                                </span>
+                              </span>
                             </span>
-                          </span>
-                        </span>
-                        <span className="inline-flex items-center gap-1.5 shrink-0">
-                          {isRunning && (
-                            <span
-                              className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse"
-                              aria-label="Running"
-                            />
-                          )}
-                          {isSelected && (
-                            <Check className="h-3.5 w-3.5 text-primary" />
-                          )}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+                            <span className="inline-flex items-center gap-1.5 shrink-0">
+                              {relTime && (
+                                <span className="text-[10px] text-muted-foreground/75 tabular-nums">
+                                  {relTime}
+                                </span>
+                              )}
+                              {isRunning && (
+                                <span
+                                  className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse"
+                                  aria-label="Running"
+                                />
+                              )}
+                              {isSelected && (
+                                <Check className="h-3.5 w-3.5 text-primary" />
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}

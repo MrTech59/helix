@@ -12,7 +12,14 @@ fn detects_default_session_titles() {
     assert!(is_default_session_title("Quick Chat"));
     assert!(is_default_session_title("Team session"));
     assert!(is_default_session_title("Team Session"));
+    assert!(is_default_session_title("New thread"));
+    assert!(is_default_session_title("Workspace Captain"));
+    assert!(is_default_session_title("Workspace Captain #2"));
+    assert!(is_default_session_title("Captain · helix-acp"));
+    assert!(is_default_session_title("Captain - Health"));
+    assert!(is_default_session_title("New Workspace Captain"));
     assert!(!is_default_session_title("Audit Repository"));
+    assert!(!is_default_session_title("Remote worker bugfixes"));
 }
 
 #[test]

@@ -5318,10 +5318,10 @@ function App() {
               setSimpleOverlaySession(null);
               openSession(sess, "focus");
             }}
-            onNewCaptainSession={() => {
+            onNewCaptainSession={(projectId) => {
               setSimpleShowInbox(false);
               setSimpleOverlaySession(null);
-              void handleCreateCaptainSession(null);
+              void handleCreateCaptainSession(projectId);
             }}
             onToggleInbox={() => {
               setSimpleOverlaySession(null);
