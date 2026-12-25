@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
@@ -196,8 +196,18 @@ export default function TaskQueueBoard({
 
   // Create PR modal for a task
   const [prModalTask, setPrModalTask] = useState<QueuedTask | null>(null);
+  const isMountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const loadAll = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -208,15 +218,25 @@ export default function TaskQueueBoard({
         listTeamPresets(project.id).catch(() => [] as TeamPreset[]),
         listWorkerNodes().catch(() => [] as WorkerNode[]),
       ]);
+      if (!isMountedRef.current || seq !== loadSeqRef.current) return;
       setTasks(taskList);
+      setReviewTask((prev) => {
+        if (!prev) return null;
+        const latest = taskList.find((t) => t.id === prev.id);
+        if (!latest || latest.status !== "needs_review") return null;
+        return latest;
+      });
       setConfig(queueCfg);
       setAgents(conns);
       setPresets(teamPresets);
       setWorkerNodes(nodes);
     } catch (err) {
+      if (!isMountedRef.current || seq !== loadSeqRef.current) return;
       setError(String(err));
     } finally {
-      setLoading(false);
+      if (isMountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [project.id]);
 
@@ -225,18 +245,57 @@ export default function TaskQueueBoard({
   }, [loadAll]);
 
   useEffect(() => {
-    let unlisten: (() => void) | null = null;
-    backendListen<{ projectId?: string }>("task-queue-updated", (event) => {
-      if (!event.payload?.projectId || event.payload.projectId === project.id) {
-        void loadAll();
-      }
-    })
-      .then((fn) => {
-        unlisten = fn;
-      })
-      .catch(() => {});
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleRefresh = () => {
+      if (!active) return;
+      if (refreshTimer !== null) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        if (active) void loadAll();
+      }, 25);
+    };
+
+    const register = (promise?: Promise<() => void>) => {
+      if (!promise) return;
+      void promise
+        .then((fn) => {
+          if (active) unlisteners.push(fn);
+          else fn();
+        })
+        .catch(() => {});
+    };
+
+    if (typeof backendListen === "function") {
+      register(
+        backendListen<{ projectId?: string }>("task-queue-updated", (event) => {
+          if (!event.payload?.projectId || event.payload.projectId === project.id) {
+            scheduleRefresh();
+          }
+        }),
+      );
+      register(
+        backendListen("ws-reconnected", () => {
+          scheduleRefresh();
+        }),
+      );
+    }
+
     return () => {
-      if (unlisten) unlisten();
+      active = false;
+      if (refreshTimer !== null) {
+        clearTimeout(refreshTimer);
+        refreshTimer = null;
+      }
+      for (const fn of unlisteners) {
+        try {
+          fn();
+        } catch {
+          // ignore
+        }
+      }
     };
   }, [loadAll, project.id]);
 

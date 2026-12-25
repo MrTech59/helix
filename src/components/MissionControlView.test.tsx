@@ -8,6 +8,7 @@ import {
   saveDismissedActionItemIds,
 } from "./ActionNeededCard";
 import * as api from "../api";
+import { backendListen } from "../backend";
 import type {
   CrossProjectQueuedTask,
   Project,
@@ -655,7 +656,7 @@ describe("MissionControlView", () => {
     );
 
     expect(await screen.findByTestId("mc-task-queue-tab")).toBeInTheDocument();
-    expect(screen.getByTestId("mc-task-item-t-rev-1")).toBeInTheDocument();
+    expect(await screen.findByTestId("mc-task-item-t-rev-1")).toBeInTheDocument();
     expect(screen.queryByTestId("mc-task-item-t-run-1")).not.toBeInTheDocument();
   });
 
@@ -975,5 +976,341 @@ describe("MissionControlView", () => {
     expect(
       within(recentRow).getByRole("button", { name: /Start Queue/i }),
     ).toBeDisabled();
+  });
+
+  it("does not drop getProjectActivityRollup when inbox:updated arrives within 25ms after project:activity_updated", async () => {
+    let activityHandler: ((summary: ProjectActivitySummary) => void) | null =
+      null;
+    let inboxHandler: ((event?: never) => void) | null = null;
+    vi.mocked(api.onProjectActivityUpdated).mockImplementation(async (cb) => {
+      activityHandler = cb;
+      return () => {};
+    });
+    vi.mocked(api.onInboxUpdated).mockImplementation(async (cb) => {
+      inboxHandler = () => cb({ reason: "test", projectId: null, sessionId: null });
+      return () => {};
+    });
+
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("mc-project-card-p-attn");
+    expect(api.getProjectActivityRollup).toHaveBeenCalledTimes(1);
+
+    // First emit project:activity_updated (starts 25ms timer with includeRollup=false),
+    // then immediately emit inbox:updated (requires includeRollup=true).
+    await act(async () => {
+      activityHandler?.(sampleRollup[1]);
+      inboxHandler?.();
+    });
+
+    await waitFor(() => {
+      expect(api.getProjectActivityRollup).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("reconciles Needs You strip and Task Queue tab on task-queue-updated (e.g. external PR merge)", async () => {
+    let taskQueueHandler: (() => void) | null = null;
+    vi.mocked(backendListen).mockImplementation(async (eventName, cb) => {
+      if (eventName === "task-queue-updated") {
+        taskQueueHandler = cb as () => void;
+      }
+      return () => {};
+    });
+
+    vi.mocked(api.listActionNeededItems).mockResolvedValue([
+      {
+        id: "task_review:t-rev-1",
+        kind: "task_needs_review",
+        projectId: "p-attn",
+        projectName: "Payments",
+        projectAccentColor: null,
+        sessionId: "s-rev-1",
+        sessionTitle: "Fix invoice totals",
+        title: "Fix invoice totals",
+        subtitle: "task/invoice-fix · Needs review",
+        createdAt: "2026-01-03T12:00:00Z",
+        payload: {
+          taskId: "t-rev-1",
+          title: "Fix invoice totals",
+          sessionId: "s-rev-1",
+          worktreeBranch: "task/invoice-fix",
+          prUrl: null,
+        },
+      },
+    ]);
+
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    expect(
+      await screen.findByTestId("mc-needs-you-review-t-rev-1"),
+    ).toBeInTheDocument();
+
+    // External PR merge reconciles t-rev-1 -> done and emits task-queue-updated
+    vi.mocked(api.listAllQueuedTasks).mockResolvedValue([
+      { ...sampleTasks[0], status: "done" },
+      sampleTasks[1],
+    ]);
+    vi.mocked(api.listActionNeededItems).mockResolvedValue([]);
+    vi.mocked(api.getProjectActivityRollup).mockResolvedValue([
+      {
+        ...sampleRollup[0],
+        needsReviewTasksCount: 0,
+        pendingPermissionsCount: 0,
+        needsAttentionCount: 0,
+        needsReviewTasks: [],
+        pendingPermissions: [],
+        healthState: "idle",
+      },
+      sampleRollup[1],
+      sampleRollup[2],
+    ]);
+
+    await act(async () => {
+      taskQueueHandler?.();
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("mc-needs-you-review-t-rev-1"),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("provides accessible Cancel button on queued/running tasks in Task Queue tab and removes cancelled task", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.cancelQueuedTask).mockResolvedValue({
+      ...sampleTasks[1],
+      status: "cancelled",
+    } as never);
+
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        initialTab="task_queue"
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("mc-task-item-t-run-1");
+    const cancelBtn = screen.getByRole("button", {
+      name: "Cancel Rebuild inverted index",
+    });
+
+    vi.mocked(api.listAllQueuedTasks).mockResolvedValue([
+      sampleTasks[0],
+      { ...sampleTasks[1], status: "cancelled" },
+    ]);
+
+    await user.click(cancelBtn);
+    expect(api.cancelQueuedTask).toHaveBeenCalledWith("t-run-1");
+    await waitFor(() => {
+      expect(screen.queryByTestId("mc-task-item-t-run-1")).not.toBeInTheDocument();
+    });
+  });
+
+  it("immediately moves a project to Paused / Archived when its lifecycle_status prop changes before project:activity_updated arrives", async () => {
+    const { rerender } = render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    const attnSection = await screen.findByTestId("mc-section-needs-attention");
+    expect(within(attnSection).getByText("Payments")).toBeInTheDocument();
+
+    // Pause p-attn via prop update without emitting project:activity_updated
+    const pausedProjects = sampleProjects.map((p) =>
+      p.id === "p-attn" ? { ...p, lifecycle_status: "paused" as const } : p,
+    );
+    rerender(
+      <MissionControlView
+        projects={pausedProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    const pausedSection = await screen.findByTestId(
+      "mc-section-paused-archived",
+    );
+    expect(within(pausedSection).getByText("Payments")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("mc-section-needs-attention"),
+    ).not.toBeInTheDocument();
+
+    // Archive p-attn
+    const archivedProjects = sampleProjects.map((p) =>
+      p.id === "p-attn" ? { ...p, lifecycle_status: "archived" as const } : p,
+    );
+    rerender(
+      <MissionControlView
+        projects={archivedProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+    expect(
+      within(screen.getByTestId("mc-section-paused-archived")).getByText(
+        "Payments",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("refreshes Mission Control data on ws-reconnected", async () => {
+    let reconnectHandler: (() => void) | null = null;
+    vi.mocked(backendListen).mockImplementation(async (eventName, cb) => {
+      if (eventName === "ws-reconnected") {
+        reconnectHandler = cb as () => void;
+      }
+      return () => {};
+    });
+
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("mc-project-card-p-attn");
+    expect(api.getProjectActivityRollup).toHaveBeenCalledTimes(1);
+    expect(api.listAllQueuedTasks).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      reconnectHandler?.();
+    });
+
+    await waitFor(() => {
+      expect(api.getProjectActivityRollup).toHaveBeenCalledTimes(2);
+      expect(api.listAllQueuedTasks).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("clears blocked Teamwork item from Needs You and transitions project from Needs Attention to Busy then Idle on live events", async () => {
+    let activityHandler: ((summary: ProjectActivitySummary) => void) | null =
+      null;
+    let inboxHandler: ((event?: never) => void) | null = null;
+    vi.mocked(api.onProjectActivityUpdated).mockImplementation(async (cb) => {
+      activityHandler = cb;
+      return () => {};
+    });
+    vi.mocked(api.onInboxUpdated).mockImplementation(async (cb) => {
+      inboxHandler = () => cb({ reason: "test", projectId: null, sessionId: null });
+      return () => {};
+    });
+
+    vi.mocked(api.listActionNeededItems).mockResolvedValue([
+      {
+        id: "teamwork:t-tw-1",
+        kind: "teamwork_blocked",
+        projectId: "p-attn",
+        projectName: "Payments",
+        projectAccentColor: null,
+        sessionId: "s-tw-1",
+        sessionTitle: "Ship Billing",
+        title: "Worker T1 failed",
+        subtitle: "Tests failed",
+        createdAt: "2026-01-03T12:00:00Z",
+        payload: {
+          runId: "run-1",
+          taskId: "t-tw-1",
+          taskKey: "T1",
+          role: "backend_engineer",
+          taskStatus: "failed",
+          runStatus: "paused",
+          sessionId: "s-tw-1",
+          canRetry: true,
+          canResume: true,
+        },
+      },
+    ]);
+
+    render(
+      <MissionControlView
+        projects={[sampleProjects[0]]}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    expect(
+      await screen.findByTestId("mc-needs-you-item-teamwork:t-tw-1"),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("mc-section-needs-attention")).getByText(
+        "Payments",
+      ),
+    ).toBeInTheDocument();
+
+    // Teamwork task retried -> running (busy), Needs You clears
+    const busySummary: ProjectActivitySummary = {
+      ...sampleRollup[0],
+      runningSessionsCount: 1,
+      needsReviewTasksCount: 0,
+      pendingPermissionsCount: 0,
+      blockedTeamworkCount: 0,
+      needsAttentionCount: 0,
+      needsReviewTasks: [],
+      pendingPermissions: [],
+      healthState: "busy",
+    };
+    vi.mocked(api.listActionNeededItems).mockResolvedValue([]);
+    vi.mocked(api.getProjectActivityRollup).mockResolvedValue([busySummary]);
+
+    await act(async () => {
+      activityHandler?.(busySummary);
+      inboxHandler?.();
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("mc-needs-you-item-teamwork:t-tw-1"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(screen.getByTestId("mc-section-busy")).getByText("Payments"),
+      ).toBeInTheDocument();
+    });
+
+    // Teamwork run completes -> idle
+    const idleSummary: ProjectActivitySummary = {
+      ...busySummary,
+      runningSessionsCount: 0,
+      healthState: "idle",
+    };
+    vi.mocked(api.getProjectActivityRollup).mockResolvedValue([idleSummary]);
+
+    await act(async () => {
+      activityHandler?.(idleSummary);
+    });
+
+    await waitFor(() => {
+      expect(
+        within(screen.getByTestId("mc-section-idle")).getByText("Payments"),
+      ).toBeInTheDocument();
+    });
   });
 });

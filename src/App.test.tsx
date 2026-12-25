@@ -13,6 +13,7 @@ import * as backend from "./backend";
 import * as updater from "./updater";
 import * as soundAlerts from "./utils/soundAlerts";
 import * as desktopNotifications from "./utils/desktopNotifications";
+import type { Project, Session } from "./types";
 import {
   DEFAULT_SETTINGS,
   PINNED_SESSIONS_STORAGE_KEY,
@@ -4800,6 +4801,189 @@ describe("App", () => {
         screen.getAllByText("Linux CI Musl Build Fix").length,
       ).toBeGreaterThanOrEqual(2);
       expect(screen.queryByText("New Chat")).not.toBeInTheDocument();
+    });
+  });
+
+  it("prunes child worker sessions and refreshes Inbox and project activity when deleting a Teamwork parent session", async () => {
+    const user = userEvent.setup();
+    const project: Project = {
+      id: "p-del-tw",
+      name: "Core",
+      description: "",
+      instructions: "",
+      working_dir: "C:\\core",
+      default_agent_connection_id: null,
+      default_config_options: "{}",
+      permission_policy: "ask",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const parentSess: Session = {
+      id: "s-tw-parent",
+      project_id: "p-del-tw",
+      title: "Teamwork Parent",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const workerSess: Session = {
+      id: "s-tw-worker",
+      project_id: "p-del-tw",
+      parent_session_id: "s-tw-parent",
+      title: "[T1] Worker",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:01Z",
+      updated_at: "2026-01-01T00:00:01Z",
+    };
+
+    vi.mocked(api.listProjects).mockResolvedValue([project]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([
+      parentSess,
+      workerSess,
+    ]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([]);
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      actionNeededCount: 1,
+      unreadNotificationsCount: 0,
+      totalBadgeCount: 1,
+      snoozedSessionsCount: 0,
+      actionNeeded: [
+        {
+          id: "teamwork:t-1",
+          kind: "teamwork_blocked",
+          projectId: "p-del-tw",
+          projectName: "Core",
+          projectAccentColor: null,
+          sessionId: "s-tw-parent",
+          sessionTitle: "Teamwork Parent",
+          title: "Worker failed",
+          subtitle: null,
+          createdAt: "2026-01-01T00:00:02Z",
+          payload: {
+            runId: "run-1",
+            taskId: "t-1",
+            sessionId: "s-tw-parent",
+            runStatus: "paused",
+            taskStatus: "failed",
+          },
+        },
+      ],
+      snoozedSessions: [],
+    });
+
+    render(<App />);
+
+    // Expand Core project in sidebar
+    await user.click(await screen.findByRole("button", { name: "Toggle Core" }));
+    expect(await screen.findByText("Teamwork Parent")).toBeInTheDocument();
+
+    const inboxCallsBefore = vi.mocked(api.getInboxSummary).mock.calls.length;
+    const rollupCallsBefore = vi.mocked(api.getProjectActivityRollup).mock.calls.length;
+
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      actionNeededCount: 0,
+      unreadNotificationsCount: 0,
+      totalBadgeCount: 0,
+      snoozedSessionsCount: 0,
+      actionNeeded: [],
+      snoozedSessions: [],
+    });
+
+    await user.click(
+      screen.getByRole("button", { name: "Delete Teamwork Parent" }),
+    );
+
+    await waitFor(() => {
+      expect(api.deleteSession).toHaveBeenCalledWith("s-tw-parent");
+      expect(vi.mocked(api.getInboxSummary).mock.calls.length).toBeGreaterThan(
+        inboxCallsBefore,
+      );
+      expect(
+        vi.mocked(api.getProjectActivityRollup).mock.calls.length,
+      ).toBeGreaterThan(rollupCallsBefore);
+    });
+    expect(screen.queryByText("Teamwork Parent")).not.toBeInTheDocument();
+    expect(screen.queryByText("[T1] Worker")).not.toBeInTheDocument();
+  });
+
+  it("refreshes Inbox summary and project activity rollup on project lifecycle change and ws-reconnected", async () => {
+    const user = userEvent.setup();
+    const localListeners = new Map<string, Set<(event: { payload: unknown }) => void>>();
+    vi.mocked(listen).mockImplementation(async (eventName, handler) => {
+      const set = localListeners.get(eventName) ?? new Set();
+      set.add(handler as (event: { payload: unknown }) => void);
+      localListeners.set(eventName, set);
+      return () => {
+        set.delete(handler as (event: { payload: unknown }) => void);
+      };
+    });
+    const project: Project = {
+      id: "p-life",
+      name: "Billing",
+      description: "",
+      instructions: "",
+      working_dir: "C:\\billing",
+      default_agent_connection_id: null,
+      default_config_options: "{}",
+      permission_policy: "ask",
+      lifecycle_status: "active",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(api.listProjects).mockResolvedValue([project]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([]);
+    vi.mocked(api.setProjectLifecycleStatus).mockResolvedValue({
+      ...project,
+      lifecycle_status: "archived",
+    });
+
+    render(<App />);
+
+    await screen.findByRole("button", { name: "Toggle Billing" });
+    const inboxBeforeArchive = vi.mocked(api.getInboxSummary).mock.calls.length;
+    const rollupBeforeArchive = vi.mocked(api.getProjectActivityRollup).mock.calls.length;
+
+    // Open project actions menu and Archive
+    await user.click(
+      screen.getByRole("button", { name: "Project actions for Billing" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitem", { name: /Archive project/i }),
+    );
+
+    await waitFor(() => {
+      expect(api.setProjectLifecycleStatus).toHaveBeenCalledWith(
+        "p-life",
+        "archived",
+      );
+      expect(vi.mocked(api.getInboxSummary).mock.calls.length).toBeGreaterThan(
+        inboxBeforeArchive,
+      );
+      expect(
+        vi.mocked(api.getProjectActivityRollup).mock.calls.length,
+      ).toBeGreaterThan(rollupBeforeArchive);
+    });
+
+    // ws-reconnected should also refresh both inbox summary and project activity rollup
+    const inboxBeforeReconnect = vi.mocked(api.getInboxSummary).mock.calls.length;
+    const rollupBeforeReconnect = vi.mocked(api.getProjectActivityRollup).mock.calls.length;
+
+    act(() => {
+      for (const cb of localListeners.get("ws-reconnected") ?? []) {
+        cb({ payload: undefined });
+      }
+    });
+
+    await waitFor(() => {
+      expect(vi.mocked(api.getInboxSummary).mock.calls.length).toBeGreaterThan(
+        inboxBeforeReconnect,
+      );
+      expect(
+        vi.mocked(api.getProjectActivityRollup).mock.calls.length,
+      ).toBeGreaterThan(rollupBeforeReconnect);
     });
   });
 });

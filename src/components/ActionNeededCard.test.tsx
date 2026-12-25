@@ -5,6 +5,7 @@ import ActionNeededCard, {
   DISMISSED_ACTION_ITEMS_KEY,
   buildActionNeededFallbackFromActivity,
   canQuickApproveActionNeededItem,
+  deriveProjectHealthState,
   loadDismissedActionItemIds,
   pruneDismissedActionItemIds,
   quickApproveActionNeededItem,
@@ -26,6 +27,7 @@ vi.mock("../api", () => ({
   replyToNotification: vi.fn(),
   dismissNotification: vi.fn(),
   approveQueuedTask: vi.fn(),
+  cancelQueuedTask: vi.fn(),
   retryTeamworkTask: vi.fn(),
   resumeTeamworkRun: vi.fn(),
   snoozeSession: vi.fn(),
@@ -37,6 +39,7 @@ describe("ActionNeededCard helpers & component", () => {
     localStorage.removeItem(DISMISSED_ACTION_ITEMS_KEY);
     vi.mocked(api.resolvePermissionAction).mockResolvedValue(undefined);
     vi.mocked(api.approveQueuedTask).mockResolvedValue({} as never);
+    vi.mocked(api.cancelQueuedTask).mockResolvedValue({} as never);
     vi.mocked(api.retryTeamworkTask).mockResolvedValue({} as never);
     vi.mocked(api.resumeTeamworkRun).mockResolvedValue({} as never);
     vi.mocked(api.snoozeSession).mockResolvedValue({} as never);
@@ -412,5 +415,63 @@ describe("ActionNeededCard helpers & component", () => {
       new Set(["question:s1:m1", "teamwork:run:r1"]),
     );
     expect(busyReconciled.healthState).toBe("busy");
+  });
+
+  it("deriveProjectHealthState prioritizes paused and archived over stale attention or running counts", () => {
+    expect(deriveProjectHealthState("paused", 3, 2, 1, 4, true, false)).toBe(
+      "paused",
+    );
+    expect(deriveProjectHealthState("archived", 3, 2, 1, 4, true, false)).toBe(
+      "archived",
+    );
+    expect(deriveProjectHealthState("active", 1, 1, 0, 0, true, false)).toBe(
+      "needs_you",
+    );
+    expect(deriveProjectHealthState("active", 0, 1, 0, 0, true, false)).toBe(
+      "busy",
+    );
+  });
+
+  it("dismissing a task_needs_review card calls cancelQueuedTask on the backend instead of localStorage-only dismissal", async () => {
+    const user = userEvent.setup();
+    const onResolved = vi.fn();
+    const onDismissItem = vi.fn();
+
+    const reviewItem: ActionNeededItem = {
+      id: "task_review:t-rev-1",
+      kind: "task_needs_review",
+      projectId: "p1",
+      projectName: "Payments",
+      projectAccentColor: null,
+      sessionId: "s-rev-1",
+      sessionTitle: "Fix invoice totals",
+      title: "Fix invoice totals",
+      subtitle: "task/invoice-fix · Needs review",
+      createdAt: "2026-01-03T12:00:00Z",
+      payload: {
+        taskId: "t-rev-1",
+        title: "Fix invoice totals",
+        sessionId: "s-rev-1",
+        worktreeBranch: "task/invoice-fix",
+        prUrl: null,
+      },
+    };
+
+    render(
+      <ActionNeededCard
+        item={reviewItem}
+        onOpenSession={vi.fn()}
+        onDismissItem={onDismissItem}
+        onResolved={onResolved}
+      />,
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "Dismiss Fix invoice totals" }),
+    );
+
+    expect(api.cancelQueuedTask).toHaveBeenCalledWith("t-rev-1");
+    expect(onResolved).toHaveBeenCalledTimes(1);
+    expect(onDismissItem).not.toHaveBeenCalled();
   });
 });

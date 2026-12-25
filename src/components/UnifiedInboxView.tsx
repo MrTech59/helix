@@ -31,6 +31,7 @@ import {
   replyToNotification,
   unsnoozeSession,
 } from "../api";
+import { backendListen } from "../backend";
 import type {
   ActionNeededItem,
   AgentNotificationActionPayload,
@@ -247,9 +248,24 @@ export default function UnifiedInboxView({
     }
   }, [projectFilter, unreadOnly]);
 
+  const projectsLifecycleSignature = useMemo(
+    () =>
+      projects
+        .map((p) => `${p.id}:${p.lifecycle_status ?? "active"}`)
+        .join("|"),
+    [projects],
+  );
+  const prevProjectsLifecycleRef = useRef(projectsLifecycleSignature);
+
   useEffect(() => {
     void loadInbox();
   }, [loadInbox]);
+
+  useEffect(() => {
+    if (prevProjectsLifecycleRef.current === projectsLifecycleSignature) return;
+    prevProjectsLifecycleRef.current = projectsLifecycleSignature;
+    void loadInbox();
+  }, [projectsLifecycleSignature, loadInbox]);
 
   useEffect(() => {
     let active = true;
@@ -299,6 +315,18 @@ export default function UnifiedInboxView({
     if (typeof onSessionSnoozeUpdated === "function") {
       register(
         onSessionSnoozeUpdated(() => {
+          scheduleRefresh();
+        }),
+      );
+    }
+    if (typeof backendListen === "function") {
+      register(
+        backendListen("task-queue-updated", () => {
+          scheduleRefresh();
+        }),
+      );
+      register(
+        backendListen("ws-reconnected", () => {
           scheduleRefresh();
         }),
       );

@@ -2074,4 +2074,159 @@ describe("ProjectSidebar", () => {
 
     expect(onHideWorkspaceNavItem).toHaveBeenCalledTimes(4);
   });
+
+  it("automatically wakes a snoozed session when snoozed_until expires on the client clock", async () => {
+    vi.useFakeTimers();
+    try {
+      const baseNow = new Date("2026-06-01T12:00:00.000Z").getTime();
+      vi.setSystemTime(baseNow);
+
+      const snoozedSoon: Session = {
+        id: "s-expire",
+        project_id: null,
+        title: "Expiring Snooze Chat",
+        agent_connection_id: null,
+        acp_session_id: null,
+        snoozed_until: new Date(baseNow + 5_000).toISOString(),
+        created_at: "2026-06-01T11:00:00.000Z",
+        updated_at: "2026-06-01T11:55:00.000Z",
+      };
+
+      render(
+        <ProjectSidebar
+          projects={[]}
+          sessionsByProject={{}}
+          standaloneSessions={[snoozedSoon]}
+          selectedProjectId={null}
+          openSessionIds={[]}
+          focusedSessionId={null}
+          sessionActivity={{}}
+          onSelectProject={vi.fn()}
+          onCreateProject={vi.fn()}
+          onCreateSession={vi.fn()}
+          onCreateStandaloneSession={vi.fn()}
+          onDeleteSession={vi.fn()}
+          onOpenSession={vi.fn()}
+          onRenameSession={vi.fn()}
+          onOpenBackends={vi.fn()}
+          activeBackendLabel="Local"
+          darkMode={false}
+          onToggleDarkMode={vi.fn()}
+        />,
+      );
+
+      // Initially snoozed -> inside Snoozed drawer, not in Quick Chats
+      expect(screen.getByTestId("sidebar-snoozed-sessions")).toBeInTheDocument();
+      expect(screen.queryByText("Expiring Snooze Chat")).not.toBeInTheDocument();
+
+      // Advance past snoozed_until without any WS event
+      await act(async () => {
+        vi.advanceTimersByTime(6_000);
+      });
+
+      expect(
+        screen.queryByTestId("sidebar-snoozed-sessions"),
+      ).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /Quick Chats/i }));
+      expect(screen.getByText("Expiring Snooze Chat")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hides stale attention, running, and queued health counters on archived and paused projects", () => {
+    const lifecycleProjects: Project[] = [
+      {
+        ...sampleProjects[0],
+        id: "p-arch",
+        name: "Archived App",
+        lifecycle_status: "archived",
+      },
+      {
+        ...sampleProjects[0],
+        id: "p-pause",
+        name: "Paused App",
+        lifecycle_status: "paused",
+      },
+    ];
+
+    render(
+      <ProjectSidebar
+        projects={lifecycleProjects}
+        sessionsByProject={{}}
+        standaloneSessions={[]}
+        selectedProjectId={null}
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{}}
+        projectActivityById={{
+          "p-arch": {
+            projectId: "p-arch",
+            lifecycleStatus: "archived",
+            pinned: false,
+            groupName: null,
+            sortOrder: 0,
+            accentColor: null,
+            runningSessionsCount: 1,
+            runningTasksCount: 1,
+            queuedTasksCount: 2,
+            needsReviewTasksCount: 1,
+            pendingPermissionsCount: 1,
+            needsAttentionCount: 2,
+            lastActivityAt: "2026-01-03T12:00:00Z",
+            autoStart: true,
+            maxConcurrency: 1,
+            healthState: "archived",
+            activeSessions: [],
+            runningTasks: [],
+            needsReviewTasks: [],
+            pendingPermissions: [],
+          },
+          "p-pause": {
+            projectId: "p-pause",
+            lifecycleStatus: "paused",
+            pinned: false,
+            groupName: null,
+            sortOrder: 1,
+            accentColor: null,
+            runningSessionsCount: 1,
+            runningTasksCount: 0,
+            queuedTasksCount: 2,
+            needsReviewTasksCount: 1,
+            pendingPermissionsCount: 0,
+            needsAttentionCount: 1,
+            lastActivityAt: "2026-01-03T12:00:00Z",
+            autoStart: true,
+            maxConcurrency: 1,
+            healthState: "paused",
+            activeSessions: [],
+            runningTasks: [],
+            needsReviewTasks: [],
+            pendingPermissions: [],
+          },
+        }}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={false}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    // Reveal archived projects
+    fireEvent.click(screen.getByRole("button", { name: /Archived/i }));
+
+    expect(
+      screen.queryByTestId("project-health-counters-p-arch"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("project-health-counters-p-pause"),
+    ).not.toBeInTheDocument();
+  });
 });
