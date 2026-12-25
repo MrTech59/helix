@@ -4761,6 +4761,936 @@ pub async fn handle_manage_teamwork(
 }
 
 // ---------------------------------------------------------------------------
+// Inbox, Automations, Git, Task Queue, Session Org, Quotas, Presets & Sync Tools
+// ---------------------------------------------------------------------------
+
+pub async fn handle_get_inbox(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let resolved_project_id = if let Some(pid) = opt_str(args, "projectId") {
+        Some(resolve_project(ctx.db, pid).await?.id)
+    } else if let Some(pname) = opt_str(args, "projectName") {
+        match resolve_project_or_standalone(ctx.db, pname).await? {
+            ProjectTarget::Project(p) => Some(p.id),
+            ProjectTarget::Standalone => None,
+        }
+    } else {
+        None
+    };
+    let include_read = opt_bool_val(args, "includeReadNotifications").unwrap_or(false);
+
+    let summary = crate::activity::get_inbox_summary(ctx.db, &ctx.acp_manager)
+        .await
+        .map_err(AppControlError::action_failed)?;
+    let action_items = crate::activity::list_action_needed_items(
+        ctx.db,
+        &ctx.acp_manager,
+        resolved_project_id.as_deref(),
+    )
+    .await
+    .map_err(AppControlError::action_failed)?;
+    let notifications = crate::notifications::list_notifications(
+        ctx.db,
+        crate::notifications::ListNotificationsFilter {
+            unread_only: Some(!include_read),
+            include_dismissed: Some(false),
+            include_snoozed: Some(false),
+            project_id: resolved_project_id,
+            limit: Some(50),
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(AppControlError::action_failed)?;
+
+    Ok(json!({
+        "summary": summary,
+        "actionNeededItems": action_items,
+        "notifications": notifications,
+    }))
+}
+
+pub async fn handle_manage_inbox(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let action = opt_str(args, "action")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+    match action {
+        "snooze" => {
+            let sid = opt_str(args, "sessionId").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'sessionId' for snooze.")
+            })?;
+            let until = if let Some(raw) = opt_str(args, "snoozeUntil") {
+                chrono::DateTime::parse_from_rfc3339(raw)
+                    .map(|dt| dt.with_timezone(&Utc))
+                    .map_err(|e| {
+                        AppControlError::invalid_params(format!("Invalid snoozeUntil: {}", e))
+                    })?
+            } else {
+                let mins = args
+                    .get("snoozeMinutes")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(60);
+                Utc::now() + chrono::Duration::minutes(mins)
+            };
+            let sess = crate::notifications::snooze_session(
+                ctx.db,
+                &ctx.acp_manager,
+                ctx.sink,
+                sid,
+                until,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            Ok(json!({ "ok": true, "sessionId": sess.id, "snoozedUntil": until.to_rfc3339() }))
+        }
+        "unsnooze" => {
+            let sid = opt_str(args, "sessionId").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'sessionId' for unsnooze.")
+            })?;
+            let sess = crate::notifications::unsnooze_session(
+                ctx.db,
+                &ctx.acp_manager,
+                ctx.sink,
+                sid,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            Ok(json!({ "ok": true, "sessionId": sess.id }))
+        }
+        "mark_notification_read" => {
+            let nid = opt_str(args, "notificationId").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'notificationId'.")
+            })?;
+            let n = crate::notifications::mark_notification_read(ctx.db, ctx.sink, nid)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            Ok(json!({ "ok": true, "notification": n }))
+        }
+        "mark_all_notifications_read" => {
+            let pid = opt_str(args, "projectId");
+            let count = crate::notifications::mark_all_notifications_read(ctx.db, ctx.sink, pid)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            Ok(json!({ "ok": true, "updatedCount": count }))
+        }
+        "dismiss_notification" => {
+            let nid = opt_str(args, "notificationId").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'notificationId'.")
+            })?;
+            let n = crate::notifications::dismiss_notification(
+                ctx.db,
+                Some(&ctx.acp_manager),
+                ctx.sink,
+                nid,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            Ok(json!({ "ok": true, "notification": n }))
+        }
+        "dismiss_all_notifications" => {
+            let pid = opt_str(args, "projectId");
+            let count = crate::notifications::dismiss_all_notifications(
+                ctx.db,
+                Some(&ctx.acp_manager),
+                ctx.sink,
+                pid,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            Ok(json!({ "ok": true, "dismissedCount": count }))
+        }
+        other => Err(AppControlError::invalid_params(format!(
+            "Unsupported inbox action '{}'.",
+            other
+        ))),
+    }
+}
+
+pub async fn handle_list_automations(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let resolved_project_id = if let Some(pid) = opt_str(args, "projectId") {
+        Some(resolve_project(ctx.db, pid).await?.id)
+    } else if let Some(pname) = opt_str(args, "projectName") {
+        match resolve_project_or_standalone(ctx.db, pname).await? {
+            ProjectTarget::Project(p) => Some(p.id),
+            ProjectTarget::Standalone => None,
+        }
+    } else {
+        None
+    };
+
+    let automations = crate::automations::list_automations(ctx.db, resolved_project_id)
+        .await
+        .map_err(AppControlError::action_failed)?;
+
+    let runs = if let Some(aid) = opt_str(args, "automationId") {
+        let limit = args.get("runsLimit").and_then(|v| v.as_i64()).or(Some(10));
+        Some(
+            crate::automations::list_automation_runs(ctx.db, aid, limit)
+                .await
+                .map_err(AppControlError::action_failed)?,
+        )
+    } else {
+        None
+    };
+
+    Ok(json!({
+        "automations": automations,
+        "runs": runs,
+    }))
+}
+
+pub async fn handle_manage_automation(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let action = opt_str(args, "action")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+    match action {
+        "create" => {
+            let name = opt_str(args, "name")
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'name'."))?
+                .to_string();
+            let prompt = opt_str(args, "prompt")
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'prompt'."))?
+                .to_string();
+            let project_id = if let Some(pid) = opt_str(args, "projectId") {
+                Some(resolve_project(ctx.db, pid).await?.id)
+            } else if let Some(pname) = opt_str(args, "projectName") {
+                match resolve_project_or_standalone(ctx.db, pname).await? {
+                    ProjectTarget::Project(p) => Some(p.id),
+                    ProjectTarget::Standalone => None,
+                }
+            } else {
+                None
+            };
+            let agent_id = if let Some(aid) = opt_str(args, "agentId") {
+                Some(resolve_agent_connection(ctx.db, aid).await?.id)
+            } else if let Some(aname) = opt_str(args, "agentName") {
+                Some(resolve_agent_connection(ctx.db, aname).await?.id)
+            } else {
+                None
+            };
+            let target_node_id = match opt_str(args, "targetNodeId") {
+                Some(raw) if !raw.eq_ignore_ascii_case("local") => {
+                    crate::teamwork::resolve_worker_node_id_by_ref(ctx.db, raw).await
+                }
+                _ => None,
+            };
+            let input = crate::automations::CreateAutomationInput {
+                name,
+                description: opt_str(args, "description").unwrap_or("").to_string(),
+                project_id,
+                working_dir: None,
+                execution_mode: opt_str(args, "executionMode")
+                    .unwrap_or("prompt")
+                    .to_string(),
+                agent_connection_id: agent_id,
+                config_options_json: "{}".to_string(),
+                team_preset_id: opt_str(args, "teamPresetId").map(String::from),
+                prompt_template: prompt,
+                cron_expression: opt_str(args, "cronExpression")
+                    .unwrap_or("0 9 * * *")
+                    .to_string(),
+                timezone: opt_str(args, "timezone").unwrap_or("UTC").to_string(),
+                enabled: opt_bool_val(args, "enabled").unwrap_or(true),
+                target_node_id,
+                use_worktree: opt_bool_val(args, "useWorktree").unwrap_or(false),
+                permission_policy: "read-only".to_string(),
+                notify_on_completion: true,
+                notify_on_failure: true,
+                trigger_type: "schedule".to_string(),
+                webhook_provider: "generic".to_string(),
+                webhook_secret: None,
+                event_filter_json: "{}".to_string(),
+                rate_limit_per_minute: None,
+            };
+            let created = crate::automations::create_automation(ctx.db, input)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "automations");
+            Ok(json!({ "ok": true, "automation": created }))
+        }
+        "update" => {
+            let aid = opt_str(args, "automationId").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'automationId'.")
+            })?;
+            let target_node_patch = match opt_str(args, "targetNodeId") {
+                Some(raw) if raw.eq_ignore_ascii_case("local") => Some(None),
+                Some(raw) => Some(crate::teamwork::resolve_worker_node_id_by_ref(ctx.db, raw).await),
+                None => None,
+            };
+            let patch = crate::automations::UpdateAutomationInput {
+                name: opt_str(args, "name").map(String::from),
+                description: opt_str(args, "description").map(String::from),
+                execution_mode: opt_str(args, "executionMode").map(String::from),
+                prompt_template: opt_str(args, "prompt").map(String::from),
+                cron_expression: opt_str(args, "cronExpression").map(String::from),
+                timezone: opt_str(args, "timezone").map(String::from),
+                enabled: opt_bool_val(args, "enabled"),
+                target_node_id: target_node_patch,
+                use_worktree: opt_bool_val(args, "useWorktree"),
+                ..Default::default()
+            };
+            let updated = crate::automations::update_automation(ctx.db, aid, patch)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "automations");
+            Ok(json!({ "ok": true, "automation": updated }))
+        }
+        "toggle" => {
+            let aid = opt_str(args, "automationId").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'automationId'.")
+            })?;
+            let enabled = opt_bool_val(args, "enabled").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'enabled' boolean.")
+            })?;
+            let updated = crate::automations::toggle_automation_enabled(ctx.db, aid, enabled)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "automations");
+            Ok(json!({ "ok": true, "automation": updated }))
+        }
+        "delete" => {
+            let aid = opt_str(args, "automationId").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'automationId'.")
+            })?;
+            crate::automations::delete_automation(ctx.db, aid)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "automations");
+            Ok(json!({ "ok": true, "deletedId": aid }))
+        }
+        "trigger_now" => {
+            let aid = opt_str(args, "automationId").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'automationId'.")
+            })?;
+            let run = crate::automations::trigger_automation_now(
+                ctx.db.clone(),
+                Arc::clone(&ctx.acp_manager),
+                ctx.sink.cloned(),
+                aid,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            Ok(json!({ "ok": true, "run": run }))
+        }
+        other => Err(AppControlError::invalid_params(format!(
+            "Unsupported automation action '{}'.",
+            other
+        ))),
+    }
+}
+
+pub async fn handle_get_session_git(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let sid = opt_str(args, "sessionId")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'sessionId'."))?;
+    let include_diff = opt_bool_val(args, "includeDiff").unwrap_or(true);
+    let include_branches = opt_bool_val(args, "includeBranches").unwrap_or(false);
+
+    let session = service::get_session(ctx.db, sid.to_string())
+        .await
+        .map_err(|e| AppControlError::not_found(format!("Session not found: {}", e)))?;
+    let branch = service::get_session_git_branch_with_manager(
+        ctx.db,
+        &ctx.acp_manager,
+        sid.to_string(),
+    )
+    .await
+    .ok()
+    .flatten();
+    let diff = if include_diff {
+        Some(
+            service::get_session_git_diff(ctx.db, &ctx.acp_manager, sid.to_string())
+                .await
+                .map_err(AppControlError::action_failed)?,
+        )
+    } else {
+        None
+    };
+    let branches = if include_branches {
+        if let Some(ref pid) = session.project_id {
+            service::get_project_git_branches(ctx.db, pid.clone()).await.ok()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    Ok(json!({
+        "sessionId": session.id,
+        "branch": branch,
+        "worktreePath": session.worktree_path,
+        "worktreeBranch": session.worktree_branch,
+        "diff": diff,
+        "projectBranches": branches,
+    }))
+}
+
+pub async fn handle_manage_session_git(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let action = opt_str(args, "action")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+    match action {
+        "commit" => {
+            let sid = opt_str(args, "sessionId").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'sessionId' for commit.")
+            })?;
+            let message = opt_str(args, "message").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'message' for commit.")
+            })?;
+            let out = service::commit_session_changes_with_manager(
+                ctx.db,
+                &ctx.acp_manager,
+                sid.to_string(),
+                message.to_string(),
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            Ok(json!({ "ok": true, "output": out }))
+        }
+        "push" => {
+            let sid = opt_str(args, "sessionId").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'sessionId' for push.")
+            })?;
+            let branch = opt_str(args, "branch").map(String::from);
+            let out = service::push_session_git_branch(ctx.db, sid.to_string(), branch)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            Ok(json!({ "ok": true, "output": out }))
+        }
+        "remove_worktree" => {
+            let sid = opt_str(args, "sessionId").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'sessionId' for remove_worktree.")
+            })?;
+            let sess = service::remove_session_worktree(
+                ctx.sink,
+                ctx.db,
+                &ctx.acp_manager,
+                sid.to_string(),
+                None,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "sessions");
+            Ok(json!({ "ok": true, "sessionId": sess.id }))
+        }
+        "merge_teamwork_worktree" => {
+            let tid = opt_str(args, "taskId").ok_or_else(|| {
+                AppControlError::invalid_params(
+                    "Missing required 'taskId' for merge_teamwork_worktree.",
+                )
+            })?;
+            let task = crate::teamwork::engine::merge_teamwork_task_worktree_with_acp(
+                ctx.sink,
+                ctx.db,
+                &ctx.acp_manager,
+                tid.to_string(),
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            Ok(json!({
+                "ok": true,
+                "taskId": task.id,
+                "taskKey": task.task_key,
+                "worktreeMerged": task.worktree_merged,
+            }))
+        }
+        other => Err(AppControlError::invalid_params(format!(
+            "Unsupported git action '{}'.",
+            other
+        ))),
+    }
+}
+
+pub async fn handle_manage_task_queue(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let action = opt_str(args, "action")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+    match action {
+        "approve" => {
+            let tid = opt_str(args, "taskId").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'taskId' for approve.")
+            })?;
+            let merge = opt_bool_val(args, "mergeWorktree").unwrap_or(true);
+            let task = crate::task_queue::approve_queued_task(ctx.db, ctx.sink, tid, merge)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "task_queue");
+            Ok(json!({ "ok": true, "task": task }))
+        }
+        "retry" => {
+            let tid = opt_str(args, "taskId").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'taskId' for retry.")
+            })?;
+            let task = crate::task_queue::retry_queued_task(ctx.db, ctx.sink, tid)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "task_queue");
+            Ok(json!({ "ok": true, "task": task }))
+        }
+        "pause_all" => {
+            let paused = crate::task_queue::set_global_task_queue_paused(ctx.db, true)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "task_queue");
+            Ok(json!({ "ok": true, "paused": paused }))
+        }
+        "resume_all" => {
+            let paused = crate::task_queue::set_global_task_queue_paused(ctx.db, false)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "task_queue");
+            Ok(json!({ "ok": true, "paused": paused }))
+        }
+        other => Err(AppControlError::invalid_params(format!(
+            "Unsupported task queue action '{}'.",
+            other
+        ))),
+    }
+}
+
+pub async fn handle_search_sessions(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let query_text = opt_str(args, "query")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'query'."))?
+        .to_string();
+    let limit = args.get("limit").and_then(|v| v.as_u64()).map(|n| n as u32);
+    let include_tags = opt_bool_val(args, "includeTags").unwrap_or(true);
+
+    let hits = service::search_sessions(ctx.db, query_text, limit)
+        .await
+        .map_err(AppControlError::action_failed)?;
+    let tags = if include_tags {
+        Some(
+            service::list_tags(ctx.db)
+                .await
+                .map_err(AppControlError::action_failed)?,
+        )
+    } else {
+        None
+    };
+
+    Ok(json!({
+        "hits": hits,
+        "tags": tags,
+    }))
+}
+
+pub async fn handle_manage_session(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let action = opt_str(args, "action")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+    let sid = opt_str(args, "sessionId")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'sessionId'."))?;
+
+    match action {
+        "fork" => {
+            let up_to = opt_str(args, "upToMessageId").map(String::from);
+            let res = service::fork_session(ctx.db, &ctx.acp_manager, sid.to_string(), up_to, None)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "sessions");
+            Ok(json!({ "ok": true, "forkedSession": res.session }))
+        }
+        "pin" | "unpin" => {
+            let pinned = crate::ui_preferences::get_pinned_sessions(ctx.db).await;
+            let already_pinned = pinned.iter().any(|id| id == sid);
+            let want_pinned = action == "pin";
+            let next_pinned = if already_pinned != want_pinned {
+                service::toggle_pin_session(ctx.db, sid.to_string(), ctx.sink)
+                    .await
+                    .map_err(AppControlError::action_failed)?
+            } else {
+                pinned
+            };
+            Ok(json!({ "ok": true, "sessionId": sid, "pinned": want_pinned, "pinnedCount": next_pinned.len() }))
+        }
+        "add_tag" => {
+            let tag_name = opt_str(args, "tagName").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'tagName' for add_tag.")
+            })?;
+            let existing_tags = service::list_tags(ctx.db)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            let tag = match existing_tags
+                .into_iter()
+                .find(|t| t.name.eq_ignore_ascii_case(tag_name))
+            {
+                Some(t) => t,
+                None => {
+                    let color = opt_str(args, "tagColor").unwrap_or("#6366f1").to_string();
+                    service::create_tag(ctx.db, tag_name.to_string(), color)
+                        .await
+                        .map_err(AppControlError::action_failed)?
+                }
+            };
+            let tags = service::add_tag_to_session(ctx.db, sid.to_string(), tag.id)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "sessions");
+            Ok(json!({ "ok": true, "sessionId": sid, "tags": tags }))
+        }
+        "remove_tag" => {
+            let tag_name = opt_str(args, "tagName").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'tagName' for remove_tag.")
+            })?;
+            let existing_tags = service::list_tags(ctx.db)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            let tag = existing_tags
+                .into_iter()
+                .find(|t| t.name.eq_ignore_ascii_case(tag_name) || t.id == tag_name)
+                .ok_or_else(|| {
+                    AppControlError::not_found(format!("Tag '{}' not found.", tag_name))
+                })?;
+            let tags = service::remove_tag_from_session(ctx.db, sid.to_string(), tag.id)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "sessions");
+            Ok(json!({ "ok": true, "sessionId": sid, "tags": tags }))
+        }
+        "handoff_worker" => {
+            let raw_node = opt_str(args, "workerNodeId")
+                .or_else(|| opt_str(args, "workerNodeName"))
+                .ok_or_else(|| {
+                    AppControlError::invalid_params(
+                        "Missing required 'workerNodeId' (or 'local') for handoff_worker.",
+                    )
+                })?;
+            let target_node_id = if raw_node.eq_ignore_ascii_case("local") {
+                None
+            } else {
+                Some(
+                    crate::teamwork::resolve_worker_node_id_by_ref(ctx.db, raw_node)
+                        .await
+                        .ok_or_else(|| {
+                            AppControlError::not_found(format!(
+                                "Remote worker node '{}' not found or disabled.",
+                                raw_node
+                            ))
+                        })?,
+                )
+            };
+            let updated = service::handoff_session_worker(
+                ctx.db,
+                &ctx.acp_manager,
+                crate::worker::HandoffSessionWorkerInput {
+                    session_id: sid.to_string(),
+                    target_worker_node_id: target_node_id,
+                    remote_working_dir: None,
+                    remote_sync_mode: None,
+                    agent_connection_id: None,
+                    context_mode: None,
+                    save_project_mapping: Some(false),
+                },
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "sessions");
+            Ok(json!({
+                "ok": true,
+                "sessionId": updated.id,
+                "workerNodeId": updated.worker_node_id,
+            }))
+        }
+        other => Err(AppControlError::invalid_params(format!(
+            "Unsupported session action '{}'.",
+            other
+        ))),
+    }
+}
+
+pub async fn handle_get_usage_and_quotas(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let timeframe = opt_str(args, "timeframe").unwrap_or("7d").to_string();
+    let include_quotas = opt_bool_val(args, "includeQuotas").unwrap_or(true);
+    let force_refresh = opt_bool_val(args, "forceRefreshQuotas").unwrap_or(false);
+
+    let usage = service::get_usage_report(ctx.db, timeframe)
+        .await
+        .map_err(AppControlError::action_failed)?;
+    let quotas = if include_quotas {
+        service::get_provider_quotas(&ctx.acp_manager, force_refresh, None)
+            .await
+            .ok()
+    } else {
+        None
+    };
+
+    Ok(json!({
+        "usage": usage,
+        "quotas": quotas,
+    }))
+}
+
+pub async fn handle_list_team_presets(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let project_id = if let Some(pid) = opt_str(args, "projectId") {
+        Some(resolve_project(ctx.db, pid).await?.id)
+    } else if let Some(pname) = opt_str(args, "projectName") {
+        match resolve_project_or_standalone(ctx.db, pname).await? {
+            ProjectTarget::Project(p) => Some(p.id),
+            ProjectTarget::Standalone => None,
+        }
+    } else {
+        None
+    };
+    let presets = crate::teamwork::list_team_presets(ctx.db, project_id)
+        .await
+        .map_err(AppControlError::action_failed)?;
+    Ok(json!({ "presets": presets }))
+}
+
+pub async fn handle_manage_team_preset(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let action = opt_str(args, "action")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+    match action {
+        "create" => {
+            let name = opt_str(args, "name")
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'name'."))?
+                .to_string();
+            let project_id = if let Some(pid) = opt_str(args, "projectId") {
+                Some(resolve_project(ctx.db, pid).await?.id)
+            } else if let Some(pname) = opt_str(args, "projectName") {
+                match resolve_project_or_standalone(ctx.db, pname).await? {
+                    ProjectTarget::Project(p) => Some(p.id),
+                    ProjectTarget::Standalone => None,
+                }
+            } else {
+                None
+            };
+            let mut roles = Vec::new();
+            if let Some(arr) = args.get("roles").and_then(|v| v.as_array()) {
+                for item in arr {
+                    let role_key = item
+                        .get("role")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("implementer")
+                        .to_lowercase();
+                    let label = item
+                        .get("label")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&role_key)
+                        .to_string();
+                    let instructions = item
+                        .get("instructions")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let role_agent_id = match item.get("agentId").and_then(|v| v.as_str()) {
+                        Some(a) if !a.trim().is_empty() => {
+                            Some(resolve_agent_connection(ctx.db, a).await?.id)
+                        }
+                        _ => None,
+                    };
+                    let mut config_options = HashMap::new();
+                    if let Some(m) = item
+                        .get("model")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        config_options.insert("model".to_string(), m.to_string());
+                    }
+                    let target_node_id = match item
+                        .get("targetNodeId")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(raw) => {
+                            crate::teamwork::resolve_worker_node_id_by_ref(ctx.db, raw).await
+                        }
+                        None => None,
+                    };
+                    roles.push(crate::teamwork::TeamRoleConfig {
+                        role: role_key,
+                        label,
+                        agent_connection_id: role_agent_id,
+                        config_options,
+                        instructions,
+                        enabled: true,
+                        target_node_id,
+                    });
+                }
+            }
+            let input = crate::teamwork::TeamPresetInput {
+                name,
+                description: opt_str(args, "description").unwrap_or("").to_string(),
+                project_id,
+                roles,
+                max_parallel_workers: args
+                    .get("maxParallelWorkers")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(3),
+                max_retries: args.get("maxRetries").and_then(|v| v.as_i64()).unwrap_or(10),
+                auto_run_plan: opt_bool_val(args, "autoRunPlan").unwrap_or(false),
+                auto_approve_workers: opt_bool_val(args, "autoApproveWorkers").unwrap_or(true),
+                auto_merge_worktrees: opt_bool_val(args, "autoMergeWorktrees").unwrap_or(true),
+                is_default: false,
+            };
+            let preset = crate::teamwork::create_team_preset(ctx.db, input)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            Ok(json!({ "ok": true, "preset": preset }))
+        }
+        "delete" => {
+            let pid = opt_str(args, "presetId").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'presetId' for delete.")
+            })?;
+            crate::teamwork::delete_team_preset(ctx.db, pid.to_string())
+                .await
+                .map_err(AppControlError::action_failed)?;
+            Ok(json!({ "ok": true, "deletedId": pid }))
+        }
+        other => Err(AppControlError::invalid_params(format!(
+            "Unsupported team preset action '{}'.",
+            other
+        ))),
+    }
+}
+
+pub async fn handle_sync_project_worker(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let action = opt_str(args, "action")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+    let project_id = if let Some(pid) = opt_str(args, "projectId") {
+        Some(resolve_project(ctx.db, pid).await?.id)
+    } else if let Some(pname) = opt_str(args, "projectName") {
+        match resolve_project_or_standalone(ctx.db, pname).await? {
+            ProjectTarget::Project(p) => Some(p.id),
+            ProjectTarget::Standalone => None,
+        }
+    } else {
+        None
+    };
+    let node_id = match opt_str(args, "workerNodeId").or_else(|| opt_str(args, "workerNodeName")) {
+        Some(raw) => Some(
+            crate::teamwork::resolve_worker_node_id_by_ref(ctx.db, raw)
+                .await
+                .ok_or_else(|| {
+                    AppControlError::not_found(format!(
+                        "Remote worker node '{}' not found or disabled.",
+                        raw
+                    ))
+                })?,
+        ),
+        None => None,
+    };
+
+    if action == "list_mappings" {
+        let mappings = crate::worker_nodes::list_project_node_mappings(
+            ctx.db,
+            project_id.as_deref(),
+            node_id.as_deref(),
+        )
+        .await
+        .map_err(AppControlError::action_failed)?;
+        return Ok(json!({ "mappings": mappings }));
+    }
+
+    let pid = project_id.ok_or_else(|| {
+        AppControlError::invalid_params("Missing required 'projectId' or 'projectName'.")
+    })?;
+    let nid = node_id.ok_or_else(|| {
+        AppControlError::invalid_params("Missing required 'workerNodeId' or 'workerNodeName'.")
+    })?;
+
+    let dir = match action {
+        "pull" => crate::worker::project_sync::ProjectSyncDirection::Pull,
+        "push" => crate::worker::project_sync::ProjectSyncDirection::Push,
+        _ => match opt_str(args, "direction") {
+            Some("pull") => crate::worker::project_sync::ProjectSyncDirection::Pull,
+            _ => crate::worker::project_sync::ProjectSyncDirection::Push,
+        },
+    };
+    let req = crate::worker::project_sync::ProjectSyncRequest {
+        project_id: pid,
+        node_id: nid,
+        direction: dir,
+        remote_working_dir: opt_str(args, "remoteWorkingDir").map(String::from),
+        local_working_dir: None,
+        options: Default::default(),
+    };
+
+    match action {
+        "preview" => {
+            let preview = crate::worker::project_sync::preview_project_sync(
+                ctx.db,
+                &ctx.acp_manager.secret_store,
+                &ctx.acp_manager.ssh_tunnels,
+                req,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            Ok(json!({ "ok": true, "preview": preview }))
+        }
+        "push" => {
+            let res = crate::worker::project_sync::push_project_to_worker(
+                ctx.db,
+                &ctx.acp_manager.secret_store,
+                &ctx.acp_manager.ssh_tunnels,
+                &ctx.acp_manager.attachment_store,
+                ctx.sink,
+                req,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            Ok(json!({ "ok": true, "result": res }))
+        }
+        "pull" => {
+            let res = crate::worker::project_sync::pull_project_from_worker(
+                ctx.db,
+                &ctx.acp_manager.secret_store,
+                &ctx.acp_manager.ssh_tunnels,
+                &ctx.acp_manager.attachment_store,
+                ctx.sink,
+                req,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            Ok(json!({ "ok": true, "result": res }))
+        }
+        other => Err(AppControlError::invalid_params(format!(
+            "Unsupported project sync action '{}'.",
+            other
+        ))),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Workspace Tool Dispatcher
 // ---------------------------------------------------------------------------
 
@@ -4797,6 +5727,19 @@ pub fn call_workspace_tool<'a>(
             "app_start_teamwork" => handle_start_teamwork(ctx, args).await,
             "app_get_teamwork_status" => handle_get_teamwork_status(ctx, args).await,
             "app_manage_teamwork" => handle_manage_teamwork(ctx, args).await,
+            "app_get_inbox" => handle_get_inbox(ctx, args).await,
+            "app_manage_inbox" => handle_manage_inbox(ctx, args).await,
+            "app_list_automations" => handle_list_automations(ctx, args).await,
+            "app_manage_automation" => handle_manage_automation(ctx, args).await,
+            "app_get_session_git" => handle_get_session_git(ctx, args).await,
+            "app_manage_session_git" => handle_manage_session_git(ctx, args).await,
+            "app_manage_task_queue" => handle_manage_task_queue(ctx, args).await,
+            "app_search_sessions" => handle_search_sessions(ctx, args).await,
+            "app_manage_session" => handle_manage_session(ctx, args).await,
+            "app_get_usage_and_quotas" => handle_get_usage_and_quotas(ctx, args).await,
+            "app_list_team_presets" => handle_list_team_presets(ctx, args).await,
+            "app_manage_team_preset" => handle_manage_team_preset(ctx, args).await,
+            "app_sync_project_worker" => handle_sync_project_worker(ctx, args).await,
             _ => Err(AppControlError::unknown_tool(name)),
         }
     })

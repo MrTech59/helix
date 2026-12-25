@@ -38,6 +38,19 @@ pub const WORKSPACE_TOOL_NAMES: &[&str] = &[
     "app_start_teamwork",
     "app_get_teamwork_status",
     "app_manage_teamwork",
+    "app_get_inbox",
+    "app_manage_inbox",
+    "app_list_automations",
+    "app_manage_automation",
+    "app_get_session_git",
+    "app_manage_session_git",
+    "app_manage_task_queue",
+    "app_search_sessions",
+    "app_manage_session",
+    "app_get_usage_and_quotas",
+    "app_list_team_presets",
+    "app_manage_team_preset",
+    "app_sync_project_worker",
 ];
 
 pub fn is_workspace_tool(name: &str) -> bool {
@@ -737,6 +750,12 @@ pub fn app_control_workspace_tool_definitions() -> Value {
     ) {
         arr.extend(tq.iter().cloned());
     }
+    if let (Some(arr), Some(ext)) = (
+        tools.as_array_mut(),
+        app_control_extended_tool_definitions().as_array(),
+    ) {
+        arr.extend(ext.iter().cloned());
+    }
     tools
 }
 
@@ -877,6 +896,242 @@ pub fn app_control_task_queue_tool_definitions() -> Value {
             }
         }
     ])
+}
+
+pub fn app_control_extended_tool_definitions() -> Value {
+    let mut items: Vec<Value> = Vec::new();
+    items.extend(
+        json!([
+        {
+            "name": "app_get_inbox",
+            "description": "Inspect the global Inbox & Needs Attention queue across all projects: summary counts, pending permission approvals, unanswered agent questions, and unread notifications.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string", "description": "Optional project ID filter." },
+                    "projectName": { "type": "string", "description": "Optional project name filter." },
+                    "includeReadNotifications": { "type": "boolean", "description": "Include already-read notifications (default false)." }
+                }
+            }
+        },
+        {
+            "name": "app_manage_inbox",
+            "description": "Triage Inbox items: snooze/unsnooze a session, mark notifications read, or dismiss notifications.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["snooze", "unsnooze", "mark_notification_read", "mark_all_notifications_read", "dismiss_notification", "dismiss_all_notifications"]
+                    },
+                    "sessionId": { "type": "string", "description": "Session ID for snooze / unsnooze." },
+                    "snoozeMinutes": { "type": "integer", "minimum": 1, "maximum": 43200, "description": "Minutes from now to snooze the session (default 60)." },
+                    "snoozeUntil": { "type": "string", "description": "Optional RFC3339 timestamp to snooze until (overrides snoozeMinutes)." },
+                    "notificationId": { "type": "string", "description": "Notification ID for mark_notification_read / dismiss_notification." },
+                    "projectId": { "type": "string", "description": "Optional project filter for mark_all_notifications_read / dismiss_all_notifications." }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": "app_list_automations",
+            "description": "List scheduled/webhook Automations (optionally filtered by project) and optionally recent execution runs for a specific automation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "projectName": { "type": "string" },
+                    "automationId": { "type": "string", "description": "Optional automation ID to include recent runs." },
+                    "runsLimit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                }
+            }
+        },
+        {
+            "name": "app_manage_automation",
+            "description": "Create, update, enable/disable, delete, or immediately trigger an Automation (scheduled cron job or webhook, running locally or on a remote worker, in prompt or teamwork mode).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "update", "toggle", "delete", "trigger_now"] },
+                    "automationId": { "type": "string" },
+                    "name": { "type": "string" },
+                    "description": { "type": "string" },
+                    "projectId": { "type": "string" },
+                    "projectName": { "type": "string" },
+                    "prompt": { "type": "string", "description": "Prompt template to run when triggered." },
+                    "cronExpression": { "type": "string", "description": "5-field cron expression (e.g. '0 9 * * 1-5')." },
+                    "timezone": { "type": "string", "description": "IANA timezone (default 'UTC')." },
+                    "executionMode": { "type": "string", "enum": ["prompt", "teamwork"] },
+                    "teamPresetId": { "type": "string" },
+                    "agentId": { "type": "string" },
+                    "agentName": { "type": "string" },
+                    "targetNodeId": { "type": "string", "description": "Optional remote worker node ID or name (use 'local' to clear)." },
+                    "useWorktree": { "type": "boolean" },
+                    "enabled": { "type": "boolean" }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": "app_get_session_git",
+            "description": "Inspect git state for a session: current branch, changed files/diff, and optionally project git branches.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "includeDiff": { "type": "boolean", "description": "Include file diff entries (default true)." },
+                    "includeBranches": { "type": "boolean", "description": "Include project git branches (default false)." }
+                },
+                "required": ["sessionId"]
+            }
+        },
+        {
+            "name": "app_manage_session_git",
+            "description": "Perform git/worktree operations on a session or teamwork task: commit changes, push branch, remove worktree, or merge a teamwork task's worktree branch.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["commit", "push", "remove_worktree", "merge_teamwork_worktree"] },
+                    "sessionId": { "type": "string" },
+                    "taskId": { "type": "string", "description": "Teamwork task ID for merge_teamwork_worktree." },
+                    "message": { "type": "string", "description": "Commit message for commit." },
+                    "branch": { "type": "string", "description": "Optional branch name for push." }
+                },
+                "required": ["action"]
+            }
+        }
+        ])
+        .as_array()
+        .cloned()
+        .unwrap_or_default(),
+    );
+    items.extend(
+        json!([
+        {
+            "name": "app_manage_task_queue",
+            "description": "Manage project Task Queues: approve a needs_review task (optionally merging its worktree), retry a failed/cancelled task, or pause/resume all task queues.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["approve", "retry", "pause_all", "resume_all"] },
+                    "taskId": { "type": "string" },
+                    "mergeWorktree": { "type": "boolean", "description": "For approve: merge the task's worktree branch (default true)." }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": "app_search_sessions",
+            "description": "Full-text search across past Helix sessions/messages and list available session tags.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Search query across session titles and messages." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
+                    "includeTags": { "type": "boolean", "description": "Also return all workspace tags (default true)." }
+                },
+                "required": ["query"]
+            }
+        },
+        {
+            "name": "app_manage_session",
+            "description": "Organize or transform an existing session: fork from here (or a message), pin/unpin, add/remove a tag, or hand off the session to a different remote worker node (or back to local).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["fork", "pin", "unpin", "add_tag", "remove_tag", "handoff_worker"] },
+                    "sessionId": { "type": "string" },
+                    "upToMessageId": { "type": "string", "description": "Optional message ID for fork." },
+                    "tagName": { "type": "string", "description": "Tag name (created if missing on add_tag)." },
+                    "tagColor": { "type": "string", "description": "Optional hex/named color when creating a new tag." },
+                    "workerNodeId": { "type": "string", "description": "Target remote worker node ID or name for handoff_worker (use 'local' to move back to local)." },
+                    "workerNodeName": { "type": "string", "description": "Alias for workerNodeId." }
+                },
+                "required": ["action", "sessionId"]
+            }
+        },
+        {
+            "name": "app_get_usage_and_quotas",
+            "description": "Fetch Helix token/cost usage report and live provider quotas (Claude, Codex, Gemini, etc.).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "timeframe": { "type": "string", "enum": ["24h", "7d", "30d", "all"], "description": "Usage report timeframe (default '7d')." },
+                    "includeQuotas": { "type": "boolean", "description": "Include provider quota snapshots (default true)." },
+                    "forceRefreshQuotas": { "type": "boolean", "description": "Bypass quota cache (default false)." }
+                }
+            }
+        },
+        {
+            "name": "app_list_team_presets",
+            "description": "List saved Teamwork team presets (global and/or project-scoped).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "projectName": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "app_manage_team_preset",
+            "description": "Create or delete a reusable Teamwork team preset (including per-role remote worker node targets).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete"] },
+                    "presetId": { "type": "string" },
+                    "name": { "type": "string" },
+                    "description": { "type": "string" },
+                    "projectId": { "type": "string" },
+                    "projectName": { "type": "string" },
+                    "roles": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "role": { "type": "string" },
+                                "label": { "type": "string" },
+                                "instructions": { "type": "string" },
+                                "targetNodeId": { "type": "string" },
+                                "agentId": { "type": "string" },
+                                "model": { "type": "string" }
+                            },
+                            "required": ["role", "label"]
+                        }
+                    },
+                    "maxParallelWorkers": { "type": "integer", "minimum": 1, "maximum": 8 },
+                    "maxRetries": { "type": "integer", "minimum": -1, "maximum": 50 },
+                    "autoRunPlan": { "type": "boolean" },
+                    "autoApproveWorkers": { "type": "boolean" },
+                    "autoMergeWorktrees": { "type": "boolean" }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": "app_sync_project_worker",
+            "description": "Inspect project-to-remote-worker mappings or preview/push/pull a project workspace to/from a remote worker node.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list_mappings", "preview", "push", "pull"] },
+                    "projectId": { "type": "string" },
+                    "projectName": { "type": "string" },
+                    "workerNodeId": { "type": "string" },
+                    "workerNodeName": { "type": "string" },
+                    "direction": { "type": "string", "enum": ["push", "pull"], "description": "Sync direction for preview (default 'push')." },
+                    "remoteWorkingDir": { "type": "string" }
+                },
+                "required": ["action"]
+            }
+        }
+        ])
+        .as_array()
+        .cloned()
+        .unwrap_or_default(),
+    );
+    Value::Array(items)
 }
 
 pub fn captain_tool_definitions() -> Value {
@@ -2369,6 +2624,236 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             let _ = opt_int_in_range(obj, "maxParallelWorkers", 1, 8)?;
             let _ = opt_int_in_range(obj, "maxRetries", -1, 50)?;
             let _ = opt_bool(obj, "autoMergeWorktrees")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_get_inbox" => {
+            reject_unknown_keys(obj, &["projectId", "projectName", "includeReadNotifications"])?;
+            let _ = opt_non_empty_str(obj, "projectId")?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            let _ = opt_bool(obj, "includeReadNotifications")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_manage_inbox" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "action",
+                    "sessionId",
+                    "snoozeMinutes",
+                    "snoozeUntil",
+                    "notificationId",
+                    "projectId",
+                ],
+            )?;
+            let action = opt_non_empty_str(obj, "action")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+            validate_enum(
+                &action,
+                "action",
+                &[
+                    "snooze",
+                    "unsnooze",
+                    "mark_notification_read",
+                    "mark_all_notifications_read",
+                    "dismiss_notification",
+                    "dismiss_all_notifications",
+                ],
+            )?;
+            let _ = opt_non_empty_str(obj, "sessionId")?;
+            let _ = opt_int_in_range(obj, "snoozeMinutes", 1, 43200)?;
+            let _ = opt_non_empty_str(obj, "snoozeUntil")?;
+            let _ = opt_non_empty_str(obj, "notificationId")?;
+            let _ = opt_non_empty_str(obj, "projectId")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_list_automations" => {
+            reject_unknown_keys(obj, &["projectId", "projectName", "automationId", "runsLimit"])?;
+            let _ = opt_non_empty_str(obj, "projectId")?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            let _ = opt_non_empty_str(obj, "automationId")?;
+            let _ = opt_int_in_range(obj, "runsLimit", 1, 50)?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_manage_automation" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "action",
+                    "automationId",
+                    "name",
+                    "description",
+                    "projectId",
+                    "projectName",
+                    "prompt",
+                    "cronExpression",
+                    "timezone",
+                    "executionMode",
+                    "teamPresetId",
+                    "agentId",
+                    "agentName",
+                    "targetNodeId",
+                    "useWorktree",
+                    "enabled",
+                ],
+            )?;
+            let action = opt_non_empty_str(obj, "action")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+            validate_enum(&action, "action", &["create", "update", "toggle", "delete", "trigger_now"])?;
+            let _ = opt_non_empty_str(obj, "automationId")?;
+            let _ = opt_non_empty_str(obj, "name")?;
+            let _ = opt_non_empty_str(obj, "projectId")?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            let _ = opt_non_empty_str(obj, "prompt")?;
+            let _ = opt_non_empty_str(obj, "cronExpression")?;
+            let _ = opt_non_empty_str(obj, "timezone")?;
+            if let Some(m) = opt_non_empty_str(obj, "executionMode")? {
+                validate_enum(&m, "executionMode", &["prompt", "teamwork"])?;
+            }
+            let _ = opt_non_empty_str(obj, "teamPresetId")?;
+            let _ = opt_non_empty_str(obj, "agentId")?;
+            let _ = opt_non_empty_str(obj, "agentName")?;
+            let _ = opt_non_empty_str(obj, "targetNodeId")?;
+            let _ = opt_bool(obj, "useWorktree")?;
+            let _ = opt_bool(obj, "enabled")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_get_session_git" => {
+            reject_unknown_keys(obj, &["sessionId", "includeDiff", "includeBranches"])?;
+            let _ = opt_non_empty_str(obj, "sessionId")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'sessionId'."))?;
+            let _ = opt_bool(obj, "includeDiff")?;
+            let _ = opt_bool(obj, "includeBranches")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_manage_session_git" => {
+            reject_unknown_keys(obj, &["action", "sessionId", "taskId", "message", "branch"])?;
+            let action = opt_non_empty_str(obj, "action")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+            validate_enum(&action, "action", &["commit", "push", "remove_worktree", "merge_teamwork_worktree"])?;
+            let _ = opt_non_empty_str(obj, "sessionId")?;
+            let _ = opt_non_empty_str(obj, "taskId")?;
+            let _ = opt_non_empty_str(obj, "message")?;
+            let _ = opt_non_empty_str(obj, "branch")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_manage_task_queue" => {
+            reject_unknown_keys(obj, &["action", "taskId", "mergeWorktree"])?;
+            let action = opt_non_empty_str(obj, "action")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+            validate_enum(&action, "action", &["approve", "retry", "pause_all", "resume_all"])?;
+            let _ = opt_non_empty_str(obj, "taskId")?;
+            let _ = opt_bool(obj, "mergeWorktree")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_search_sessions" => {
+            reject_unknown_keys(obj, &["query", "limit", "includeTags"])?;
+            let _ = opt_non_empty_str(obj, "query")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'query'."))?;
+            let _ = opt_int_in_range(obj, "limit", 1, 50)?;
+            let _ = opt_bool(obj, "includeTags")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_manage_session" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "action",
+                    "sessionId",
+                    "upToMessageId",
+                    "tagName",
+                    "tagColor",
+                    "workerNodeId",
+                    "workerNodeName",
+                ],
+            )?;
+            let action = opt_non_empty_str(obj, "action")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+            validate_enum(&action, "action", &["fork", "pin", "unpin", "add_tag", "remove_tag", "handoff_worker"])?;
+            let _ = opt_non_empty_str(obj, "sessionId")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'sessionId'."))?;
+            let _ = opt_non_empty_str(obj, "upToMessageId")?;
+            let _ = opt_non_empty_str(obj, "tagName")?;
+            let _ = opt_non_empty_str(obj, "tagColor")?;
+            let _ = opt_non_empty_str(obj, "workerNodeId")?;
+            let _ = opt_non_empty_str(obj, "workerNodeName")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_get_usage_and_quotas" => {
+            reject_unknown_keys(obj, &["timeframe", "includeQuotas", "forceRefreshQuotas"])?;
+            if let Some(tf) = opt_non_empty_str(obj, "timeframe")? {
+                validate_enum(&tf, "timeframe", &["24h", "7d", "30d", "all"])?;
+            }
+            let _ = opt_bool(obj, "includeQuotas")?;
+            let _ = opt_bool(obj, "forceRefreshQuotas")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_list_team_presets" => {
+            reject_unknown_keys(obj, &["projectId", "projectName"])?;
+            let _ = opt_non_empty_str(obj, "projectId")?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_manage_team_preset" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "action",
+                    "presetId",
+                    "name",
+                    "description",
+                    "projectId",
+                    "projectName",
+                    "roles",
+                    "maxParallelWorkers",
+                    "maxRetries",
+                    "autoRunPlan",
+                    "autoApproveWorkers",
+                    "autoMergeWorktrees",
+                ],
+            )?;
+            let action = opt_non_empty_str(obj, "action")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+            validate_enum(&action, "action", &["create", "delete"])?;
+            let _ = opt_non_empty_str(obj, "presetId")?;
+            let _ = opt_non_empty_str(obj, "name")?;
+            let _ = opt_non_empty_str(obj, "projectId")?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            let _ = opt_int_in_range(obj, "maxParallelWorkers", 1, 8)?;
+            let _ = opt_int_in_range(obj, "maxRetries", -1, 50)?;
+            let _ = opt_bool(obj, "autoRunPlan")?;
+            let _ = opt_bool(obj, "autoApproveWorkers")?;
+            let _ = opt_bool(obj, "autoMergeWorktrees")?;
+            if let Some(r) = obj.get("roles") {
+                if !r.is_null() && !r.is_array() {
+                    return Err(AppControlError::invalid_params("'roles' must be an array."));
+                }
+            }
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_sync_project_worker" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "action",
+                    "projectId",
+                    "projectName",
+                    "workerNodeId",
+                    "workerNodeName",
+                    "direction",
+                    "remoteWorkingDir",
+                ],
+            )?;
+            let action = opt_non_empty_str(obj, "action")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+            validate_enum(&action, "action", &["list_mappings", "preview", "push", "pull"])?;
+            let _ = opt_non_empty_str(obj, "projectId")?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            let _ = opt_non_empty_str(obj, "workerNodeId")?;
+            let _ = opt_non_empty_str(obj, "workerNodeName")?;
+            if let Some(dir) = opt_non_empty_str(obj, "direction")? {
+                validate_enum(&dir, "direction", &["push", "pull"])?;
+            }
+            let _ = opt_non_empty_str(obj, "remoteWorkingDir")?;
             Ok(Value::Object(obj.clone()))
         }
         "captain_post_message" => {
