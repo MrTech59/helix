@@ -142,12 +142,33 @@ pub fn default_remote_working_dir(
     local_dir: Option<&std::path::Path>,
 ) -> String {
     let raw = local_dir
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| project_name.map(str::trim).filter(|s| !s.is_empty()))
-        .unwrap_or("default");
+        .and_then(|p| {
+            // Use file_name() for native paths, but also support cross-platform
+            // strings (e.g. "C:\dev\repo" parsed on Unix) by splitting on both
+            // separators and taking the last non-empty segment.
+            let raw_s = p.to_string_lossy();
+            let from_split = raw_s
+                .rsplit(['/', '\\'])
+                .find(|part| !part.trim().is_empty())
+                .map(|part| part.trim().to_string());
+            let from_file_name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            // Prefer the split result when it differs (cross-platform case), else file_name.
+            match (from_split, from_file_name) {
+                (Some(s), Some(f)) if s != f => Some(s),
+                (Some(_), Some(f)) => Some(f),
+                (Some(s), None) => Some(s),
+                (None, Some(f)) => Some(f),
+                (None, None) => None,
+            }
+        })
+        .or_else(|| project_name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+        .unwrap_or_else(|| "default".to_string());
+    let raw = raw.as_str();
 
     let mut slug: String = raw
         .chars()

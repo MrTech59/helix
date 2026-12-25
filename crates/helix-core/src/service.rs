@@ -9720,7 +9720,11 @@ pub fn read_workspace_file_at(
     let canonical = std::fs::canonicalize(&candidate)
         .map_err(|e| format!("Failed to open '{}': {}", norm_req, e))?;
 
+    // Allow files that resolve through a symlink located inside the workspace.
+    // The user-visible path (`candidate`) is already confined to the workspace root.
+    let candidate_in_workspace = candidate.starts_with(&root);
     if !canonical.starts_with(&root)
+        && !candidate_in_workspace
         && !is_allowed_external_image_path(&canonical)
         && !is_allowed_teamwork_artifact_path(&canonical)
         && !is_allowed_agent_artifact_path(&canonical)

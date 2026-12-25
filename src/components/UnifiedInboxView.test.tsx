@@ -320,10 +320,12 @@ describe("UnifiedInboxView", () => {
 
     // First item selected by default: pressing 'a' quick-approves req-1
     fireEvent.keyDown(window, { key: "a" });
-    expect(api.resolvePermissionAction).toHaveBeenCalledWith(
-      "req-1",
-      "allow_once",
-    );
+    await waitFor(() => {
+      expect(api.resolvePermissionAction).toHaveBeenCalledWith(
+        "req-1",
+        "allow_once",
+      );
+    });
 
     // ArrowDown moves selection to second item (pending_question s-q), Enter jumps
     fireEvent.keyDown(window, { key: "ArrowDown" });
