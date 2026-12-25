@@ -238,7 +238,7 @@ export default function TitleBar({
   return (
     <div
       data-tauri-drag-region="deep"
-      className="sticky top-0 z-30 h-11 md:h-10 px-2 border-b border-border bg-card/95 helix-glass-surface backdrop-blur-sm flex items-center justify-between gap-2 md:gap-3 shrink-0 select-none"
+      className="sticky top-0 z-40 h-11 md:h-10 px-2 border-b border-border bg-card/95 helix-glass-surface backdrop-blur-sm flex items-center justify-between gap-2 md:gap-3 shrink-0 select-none"
     >
       <div className="flex items-center gap-1 md:gap-1.5 shrink-0">
         <div ref={menuContainerRef} className="relative flex items-center">

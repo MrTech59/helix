@@ -115,7 +115,7 @@ export default function SimpleModeBar({
   return (
     <div
       data-testid="simple-mode-bar"
-      className="relative z-30 h-10 px-3 border-b border-border/60 bg-background/85 backdrop-blur-sm flex items-center justify-between gap-2 shrink-0"
+      className="relative z-20 h-10 px-3 border-b border-border/60 bg-background/85 backdrop-blur-sm flex items-center justify-between gap-2 shrink-0"
     >
       <div className="flex items-center gap-2 min-w-0">
         <div ref={switcherRef} className="relative">
