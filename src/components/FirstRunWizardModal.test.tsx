@@ -258,7 +258,7 @@ describe("FirstRunWizardModal", () => {
     await user.click(screen.getByTestId("wizard-next-button"));
     await screen.findByTestId("wizard-step-3");
 
-    // Pick folder & verify project name auto-fills
+    // Pick folder & verify project name auto-fills and primary CTA updates
     await user.click(screen.getByTestId("wizard-browse-folder"));
     await waitFor(() => {
       expect(screen.getByLabelText("Repository folder")).toHaveValue(
@@ -266,6 +266,10 @@ describe("FirstRunWizardModal", () => {
       );
     });
     expect(screen.getByLabelText("Project name")).toHaveValue("helix-demo");
+    expect(screen.getByTestId("wizard-finish-button")).toHaveTextContent(
+      "Add project & start",
+    );
+    expect(screen.getByTestId("wizard-finish-button")).toBeEnabled();
 
     // Finish
     await user.click(screen.getByTestId("wizard-finish-button"));
@@ -305,6 +309,11 @@ describe("FirstRunWizardModal", () => {
     await screen.findByTestId("wizard-step-2");
     await user.click(screen.getByTestId("wizard-next-button"));
     await screen.findByTestId("wizard-step-3");
+
+    expect(screen.getByTestId("wizard-finish-button")).toHaveTextContent(
+      "Add project & start",
+    );
+    expect(screen.getByTestId("wizard-finish-button")).toBeDisabled();
 
     await user.click(screen.getByTestId("wizard-skip-project"));
 

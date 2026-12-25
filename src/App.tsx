@@ -6281,6 +6281,7 @@ function App() {
                     }
                     isFocused={true}
                     isVisible={true}
+                    hideParentBackButton={true}
                   />
                 </div>
               </div>

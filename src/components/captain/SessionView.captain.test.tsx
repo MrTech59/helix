@@ -610,4 +610,37 @@ describe("SessionView Captain Mode integration", () => {
     expect(screen.getByTestId("captain-internal-log-toggle")).toBeTruthy();
     expect(screen.queryByTestId("simple-expand-controls-toggle")).toBeNull();
   });
+
+  it("hides turns/steps telemetry pill on 0-turn sessions with partial stats and hides CaptainStatusBar in Simple Mode", async () => {
+    getSessionStatsMock.mockResolvedValueOnce({
+      // Simulate partial backend payload with missing turns/steps
+      contextSize: 200_000,
+    });
+
+    const { rerender } = render(
+      <SessionView
+        session={captainSession}
+        projectName="helix-acp"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-empty-state")).toBeTruthy();
+    });
+    expect(screen.queryByText(/undefined/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Session statistics" })).toBeNull();
+
+    // In Simple Mode, CaptainStatusBar above the composer is hidden to avoid duplicate Workstreams button
+    rerender(
+      <SessionView
+        session={captainSession}
+        projectName="helix-acp"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("captain-status-bar")).toBeNull();
+  });
 });

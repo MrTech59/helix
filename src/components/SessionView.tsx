@@ -533,6 +533,7 @@ interface SessionViewProps {
     model?: string | null;
   }) => void;
   compact?: boolean;
+  hideParentBackButton?: boolean;
   isFocused?: boolean;
   isVisible?: boolean;
   focusRequestToken?: number;
@@ -827,6 +828,7 @@ export default function SessionView({
   initialIsLoading = false,
   onActivityChange,
   compact = false,
+  hideParentBackButton = false,
   isFocused = true,
   isVisible = true,
   focusRequestToken = 0,
@@ -7732,7 +7734,7 @@ export default function SessionView({
                   </span>
                 </nav>
               </div>
-              {onOpenSession && (
+              {onOpenSession && !hideParentBackButton && (
                 <Button
                   type="button"
                   variant="outline"
@@ -8049,7 +8051,7 @@ export default function SessionView({
                 </p>
               </div>
               {!compact && !hasComposerDraft && (
-                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-md">
                   {[
                     "Run parallel bugfixes",
                     "Check what needs my attention",
@@ -8063,7 +8065,7 @@ export default function SessionView({
                         setInput(prompt);
                         composerInputRef.current?.focus();
                       }}
-                      className="px-2.5 py-1 rounded-full border border-border/70 bg-card/50 hover:bg-accent/60 hover:border-primary/35 text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                      className="px-3 py-1.5 rounded-full border border-border/70 bg-card/50 hover:bg-accent/60 hover:border-primary/35 text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
                     >
                       {prompt}
                     </button>
@@ -9534,31 +9536,33 @@ export default function SessionView({
                 </button>
               </div>
             )}
-            <CaptainStatusBar
-              liveState={captainLiveState}
-              workstreamCount={captainWorkstreams.length}
-              runningWorkstreamCount={runningCaptainWorkstreamCount}
-              pendingAttentionCount={
-                pendingPermissions.length + pendingQuestions.length
-              }
-              isBusy={isLoading}
-              onToggleWorkstreams={() => {
-                setShowCaptainWorkstreams((v) => {
-                  const next = !v;
-                  if (next) void refreshCaptainWorkstreams();
-                  return next;
-                });
-              }}
-              onToggleInternalLog={() => {
-                if (showSidePanel && sidePanelTab === "captain-log") {
-                  setShowSidePanel(false);
-                } else {
-                  openSidePanelTab("captain-log");
-                  void refreshCaptainInternalLog();
+            {!isSimpleMode && (
+              <CaptainStatusBar
+                liveState={captainLiveState}
+                workstreamCount={captainWorkstreams.length}
+                runningWorkstreamCount={runningCaptainWorkstreamCount}
+                pendingAttentionCount={
+                  pendingPermissions.length + pendingQuestions.length
                 }
-              }}
-              internalLogOpen={showSidePanel && sidePanelTab === "captain-log"}
-            />
+                isBusy={isLoading}
+                onToggleWorkstreams={() => {
+                  setShowCaptainWorkstreams((v) => {
+                    const next = !v;
+                    if (next) void refreshCaptainWorkstreams();
+                    return next;
+                  });
+                }}
+                onToggleInternalLog={() => {
+                  if (showSidePanel && sidePanelTab === "captain-log") {
+                    setShowSidePanel(false);
+                  } else {
+                    openSidePanelTab("captain-log");
+                    void refreshCaptainInternalLog();
+                  }
+                }}
+                internalLogOpen={showSidePanel && sidePanelTab === "captain-log"}
+              />
+            )}
           </div>
         )}
         {!isReadOnlyChildSession && (subagentRuns.length > 0 || remoteWorkerRuns.length > 0) && (
@@ -11028,22 +11032,37 @@ export default function SessionView({
               telemetryTooltip={
                 isSimpleMode
                   ? (() => {
+                      const turns =
+                        typeof sessionStats.turns === "number" &&
+                        Number.isFinite(sessionStats.turns)
+                          ? sessionStats.turns
+                          : 0;
+                      const steps =
+                        typeof sessionStats.steps === "number" &&
+                        Number.isFinite(sessionStats.steps)
+                          ? sessionStats.steps
+                          : 0;
+                      const totalTokens =
+                        typeof sessionStats.totalTokens === "number" &&
+                        Number.isFinite(sessionStats.totalTokens)
+                          ? sessionStats.totalTokens
+                          : 0;
                       const hasStats =
-                        sessionStats.turns > 0 ||
-                        sessionStats.steps > 0 ||
-                        sessionStats.totalTokens > 0 ||
+                        turns > 0 ||
+                        steps > 0 ||
+                        totalTokens > 0 ||
                         sessionStats.contextSize !== null;
                       if (!hasStats) return null;
                       const derived = computeDerivedStats(sessionStats);
                       const parts: string[] = [];
-                      if (sessionStats.turns > 0 || sessionStats.steps > 0) {
+                      if (turns > 0 || steps > 0) {
                         parts.push(
-                          `${sessionStats.turns} ${sessionStats.turns === 1 ? "turn" : "turns"} ${sessionStats.steps} ${sessionStats.steps === 1 ? "step" : "steps"}`,
+                          `${turns} ${turns === 1 ? "turn" : "turns"} ${steps} ${steps === 1 ? "step" : "steps"}`,
                         );
                       }
-                      if (sessionStats.totalTokens > 0) {
+                      if (totalTokens > 0) {
                         parts.push(
-                          `${formatCompactTokens(sessionStats.totalTokens)} tok`,
+                          `${formatCompactTokens(totalTokens)} tok`,
                         );
                       }
                       if (derived.cacheHitPercent !== null) {
@@ -11165,19 +11184,33 @@ export default function SessionView({
         )}
 
         {!isSimpleMode && !isInactiveTile && !isMobileCompactComposer && (() => {
+              const turns =
+                typeof sessionStats.turns === "number" &&
+                Number.isFinite(sessionStats.turns)
+                  ? sessionStats.turns
+                  : 0;
+              const steps =
+                typeof sessionStats.steps === "number" &&
+                Number.isFinite(sessionStats.steps)
+                  ? sessionStats.steps
+                  : 0;
+              const totalTokens =
+                typeof sessionStats.totalTokens === "number" &&
+                Number.isFinite(sessionStats.totalTokens)
+                  ? sessionStats.totalTokens
+                  : 0;
               const hasDevinInsights =
                 typeof devinSessionInfo?.acusConsumed === "number" ||
                 Boolean(devinSessionInfo?.sessionSize);
               const hasStats =
-                sessionStats.turns > 0 ||
-                sessionStats.steps > 0 ||
-                sessionStats.totalTokens > 0 ||
-                sessionStats.contextSize !== null ||
+                turns > 0 ||
+                steps > 0 ||
+                totalTokens > 0 ||
                 hasDevinInsights;
               if (!hasStats && (isReadOnlyChildSession || !selectedAgentId)) return null;
               const derived = computeDerivedStats(sessionStats);
-              const turnsLabel = `${sessionStats.turns} ${sessionStats.turns === 1 ? "turn" : "turns"}`;
-              const stepsLabel = `${sessionStats.steps} ${sessionStats.steps === 1 ? "step" : "steps"}`;
+              const turnsLabel = `${turns} ${turns === 1 ? "turn" : "turns"}`;
+              const stepsLabel = `${steps} ${steps === 1 ? "step" : "steps"}`;
               return (
                 <div
                   data-testid="session-telemetry-bar"

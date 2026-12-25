@@ -1737,7 +1737,7 @@ export default function FirstRunWizardModal({
                   type="button"
                   size="sm"
                   data-testid="wizard-finish-button"
-                  disabled={isFinishing}
+                  disabled={isFinishing || (!hasProjectInput && selectedMode === "simple")}
                   onClick={() => void handleFinish({ skipProject: false })}
                   className="h-8 px-4 text-xs"
                 >
@@ -1746,10 +1746,8 @@ export default function FirstRunWizardModal({
                       <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
                       Starting...
                     </>
-                  ) : hasProjectInput ? (
-                    "Add project & finish"
-                  ) : selectedMode === "simple" ? (
-                    "Start in Workspace Captain"
+                  ) : hasProjectInput || selectedMode === "simple" ? (
+                    "Add project & start"
                   ) : (
                     "Launch Mission Control"
                   )}
@@ -1765,6 +1763,10 @@ export default function FirstRunWizardModal({
           agent={authModalAgent}
           onClose={() => setAuthModalAgent(null)}
           onAuthenticated={() => {
+            setSelectedKeys((prev) => ({
+              ...prev,
+              [`agent:${authModalAgent.id}`]: true,
+            }));
             onAgentsChanged?.();
           }}
         />
