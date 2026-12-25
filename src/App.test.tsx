@@ -4986,4 +4986,63 @@ describe("App", () => {
       ).toBeGreaterThan(rollupBeforeReconnect);
     });
   });
+
+  it("removes deleted project from projects list and sidebar when inbox:updated arrives with reason project_deleted", async () => {
+    const inboxListeners: Array<(evt: any) => void> = [];
+    vi.mocked(api.onInboxUpdated).mockImplementation(async (cb) => {
+      inboxListeners.push(cb);
+      return () => {};
+    });
+
+    const projectA = {
+      id: "p-keep",
+      name: "Keep Project",
+      description: "",
+      instructions: "",
+      working_dir: "",
+      default_agent_connection_id: null,
+      default_config_options: "{}",
+      permission_policy: "ask" as const,
+      lifecycle_status: "active" as const,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const projectB = {
+      id: "p-gone",
+      name: "Deleted Remotely",
+      description: "",
+      instructions: "",
+      working_dir: "",
+      default_agent_connection_id: null,
+      default_config_options: "{}",
+      permission_policy: "ask" as const,
+      lifecycle_status: "active" as const,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(api.listProjects).mockResolvedValue([projectA, projectB]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([]);
+
+    render(<App />);
+
+    expect(
+      await screen.findByRole("button", { name: "Toggle Deleted Remotely" }),
+    ).toBeInTheDocument();
+
+    act(() => {
+      for (const cb of inboxListeners) {
+        cb({ reason: "project_deleted", projectId: "p-gone", sessionId: null });
+      }
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Toggle Deleted Remotely" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("button", { name: "Toggle Keep Project" }),
+    ).toBeInTheDocument();
+  });
 });

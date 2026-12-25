@@ -3867,7 +3867,52 @@ function App() {
 
     if (typeof onInboxUpdated === "function") {
       register(
-        onInboxUpdated(() => {
+        onInboxUpdated((evt) => {
+          if (!active) return;
+          if (evt?.reason === "project_deleted" && evt.projectId) {
+            const deletedId = evt.projectId;
+            setProjects((prev) => prev.filter((p) => p.id !== deletedId));
+            setOpenSessions((prev) => prev.filter((s) => s.project_id !== deletedId));
+            setSessionsByProject((prev) => {
+              if (!(deletedId in prev)) return prev;
+              const next = { ...prev };
+              delete next[deletedId];
+              return next;
+            });
+            setProjectActivityById((prev) => {
+              if (!(deletedId in prev)) return prev;
+              const next = { ...prev };
+              delete next[deletedId];
+              return next;
+            });
+            setOpenProjectTabIds((prev) => prev.filter((id) => id !== deletedId));
+            setFocusedProjectTabId((prev) => (prev === deletedId ? null : prev));
+            setSelectedProjectId((prev) => (prev === deletedId ? null : prev));
+          } else if (evt?.reason === "session_deleted" && evt.sessionId) {
+            const deletedSessionId = evt.sessionId;
+            const prune = (list: Session[]) =>
+              list.filter(
+                (s) => s.id !== deletedSessionId && s.parent_session_id !== deletedSessionId,
+              );
+            setOpenSessions((prev) => prune(prev));
+            setStandaloneSessions((prev) => prune(prev));
+            setSessionsByProject((prev) => {
+              const next: Record<string, Session[]> = {};
+              let changed = false;
+              for (const [pid, list] of Object.entries(prev)) {
+                const filtered = prune(list);
+                if (filtered.length !== list.length) changed = true;
+                next[pid] = filtered;
+              }
+              return changed ? next : prev;
+            });
+            setSessionActivity((prev) => {
+              if (!(deletedSessionId in prev)) return prev;
+              const next = { ...prev };
+              delete next[deletedSessionId];
+              return next;
+            });
+          }
           scheduleLoadSummary();
         }),
       );
