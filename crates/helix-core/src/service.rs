@@ -756,8 +756,17 @@ pub async fn update_project_metadata(
     id: String,
     input: crate::models::UpdateProjectMetadataInput,
 ) -> Result<Project, String> {
+    let lifecycle_changed = input.lifecycle_status.is_some();
     let updated = crate::db::update_project_metadata(db, &id, input).await?;
     crate::activity::emit_project_activity_updated(db, acp_manager, sink, &updated.id).await;
+    if lifecycle_changed {
+        crate::notifications::emit_inbox_updated(
+            sink,
+            "project_lifecycle_updated",
+            Some(&updated.id),
+            None,
+        );
+    }
     Ok(updated)
 }
 
@@ -924,6 +933,64 @@ pub async fn delete_project(
             .await
             .map_err(|e| e.to_string())?;
     let ids: Vec<String> = session_ids.into_iter().map(|(sid,)| sid).collect();
+
+    // Abort any running queued tasks for this project before deleting.
+    if let Ok(running_task_ids) = query_as::<_, (String,)>(
+        "SELECT id FROM queued_tasks WHERE project_id = ? AND status = 'running'",
+    )
+    .bind(&id)
+    .fetch_all(db)
+    .await
+    {
+        for (tid,) in running_task_ids {
+            let _ = crate::task_queue::abort_running_task_handle(&tid);
+        }
+    }
+
+    // Cancel any active teamwork runs linked to sessions in this project and close
+    // cached ACP clients / active turns / PTYs so nothing stays alive in memory.
+    for sid in &ids {
+        if let Ok(runs) = query_as::<_, (String, String)>(
+            "SELECT id, status FROM teamwork_runs WHERE session_id = ?",
+        )
+        .bind(sid)
+        .fetch_all(db)
+        .await
+        {
+            for (run_id, status) in runs {
+                if !crate::teamwork::engine::is_terminal_run_status(&status) {
+                    if let Some(tx) = acp_manager.teamwork_cancel_tokens.lock().await.get(&run_id) {
+                        let _ = tx.send(true);
+                    }
+                    acp_manager.task_tokens.revoke_for_run(&run_id).await;
+                }
+            }
+        }
+        acp_manager
+            .teamwork_session_bindings
+            .lock()
+            .await
+            .remove(sid);
+        if let Some(cached) = acp_manager.sessions.lock().await.remove(sid) {
+            let _ = cached.client.close().await;
+        }
+        acp_manager.pty_manager.close_for_session(sid);
+        acp_manager.session_allow_all.lock().await.remove(sid);
+        acp_manager.session_allowed_tools.lock().await.remove(sid);
+        acp_manager.session_prompt_locks.lock().await.remove(sid);
+        acp_manager.session_config_overrides.lock().await.remove(sid);
+        acp_manager.session_agent_ids.lock().await.remove(sid);
+        acp_manager.session_connect_locks.lock().await.remove(sid);
+        acp_manager.clear_session_logs(sid);
+        acp_manager.clear_session_memory_versions(sid);
+        acp_manager.pending_messages.clear_session(sid);
+    }
+    if let Ok(mut active) = acp_manager.active_turns.lock() {
+        for sid in &ids {
+            active.remove(sid);
+        }
+    }
+
     let _ = acp_manager
         .clear_pending_permissions_for_project(&id, &ids)
         .await;
@@ -1549,6 +1616,52 @@ pub async fn delete_session_with_events(
             }
             acp_manager.task_tokens.revoke_for_run(&run_id).await;
             let _ = crate::teamwork::engine::cancel_teamwork_run_db_only(db, sink, &run_id).await;
+        }
+    }
+
+    // If a teamwork worker session itself is deleted directly, fail its in_progress
+    // teamwork task(s) so they are never orphaned in `in_progress` with a NULL worker_session_id.
+    let worker_now = Utc::now();
+    for sid in &deleted_session_ids {
+        if let Ok(worker_tasks) = query_as::<_, (String,)>(
+            "SELECT id FROM teamwork_tasks WHERE worker_session_id = ? AND status = 'in_progress'",
+        )
+        .bind(sid)
+        .fetch_all(db)
+        .await
+        {
+            for (tw_task_id,) in worker_tasks {
+                if let Some(handle) = acp_manager
+                    .teamwork_task_abort_handles
+                    .lock()
+                    .await
+                    .remove(&tw_task_id)
+                {
+                    handle.abort();
+                }
+                let _ = query(
+                    "UPDATE teamwork_tasks
+                     SET status = 'failed',
+                         result_summary = COALESCE(result_summary, 'Worker session was deleted'),
+                         completed_at = COALESCE(completed_at, ?),
+                         updated_at = ?
+                     WHERE id = ? AND status = 'in_progress'",
+                )
+                .bind(&worker_now)
+                .bind(&worker_now)
+                .bind(&tw_task_id)
+                .execute(db)
+                .await;
+                if let Ok(updated_tw) = crate::teamwork::get_teamwork_task(db, &tw_task_id).await {
+                    crate::teamwork::emit_task_updated(sink, &updated_tw);
+                }
+            }
+        }
+    }
+
+    if let Ok(mut active) = acp_manager.active_turns.lock() {
+        for sid in &deleted_session_ids {
+            active.remove(sid);
         }
     }
 
@@ -4749,7 +4862,17 @@ pub async fn cancel_prompt_for_session(
     let cleared_perms = acp_manager
         .clear_pending_permissions_for_sessions(&[session_id.clone()])
         .await;
-    if cleared_perms > 0 {
+    let cleared_questions = if let Some(db) = db {
+        query("DELETE FROM pending_session_questions WHERE session_id = ?")
+            .bind(&session_id)
+            .execute(db)
+            .await
+            .map(|r| r.rows_affected())
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    if cleared_perms > 0 || cleared_questions > 0 {
         let project_id: Option<String> = if let Some(db) = db {
             sqlx::query_scalar::<_, Option<String>>("SELECT project_id FROM sessions WHERE id = ?")
                 .bind(&session_id)
@@ -4761,9 +4884,14 @@ pub async fn cancel_prompt_for_session(
         } else {
             None
         };
+        let reason = if cleared_perms > 0 {
+            "permission_cancelled"
+        } else {
+            "question_cancelled"
+        };
         crate::notifications::emit_inbox_updated(
             sink.as_ref(),
-            "permission_cancelled",
+            reason,
             project_id.as_deref(),
             Some(&session_id),
         );
@@ -17209,6 +17337,19 @@ pub async fn merge_pull_request(
     method: Option<String>,
     commit_title: Option<String>,
 ) -> Result<(), String> {
+    merge_pull_request_with_events(db, acp_manager, None, project_id, number, method, commit_title)
+        .await
+}
+
+pub async fn merge_pull_request_with_events(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    project_id: String,
+    number: u64,
+    method: Option<String>,
+    commit_title: Option<String>,
+) -> Result<(), String> {
     let parsed = crate::source_control::MergeMethod::parse(method.as_deref());
     acp_manager
         .source_control
@@ -17221,7 +17362,16 @@ pub async fn merge_pull_request(
             commit_title.as_deref(),
         )
         .await
-        .map_err(|e| e.message)
+        .map_err(|e| e.message)?;
+    let _ = crate::task_queue::reconcile_tasks_for_merged_pr(
+        db,
+        acp_manager,
+        sink,
+        &project_id,
+        number,
+    )
+    .await;
+    Ok(())
 }
 
 pub async fn update_pull_request_state(

@@ -523,6 +523,10 @@ async fn execute_tool(
                 .merge_pull_request(db, secret_store, project_id, number, method, commit_title)
                 .await
                 .map_err(|e| e.message)?;
+            let _ = crate::task_queue::reconcile_tasks_for_merged_pr_db(
+                db, None, project_id, number,
+            )
+            .await;
             Ok(json!({ "ok": true }))
         }
         "issue_list" => {

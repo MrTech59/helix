@@ -207,14 +207,14 @@ pub fn derive_project_health_state(
     if lifecycle_status == PROJECT_LIFECYCLE_ARCHIVED {
         return ProjectHealthState::Archived;
     }
+    if lifecycle_status == PROJECT_LIFECYCLE_PAUSED {
+        return ProjectHealthState::Paused;
+    }
     if needs_attention_count > 0 {
         return ProjectHealthState::NeedsYou;
     }
     if running_sessions_count > 0 || running_tasks_count > 0 {
         return ProjectHealthState::Busy;
-    }
-    if lifecycle_status == PROJECT_LIFECYCLE_PAUSED {
-        return ProjectHealthState::Paused;
     }
     if queued_tasks_count > 0 && (!auto_start || global_queue_paused) {
         return ProjectHealthState::QueuedPaused;
@@ -414,7 +414,10 @@ pub async fn get_inbox_summary(
         projects.into_iter().map(|p| (p.id.clone(), p)).collect();
     let archived_project_ids: HashSet<String> = project_map
         .values()
-        .filter(|p| p.lifecycle_status == PROJECT_LIFECYCLE_ARCHIVED)
+        .filter(|p| {
+            p.lifecycle_status == PROJECT_LIFECYCLE_ARCHIVED
+                || p.lifecycle_status == PROJECT_LIFECYCLE_PAUSED
+        })
         .map(|p| p.id.clone())
         .collect();
 
@@ -1657,16 +1660,25 @@ async fn compute_rollup_for_projects(
         let max_concurrency = cfg.map(|c| c.max_concurrency).unwrap_or(1);
 
         let is_archived = proj.lifecycle_status == PROJECT_LIFECYCLE_ARCHIVED;
-        let active_sessions = active_sessions_by_proj.remove(&proj.id).unwrap_or_default();
-        let running_tasks = running_tasks_by_proj.remove(&proj.id).unwrap_or_default();
-        let needs_review_tasks = if is_archived {
+        let is_suppressed = is_archived || proj.lifecycle_status == PROJECT_LIFECYCLE_PAUSED;
+        let active_sessions = if is_archived {
+            Vec::new()
+        } else {
+            active_sessions_by_proj.remove(&proj.id).unwrap_or_default()
+        };
+        let running_tasks = if is_archived {
+            Vec::new()
+        } else {
+            running_tasks_by_proj.remove(&proj.id).unwrap_or_default()
+        };
+        let needs_review_tasks = if is_suppressed {
             Vec::new()
         } else {
             needs_review_tasks_by_proj
                 .remove(&proj.id)
                 .unwrap_or_default()
         };
-        let pending_permissions = if is_archived {
+        let pending_permissions = if is_suppressed {
             Vec::new()
         } else {
             pending_perms_by_proj.remove(&proj.id).unwrap_or_default()
@@ -1674,20 +1686,24 @@ async fn compute_rollup_for_projects(
 
         let running_sessions_count = active_sessions.len();
         let running_tasks_count = running_tasks.len();
-        let queued_tasks_count = queued_count_by_proj.get(&proj.id).copied().unwrap_or(0);
+        let queued_tasks_count = if is_archived {
+            0
+        } else {
+            queued_count_by_proj.get(&proj.id).copied().unwrap_or(0)
+        };
         let needs_review_tasks_count = needs_review_tasks.len();
         let pending_permissions_count = pending_permissions.len();
-        let pending_questions_count = if is_archived {
+        let pending_questions_count = if is_suppressed {
             0
         } else {
             questions_by_proj.get(&proj.id).copied().unwrap_or(0)
         };
-        let blocked_teamwork_count = if is_archived {
+        let blocked_teamwork_count = if is_suppressed {
             0
         } else {
             blocked_tw_by_proj.get(&proj.id).copied().unwrap_or(0)
         };
-        let action_notifications_count = if is_archived {
+        let action_notifications_count = if is_suppressed {
             0
         } else {
             action_notifs_by_proj.get(&proj.id).copied().unwrap_or(0)
@@ -1885,6 +1901,11 @@ pub async fn list_all_queued_tasks(
             }
         }
         let proj = project_map.get(&task.project_id);
+        if project_id.is_none()
+            && proj.is_some_and(|p| p.lifecycle_status == PROJECT_LIFECYCLE_ARCHIVED)
+        {
+            continue;
+        }
         out.push(CrossProjectQueuedTask {
             project_name: proj
                 .map(|p| p.name.clone())

@@ -63,7 +63,7 @@ fn unregister_task_handle(task_id: &str) {
     }
 }
 
-fn abort_running_task_handle(task_id: &str) -> bool {
+pub(crate) fn abort_running_task_handle(task_id: &str) -> bool {
     if let Ok(mut guard) = cancel_registry().lock() {
         if let Some(handle) = guard.remove(task_id) {
             handle.abort();
@@ -704,8 +704,24 @@ pub async fn update_queued_task(
 }
 
 pub async fn delete_queued_task(db: &Db, id: &str) -> Result<(), String> {
+    delete_queued_task_with_events(db, None, id).await
+}
+
+pub async fn delete_queued_task_with_events(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    id: &str,
+) -> Result<(), String> {
     let existing = get_queued_task(db, id).await?;
     let _ = abort_running_task_handle(id);
+
+    if let Some(ref run_id) = existing.teamwork_run_id {
+        if let Ok(tw_run) = teamwork::get_teamwork_run(db, run_id).await {
+            if !teamwork::engine::is_terminal_run_status(&tw_run.status) {
+                let _ = teamwork::engine::cancel_teamwork_run_db_only(db, sink, run_id).await;
+            }
+        }
+    }
 
     if let Some(ref wt_path) = existing.worktree_path {
         if let Ok(project) = query_as::<_, Project>("SELECT * FROM projects WHERE id = ?")
@@ -736,6 +752,20 @@ pub async fn delete_queued_task(db: &Db, id: &str) -> Result<(), String> {
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
+
+    if let Some(s) = sink {
+        s.emit(
+            "task-queue-updated",
+            json!({
+                "projectId": existing.project_id,
+                "taskId": existing.id,
+                "status": "deleted",
+                "sessionId": existing.session_id,
+                "worktreeBranch": existing.worktree_branch,
+                "prUrl": existing.pr_url,
+            }),
+        );
+    }
     Ok(())
 }
 
@@ -903,6 +933,17 @@ pub async fn retry_queued_task(
 
     let updated = get_queued_task(db, id).await?;
     emit_task_updated(sink, &updated);
+    if matches!(
+        existing.status.as_str(),
+        TASK_STATUS_NEEDS_REVIEW | TASK_STATUS_FAILED
+    ) {
+        crate::notifications::emit_inbox_updated(
+            sink,
+            "task_queue_retried",
+            Some(&updated.project_id),
+            updated.session_id.as_deref(),
+        );
+    }
     Ok(updated)
 }
 
@@ -1011,11 +1052,23 @@ async fn cancel_queued_task_inner(
 
     let updated = get_queued_task(db, id).await?;
     emit_task_updated(sink, &updated);
+    if matches!(
+        existing.status.as_str(),
+        TASK_STATUS_NEEDS_REVIEW | TASK_STATUS_FAILED
+    ) {
+        crate::notifications::emit_inbox_updated(
+            sink,
+            "task_queue_retried",
+            Some(&updated.project_id),
+            updated.session_id.as_deref(),
+        );
+    }
     Ok(updated)
 }
 
-/// Cancel any `running` queued tasks linked to deleted session IDs or teamwork run IDs
-/// so deleting a session never leaves orphaned `running` tasks stuck in Mission Control.
+/// Cancel any `running` or `needs_review` queued tasks linked to deleted session IDs or
+/// teamwork run IDs so deleting a session never leaves orphaned tasks stuck in Mission Control
+/// or Unified Inbox.
 pub async fn cancel_queued_tasks_for_deleted_sessions(
     db: &Db,
     sink: Option<&Arc<dyn EventSink>>,
@@ -1026,10 +1079,11 @@ pub async fn cancel_queued_tasks_for_deleted_sessions(
         return Ok(Vec::new());
     }
 
-    let running_tasks = query_as::<_, QueuedTask>(
-        "SELECT * FROM queued_tasks WHERE status = ?",
+    let candidate_tasks = query_as::<_, QueuedTask>(
+        "SELECT * FROM queued_tasks WHERE status IN (?, ?)",
     )
     .bind(TASK_STATUS_RUNNING)
+    .bind(TASK_STATUS_NEEDS_REVIEW)
     .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
@@ -1037,7 +1091,7 @@ pub async fn cancel_queued_tasks_for_deleted_sessions(
     let mut cancelled = Vec::new();
     let now = Utc::now();
 
-    for task in running_tasks {
+    for task in candidate_tasks {
         let matches_session = task
             .session_id
             .as_ref()
@@ -1056,14 +1110,15 @@ pub async fn cancel_queued_tasks_for_deleted_sessions(
             "UPDATE queued_tasks
              SET status = ?, claimed_by = NULL,
                  error = COALESCE(error, 'Linked session was deleted'),
-                 completed_at = ?, updated_at = ?
-             WHERE id = ? AND status = ?",
+                 completed_at = COALESCE(completed_at, ?), updated_at = ?
+             WHERE id = ? AND status IN (?, ?)",
         )
         .bind(TASK_STATUS_CANCELLED)
         .bind(&now)
         .bind(&now)
         .bind(&task.id)
         .bind(TASK_STATUS_RUNNING)
+        .bind(TASK_STATUS_NEEDS_REVIEW)
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
@@ -1209,6 +1264,9 @@ pub async fn reconcile_merged_needs_review_tasks(
     }
 
     let mut project_dirs: HashMap<String, String> = HashMap::new();
+    let mut fetched_repos: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut reconciled_project_ids: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
     let mut reconciled = 0u64;
 
     for task in candidates {
@@ -1239,6 +1297,17 @@ pub async fn reconcile_merged_needs_review_tasks(
 
         if repo_dir.trim().is_empty() || !std::path::Path::new(repo_dir.trim()).exists() {
             continue;
+        }
+
+        // Refresh remote default refs once per repository per reconciliation pass so
+        // externally merged PRs (regular, squash, or rebase) on `origin/main` are detected
+        // even before local `main` is pulled.
+        if fetched_repos.insert(repo_dir.clone()) {
+            let repo_fetch = repo_dir.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::worktree::fetch_remote_default_refs(&repo_fetch);
+            })
+            .await;
         }
 
         let wt_path = task
@@ -1353,13 +1422,148 @@ pub async fn reconcile_merged_needs_review_tasks(
 
         if res.rows_affected() > 0 {
             reconciled += 1;
+            reconciled_project_ids.insert(task.project_id.clone());
             if let Ok(updated) = get_queued_task(db, &task.id).await {
                 emit_task_updated(sink, &updated);
             }
         }
     }
 
+    let _ = reconciled_project_ids;
     Ok(reconciled)
+}
+
+/// Reconcile `needs_review` queued tasks linked to a merged PR (by PR number in `pr_url`)
+/// and run git branch merge reconciliation for the project (DB + task/inbox events).
+pub async fn reconcile_tasks_for_merged_pr_db(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    project_id: &str,
+    pr_number: u64,
+) -> Result<u64, String> {
+    let candidates = query_as::<_, QueuedTask>(
+        "SELECT * FROM queued_tasks WHERE project_id = ? AND status = ?",
+    )
+    .bind(project_id)
+    .bind(TASK_STATUS_NEEDS_REVIEW)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let suffix = format!("/{}", pr_number);
+    let mut reconciled = 0u64;
+    let project_dir = query_as::<_, Project>("SELECT * FROM projects WHERE id = ?")
+        .bind(project_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .map(|p| p.working_dir)
+        .unwrap_or_default();
+
+    for task in candidates {
+        let pr_matches = task.pr_url.as_deref().is_some_and(|raw| {
+            let trimmed = raw.trim().trim_end_matches('/');
+            trimmed.ends_with(&suffix)
+        });
+        if !pr_matches {
+            continue;
+        }
+
+        let worktree_cleaned = if let Some(ref wt_path) = task
+            .worktree_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !project_dir.trim().is_empty() && std::path::Path::new(project_dir.trim()).exists() {
+                let repo = project_dir.clone();
+                let wt = (*wt_path).to_string();
+                let br = task.worktree_branch.clone();
+                tokio::task::spawn_blocking(move || {
+                    matches!(
+                        crate::worktree::cleanup_worktree_if_safe(
+                            &repo,
+                            &wt,
+                            br.as_deref(),
+                            false,
+                            true,
+                        ),
+                        Ok(
+                            crate::worktree::SafeWorktreeCleanupOutcome::Removed { .. }
+                                | crate::worktree::SafeWorktreeCleanupOutcome::NotFound { .. }
+                        )
+                    )
+                })
+                .await
+                .unwrap_or(false)
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        let now = Utc::now();
+        let res = if worktree_cleaned {
+            query(
+                "UPDATE queued_tasks
+                 SET status = ?, worktree_path = NULL,
+                     completed_at = COALESCE(completed_at, ?), updated_at = ?
+                 WHERE id = ? AND status = ?",
+            )
+            .bind(TASK_STATUS_DONE)
+            .bind(&now)
+            .bind(&now)
+            .bind(&task.id)
+            .bind(TASK_STATUS_NEEDS_REVIEW)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?
+        } else {
+            query(
+                "UPDATE queued_tasks
+                 SET status = ?, completed_at = COALESCE(completed_at, ?), updated_at = ?
+                 WHERE id = ? AND status = ?",
+            )
+            .bind(TASK_STATUS_DONE)
+            .bind(&now)
+            .bind(&now)
+            .bind(&task.id)
+            .bind(TASK_STATUS_NEEDS_REVIEW)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?
+        };
+        if res.rows_affected() > 0 {
+            reconciled += 1;
+            if let Ok(updated) = get_queued_task(db, &task.id).await {
+                emit_task_updated(sink, &updated);
+            }
+        }
+    }
+
+    let git_reconciled = reconcile_merged_needs_review_tasks(db, sink, Some(project_id))
+        .await
+        .unwrap_or(0);
+    Ok(reconciled + git_reconciled)
+}
+
+/// Reconcile `needs_review` queued tasks linked to a merged PR (by PR number in `pr_url`)
+/// and run git branch merge reconciliation for the project, emitting `project:activity_updated`
+/// whenever any task transitions to `done`.
+pub async fn reconcile_tasks_for_merged_pr(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    project_id: &str,
+    pr_number: u64,
+) -> Result<u64, String> {
+    let total = reconcile_tasks_for_merged_pr_db(db, sink, project_id, pr_number).await?;
+    if total > 0 {
+        crate::activity::emit_project_activity_updated(db, acp_manager, sink, project_id).await;
+    }
+    Ok(total)
 }
 
 pub fn collect_worktree_diff(
@@ -1559,45 +1763,62 @@ pub async fn approve_queued_task(
                 .await
                 .map_err(|e| e.to_string())?;
 
-            // Stage & commit uncommitted changes inside the worktree before merging.
-            let status_out = git_cmd(wt_path)
-                .args(["status", "--porcelain"])
-                .output()
-                .map_err(|e| format!("Failed to check worktree status: {}", e))?;
-            if !String::from_utf8_lossy(&status_out.stdout).trim().is_empty() {
-                let add_out = git_cmd(wt_path)
-                    .args(["add", "-A"])
+            // Stage & commit uncommitted changes inside the worktree before merging,
+            // if the worktree directory still exists on disk.
+            if std::path::Path::new(wt_path).exists() {
+                let status_out = git_cmd(wt_path)
+                    .args(["status", "--porcelain"])
                     .output()
-                    .map_err(|e| format!("Failed to stage worktree changes: {}", e))?;
-                if !add_out.status.success() {
-                    return Err(format!(
-                        "git add failed in worktree: {}",
-                        String::from_utf8_lossy(&add_out.stderr)
-                    ));
-                }
-                let short_id: String = task.id.chars().take(8).collect();
-                let commit_msg = format!("task({}): {}", short_id, task.title);
-                let commit_out = git_cmd(wt_path)
-                    .args(["commit", "-m", &commit_msg])
-                    .output()
-                    .map_err(|e| format!("Failed to commit worktree changes: {}", e))?;
-                if !commit_out.status.success() {
-                    return Err(format!(
-                        "git commit failed in worktree: {}",
-                        String::from_utf8_lossy(&commit_out.stderr)
-                    ));
+                    .map_err(|e| format!("Failed to check worktree status: {}", e))?;
+                if !String::from_utf8_lossy(&status_out.stdout).trim().is_empty() {
+                    let add_out = git_cmd(wt_path)
+                        .args(["add", "-A"])
+                        .output()
+                        .map_err(|e| format!("Failed to stage worktree changes: {}", e))?;
+                    if !add_out.status.success() {
+                        return Err(format!(
+                            "git add failed in worktree: {}",
+                            String::from_utf8_lossy(&add_out.stderr)
+                        ));
+                    }
+                    let short_id: String = task.id.chars().take(8).collect();
+                    let commit_msg = format!("task({}): {}", short_id, task.title);
+                    let commit_out = git_cmd(wt_path)
+                        .args(["commit", "-m", &commit_msg])
+                        .output()
+                        .map_err(|e| format!("Failed to commit worktree changes: {}", e))?;
+                    if !commit_out.status.success() {
+                        return Err(format!(
+                            "git commit failed in worktree: {}",
+                            String::from_utf8_lossy(&commit_out.stderr)
+                        ));
+                    }
                 }
             }
 
-            let merge_out = git_cmd(&project.working_dir)
-                .args(["merge", "--no-ff", wt_branch, "-m", &format!("Merge task: {}", task.title)])
-                .output()
-                .map_err(|e| format!("Failed to merge worktree branch: {}", e))?;
-            if !merge_out.status.success() {
-                return Err(format!(
-                    "git merge failed: {}",
-                    String::from_utf8_lossy(&merge_out.stderr).trim()
-                ));
+            // Merge the branch if it still exists and is not already merged into HEAD.
+            // If the branch was already removed externally, prune worktree metadata and
+            // allow approval to succeed cleanly rather than leaving the task stuck.
+            let branch_exists = git_rev_parse_ref(&project.working_dir, wt_branch).is_some();
+            if branch_exists
+                && !crate::worktree::is_branch_merged_into_target(&project.working_dir, wt_branch)
+            {
+                let merge_out = git_cmd(&project.working_dir)
+                    .args([
+                        "merge",
+                        "--no-ff",
+                        wt_branch,
+                        "-m",
+                        &format!("Merge task: {}", task.title),
+                    ])
+                    .output()
+                    .map_err(|e| format!("Failed to merge worktree branch: {}", e))?;
+                if !merge_out.status.success() {
+                    return Err(format!(
+                        "git merge failed: {}",
+                        String::from_utf8_lossy(&merge_out.stderr).trim()
+                    ));
+                }
             }
 
             let repo = project.working_dir.clone();
@@ -2243,8 +2464,22 @@ pub async fn process_task_queue_tick(
     only_project_id: Option<String>,
     ignore_auto_start: bool,
 ) -> Result<Vec<QueuedTask>, String> {
-    let _ = reconcile_terminal_teamwork_queued_tasks(&db, sink.as_ref()).await;
-    let _ = reconcile_merged_needs_review_tasks(&db, sink.as_ref(), only_project_id.as_deref()).await;
+    let tw_reconciled = reconcile_terminal_teamwork_queued_tasks(&db, sink.as_ref())
+        .await
+        .unwrap_or(0);
+    let merged_reconciled =
+        reconcile_merged_needs_review_tasks(&db, sink.as_ref(), only_project_id.as_deref())
+            .await
+            .unwrap_or(0);
+    if tw_reconciled > 0 || merged_reconciled > 0 {
+        if let Some(ref pid) = only_project_id {
+            crate::activity::emit_project_activity_updated(&db, &acp_manager, sink.as_ref(), pid)
+                .await;
+        } else {
+            crate::activity::emit_all_projects_activity_updated(&db, &acp_manager, sink.as_ref())
+                .await;
+        }
+    }
 
     if !ignore_auto_start && is_global_task_queue_paused(&db).await {
         return Ok(Vec::new());

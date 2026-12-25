@@ -34,18 +34,198 @@ pub fn is_worktree_clean(worktree_path: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Returns `true` if `branch` is an ancestor of `HEAD` in `repo_dir`.
+/// Best-effort non-destructive fetch of the primary remote (e.g. `origin`) so
+/// remote default branch refs (`origin/main`, `origin/master`, `origin/HEAD`) reflect
+/// externally merged PRs even when local `HEAD` has not been pulled yet.
+pub fn fetch_remote_default_refs(repo_dir: &str) {
+    let repo = repo_dir.trim();
+    if repo.is_empty() || !Path::new(repo).exists() {
+        return;
+    }
+    let remotes_out = match git_cmd(repo).args(["remote"]).output() {
+        Ok(out) if out.status.success() => out,
+        _ => return,
+    };
+    let remotes_str = String::from_utf8_lossy(&remotes_out.stdout);
+    let remotes: Vec<&str> = remotes_str
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let Some(remote) = remotes
+        .iter()
+        .copied()
+        .find(|r| *r == "origin")
+        .or_else(|| remotes.first().copied())
+    else {
+        return;
+    };
+
+    let _ = git_cmd(repo)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["fetch", "--prune", "--no-tags", remote])
+        .output();
+}
+
+fn rev_parse_quiet(repo: &str, rev: &str) -> Option<String> {
+    let out = git_cmd(repo)
+        .args(["rev-parse", "--verify", "--quiet", rev])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if sha.is_empty() {
+        None
+    } else {
+        Some(sha)
+    }
+}
+
+fn resolve_merge_target_refs(repo: &str) -> Vec<String> {
+    let mut candidates: Vec<String> = vec!["HEAD".to_string()];
+
+    // Check origin/HEAD symbolic ref first (most accurate remote default branch).
+    if let Ok(out) = git_cmd(repo)
+        .args(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+        .output()
+    {
+        if out.status.success() {
+            let sym = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !sym.is_empty() {
+                candidates.push(sym);
+            }
+        }
+    }
+
+    // Also check common remote default branch names if present.
+    for fallback in ["refs/remotes/origin/main", "refs/remotes/origin/master"] {
+        if rev_parse_quiet(repo, fallback).is_some() {
+            candidates.push(fallback.to_string());
+        }
+    }
+
+    let mut seen_shas = std::collections::HashSet::new();
+    let mut unique_refs = Vec::new();
+    for r in candidates {
+        if let Some(sha) = rev_parse_quiet(repo, &r) {
+            if seen_shas.insert(sha) {
+                unique_refs.push(r);
+            }
+        }
+    }
+    unique_refs
+}
+
+fn is_branch_merged_into_ref(repo: &str, br: &str, target: &str) -> bool {
+    // 1. Regular or fast-forward merge: branch tip is an ancestor of target.
+    let is_ancestor = git_cmd(repo)
+        .args(["merge-base", "--is-ancestor", br, target])
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false);
+    if is_ancestor {
+        return true;
+    }
+
+    // 2. Rebase merge: every commit on `br` has an equivalent patch already in `target`.
+    if let Ok(cherry_out) = git_cmd(repo).args(["cherry", target, br]).output() {
+        if cherry_out.status.success() {
+            let stdout = String::from_utf8_lossy(&cherry_out.stdout);
+            let lines: Vec<&str> = stdout
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
+            if !lines.is_empty() && lines.iter().all(|l| l.starts_with("- ")) {
+                return true;
+            }
+        }
+    }
+
+    // 3. Squash merge detection:
+    //    (a) Verify branch actually changed the tree relative to merge-base.
+    //    (b) Synthesize a dangling squash commit via `git commit-tree` and check `git cherry`.
+    //    (c) Fallback: `git merge-tree --write-tree target br` producing identical tree to `target^{tree}`.
+    let merge_base_out = match git_cmd(repo).args(["merge-base", target, br]).output() {
+        Ok(out) if out.status.success() => out,
+        _ => return false,
+    };
+    let merge_base = String::from_utf8_lossy(&merge_base_out.stdout)
+        .trim()
+        .to_string();
+    if merge_base.is_empty() {
+        return false;
+    }
+
+    // Guard against branches with zero tree diff relative to merge-base.
+    let has_tree_diff = git_cmd(repo)
+        .args(["diff", "--quiet", &merge_base, br])
+        .output()
+        .map(|out| !out.status.success())
+        .unwrap_or(false);
+    if !has_tree_diff {
+        return false;
+    }
+
+    if let Some(br_tree) = rev_parse_quiet(repo, &format!("{}^{{tree}}", br)) {
+        if let Ok(ct_out) = git_cmd(repo)
+            .args(["commit-tree", &br_tree, "-p", &merge_base, "-m", "_"])
+            .output()
+        {
+            if ct_out.status.success() {
+                let dangling_sha = String::from_utf8_lossy(&ct_out.stdout).trim().to_string();
+                if !dangling_sha.is_empty() {
+                    if let Ok(cherry_out) =
+                        git_cmd(repo).args(["cherry", target, &dangling_sha]).output()
+                    {
+                        if cherry_out.status.success() {
+                            let stdout = String::from_utf8_lossy(&cherry_out.stdout);
+                            if stdout.trim_start().starts_with("- ") {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(target_tree) = rev_parse_quiet(repo, &format!("{}^{{tree}}", target)) {
+        if let Ok(mt_out) = git_cmd(repo)
+            .args(["merge-tree", "--write-tree", target, br])
+            .output()
+        {
+            if mt_out.status.success() {
+                let merged_tree = String::from_utf8_lossy(&mt_out.stdout)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if !merged_tree.is_empty() && merged_tree == target_tree {
+                    return true;
+                }
+            }
+        }
+    }
+
+    false
+}
+
+/// Returns `true` if `branch` is merged into `HEAD` or the remote default branch
+/// (via regular merge, fast-forward, rebase merge, or squash merge).
 pub fn is_branch_merged_into_target(repo_dir: &str, branch: &str) -> bool {
     let repo = repo_dir.trim();
     let br = branch.trim();
     if repo.is_empty() || br.is_empty() || !Path::new(repo).exists() {
         return false;
     }
-    git_cmd(repo)
-        .args(["merge-base", "--is-ancestor", br, "HEAD"])
-        .output()
-        .map(|out| out.status.success())
-        .unwrap_or(false)
+    let targets = resolve_merge_target_refs(repo);
+    targets
+        .iter()
+        .any(|target| is_branch_merged_into_ref(repo, br, target))
 }
 
 /// Resolves the main git repository root from a linked worktree path using
@@ -94,17 +274,41 @@ fn paths_refer_to_same_dir(a: &str, b: &str) -> bool {
     }
 }
 
-fn try_safe_delete_branch(repo_dir: &str, branch: Option<&str>) -> bool {
+fn try_safe_delete_branch(
+    repo_dir: &str,
+    branch: Option<&str>,
+    allow_force_if_merged: bool,
+) -> bool {
     let Some(br) = branch.map(str::trim).filter(|s| !s.is_empty()) else {
         return false;
     };
-    // Never delete the currently checked-out branch in repo_dir, and always use `-d` (never `-D`)
-    // so git itself refuses to delete unmerged branches.
-    git_cmd(repo_dir)
+    // Never delete the currently checked-out branch in repo_dir.
+    if let Ok(head_out) = git_cmd(repo_dir)
+        .args(["symbolic-ref", "--short", "--quiet", "HEAD"])
+        .output()
+    {
+        if head_out.status.success() && String::from_utf8_lossy(&head_out.stdout).trim() == br {
+            return false;
+        }
+    }
+    // Try `-d` first; if the branch was squash/rebase-merged or merged on remote `origin/main`
+    // while local `HEAD` hasn't pulled yet, allow `-D` only when explicitly verified merged.
+    if git_cmd(repo_dir)
         .args(["branch", "-d", br])
         .output()
         .map(|out| out.status.success())
         .unwrap_or(false)
+    {
+        return true;
+    }
+    if allow_force_if_merged && is_branch_merged_into_target(repo_dir, br) {
+        return git_cmd(repo_dir)
+            .args(["branch", "-D", br])
+            .output()
+            .map(|out| out.status.success())
+            .unwrap_or(false);
+    }
+    false
 }
 
 /// Removes a git worktree, prunes stale worktree metadata, and optionally safe-deletes
@@ -153,7 +357,7 @@ pub fn remove_worktree_and_prune(
 
     let _ = git_cmd(repo).args(["worktree", "prune"]).output();
     let branch_deleted = if delete_merged_branch {
-        try_safe_delete_branch(repo, branch)
+        try_safe_delete_branch(repo, branch, false)
     } else {
         false
     };
@@ -189,7 +393,7 @@ pub fn cleanup_worktree_if_safe(
                 .filter(|s| !s.is_empty())
                 .is_some_and(|b| !require_merged || is_branch_merged_into_target(repo, b))
         {
-            try_safe_delete_branch(repo, branch)
+            try_safe_delete_branch(repo, branch, require_merged)
         } else {
             false
         };
@@ -210,6 +414,9 @@ pub fn cleanup_worktree_if_safe(
 
     // Safe to pass `force = true` now that we verified the worktree is clean and merged,
     // which prevents git worktree lockfiles or Windows quirks from blocking removal.
-    let branch_deleted = remove_worktree_and_prune(repo, wt, branch, true, delete_merged_branch)?;
+    let mut branch_deleted = remove_worktree_and_prune(repo, wt, branch, true, delete_merged_branch)?;
+    if !branch_deleted && delete_merged_branch && require_merged {
+        branch_deleted = try_safe_delete_branch(repo, branch, true);
+    }
     Ok(SafeWorktreeCleanupOutcome::Removed { branch_deleted })
 }
