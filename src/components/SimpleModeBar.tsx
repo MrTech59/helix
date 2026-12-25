@@ -4,7 +4,11 @@ import {
   Bell,
   Check,
   ChevronDown,
+  CircleDot,
   Compass,
+  GitPullRequest,
+  LayoutGrid,
+  MessageSquare,
   Plus,
 } from "lucide-react";
 import type { Project, Session } from "../types";
@@ -42,6 +46,9 @@ function getProjectMonogram(name: string): string {
   return single.slice(0, 2).toUpperCase();
 }
 
+export type SimpleModeNavView = "chat" | "mission_control" | "prs" | "issues";
+export type SimpleModeActiveView = SimpleModeNavView | "inbox";
+
 export interface SimpleModeBarProps {
   captainSessions: Session[];
   activeCaptainSessionId: string | null;
@@ -49,7 +56,10 @@ export interface SimpleModeBarProps {
   runningSessionIds?: ReadonlySet<string>;
   inboxBadgeCount: number;
   showingInbox: boolean;
+  activeView?: SimpleModeActiveView;
+  prBadgeCount?: number;
   isCreatingSession?: boolean;
+  onSelectView?: (view: SimpleModeNavView) => void;
   onSelectCaptainSession: (session: Session) => void;
   onNewCaptainSession: (projectId: string | null) => void;
   onToggleInbox: () => void;
@@ -62,7 +72,10 @@ export default function SimpleModeBar({
   runningSessionIds,
   inboxBadgeCount,
   showingInbox,
+  activeView = showingInbox ? "inbox" : "chat",
+  prBadgeCount = 0,
   isCreatingSession = false,
+  onSelectView,
   onSelectCaptainSession,
   onNewCaptainSession,
   onToggleInbox,
@@ -115,9 +128,9 @@ export default function SimpleModeBar({
   return (
     <div
       data-testid="simple-mode-bar"
-      className="relative z-20 h-10 px-3 border-b border-border/60 bg-background/85 backdrop-blur-sm flex items-center justify-between gap-2 shrink-0"
+      className="relative z-20 h-10 px-3 border-b border-border/60 bg-background/85 backdrop-blur-sm grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 shrink-0"
     >
-      <div className="flex items-center gap-2 min-w-0">
+      <div className="flex items-center gap-2 min-w-0 justify-self-start">
         <div ref={switcherRef} className="relative">
           <button
             type="button"
@@ -321,7 +334,74 @@ export default function SimpleModeBar({
         </div>
       </div>
 
-      <div className="flex items-center gap-1.5 shrink-0">
+      {onSelectView && (
+        <nav
+          aria-label="Workspace views"
+          data-testid="simple-view-switcher"
+          className="justify-self-center inline-flex items-center rounded-lg border border-border/60 bg-muted/35 p-0.5 text-xs"
+        >
+          {(
+            [
+              {
+                id: "chat",
+                label: "Chat",
+                testId: "simple-view-chat",
+                icon: MessageSquare,
+              },
+              {
+                id: "mission_control",
+                label: "Mission Control",
+                testId: "simple-view-mission-control",
+                icon: LayoutGrid,
+              },
+              {
+                id: "prs",
+                label: "PRs",
+                testId: "simple-view-prs",
+                icon: GitPullRequest,
+                badge: prBadgeCount > 0 ? prBadgeCount : undefined,
+              },
+              {
+                id: "issues",
+                label: "Issues",
+                testId: "simple-view-issues",
+                icon: CircleDot,
+              },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const isActive = !showingInbox && activeView === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-testid={item.testId}
+                aria-current={isActive ? "page" : undefined}
+                onClick={() => {
+                  closeSwitcher();
+                  onSelectView(item.id);
+                }}
+                className={cn(
+                  "inline-flex items-center gap-1.5 h-6 px-2.5 rounded-md font-medium transition-colors cursor-pointer whitespace-nowrap",
+                  isActive
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Icon className="h-3 w-3 shrink-0 opacity-80 hidden sm:inline-block" />
+                <span>{item.label}</span>
+                {"badge" in item && item.badge !== undefined && (
+                  <span className="tabular-nums text-[10px] px-1 rounded-full bg-primary/15 text-primary font-semibold">
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      )}
+
+      <div className="flex items-center gap-1.5 shrink-0 justify-self-end">
         <button
           type="button"
           data-testid="simple-needs-attention-btn"

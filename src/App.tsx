@@ -5312,15 +5312,76 @@ function App() {
             }
             inboxBadgeCount={inboxBadgeCount}
             showingInbox={simpleShowInbox}
+            activeView={
+              simpleShowInbox
+                ? "inbox"
+                : focusedPrTabId
+                  ? "prs"
+                  : focusedIssueTabId
+                    ? "issues"
+                    : showMissionControl || isMissionControlActive
+                      ? "mission_control"
+                      : "chat"
+            }
+            prBadgeCount={prReviewBadgeCount}
             isCreatingSession={isCreatingSession}
+            onSelectView={(view) => {
+              setSimpleShowInbox(false);
+              setSimpleOverlaySession(null);
+              if (view === "mission_control") {
+                openMissionControl();
+                return;
+              }
+              if (view === "prs") {
+                openPullRequestInboxTab();
+                return;
+              }
+              if (view === "issues") {
+                openIssuesInboxTab();
+                return;
+              }
+              // "chat": return to active Captain thread (or open/create one)
+              setShowMissionControl(false);
+              setShowInbox(false);
+              setFocusedProjectTabId(null);
+              setFocusedPrTabId(null);
+              setFocusedIssueTabId(null);
+              const currentFocused = openSessions.find(
+                (s) => s.id === focusedSessionId,
+              );
+              if (currentFocused?.session_kind === "captain") {
+                return;
+              }
+              const existingCaptain =
+                allSessions.find(
+                  (s) => s.session_kind === "captain" && !s.project_id,
+                ) ??
+                allSessions.find((s) => s.session_kind === "captain") ??
+                null;
+              if (existingCaptain) {
+                openSession(existingCaptain, "focus");
+              } else {
+                void handleCreateCaptainSession(null);
+              }
+            }}
             onSelectCaptainSession={(sess) => {
               setSimpleShowInbox(false);
               setSimpleOverlaySession(null);
+              setShowMissionControl(false);
+              setShowInbox(false);
+              setFocusedProjectTabId(null);
+              setFocusedPrTabId(null);
+              setFocusedIssueTabId(null);
               openSession(sess, "focus");
             }}
             onNewCaptainSession={(projectId) => {
               setSimpleShowInbox(false);
               setSimpleOverlaySession(null);
+              setShowMissionControl(false);
+              setShowInbox(false);
+              setFocusedProjectTabId(null);
+              setFocusedPrTabId(null);
+              setFocusedIssueTabId(null);
               void handleCreateCaptainSession(projectId);
             }}
             onToggleInbox={() => {

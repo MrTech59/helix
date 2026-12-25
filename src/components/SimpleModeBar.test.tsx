@@ -159,4 +159,43 @@ describe("SimpleModeBar", () => {
     expect(formatCompactRelativeTime("2026-12-25T11:00:00Z", now)).toBe("3h");
     expect(formatCompactRelativeTime("2026-12-23T14:00:00Z", now)).toBe("2d");
   });
+
+  it("renders centered view switcher (Chat | Mission Control | PRs | Issues) and highlights active view", async () => {
+    const user = userEvent.setup();
+    const onSelectView = vi.fn();
+
+    render(
+      <SimpleModeBar
+        captainSessions={captainSessions}
+        activeCaptainSessionId="cap-1"
+        projects={projects}
+        inboxBadgeCount={1}
+        showingInbox={false}
+        activeView="prs"
+        prBadgeCount={2}
+        onSelectView={onSelectView}
+        onSelectCaptainSession={vi.fn()}
+        onNewCaptainSession={vi.fn()}
+        onToggleInbox={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("simple-view-switcher")).toBeInTheDocument();
+    expect(screen.getByTestId("simple-view-prs")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(screen.getByTestId("simple-view-chat")).not.toHaveAttribute(
+      "aria-current",
+    );
+
+    await user.click(screen.getByTestId("simple-view-chat"));
+    expect(onSelectView).toHaveBeenCalledWith("chat");
+
+    await user.click(screen.getByTestId("simple-view-mission-control"));
+    expect(onSelectView).toHaveBeenCalledWith("mission_control");
+
+    await user.click(screen.getByTestId("simple-view-issues"));
+    expect(onSelectView).toHaveBeenCalledWith("issues");
+  });
 });
