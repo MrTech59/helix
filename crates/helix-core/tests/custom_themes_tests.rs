@@ -327,3 +327,105 @@ async fn attachment_cleanup_protects_theme_background_assets_until_unreferenced(
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn export_and_import_custom_themes_round_trip_merges_without_overwriting_unrelated() {
+    use helix_core::service::{export_custom_themes, import_custom_themes};
+    use std::fs;
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-custom-themes-export-import-{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(&tmp_dir).expect("create temp dir");
+    let db = init_memory_db().await.expect("init db");
+
+    let existing = sample_theme("custom-keep", "Keep Me", "dark", "helix-oled");
+    save_custom_themes(&db, vec![existing.clone()])
+        .await
+        .expect("save existing theme");
+
+    let to_export = sample_theme("custom-exported", "Exported", "light", "helix-paper");
+    // Export reads from DB, so save the export set in a separate DB-like flow by writing file directly
+    // via service export against a DB containing it.
+    let export_db = init_memory_db().await.expect("init export db");
+    save_custom_themes(&export_db, vec![to_export.clone()])
+        .await
+        .expect("save export theme");
+    let exported = export_custom_themes(&export_db, &tmp_dir)
+        .await
+        .expect("export themes");
+    assert_eq!(exported.file_name, "helix-custom-themes.json");
+    assert!(std::path::Path::new(&exported.saved_path).exists());
+
+    let contents = fs::read_to_string(&exported.saved_path).expect("read export file");
+    let parsed: serde_json::Value = serde_json::from_str(&contents).expect("parse export json");
+    let themes: Vec<helix_core::theme_ai::CustomThemeRecord> =
+        serde_json::from_value(parsed["themes"].clone()).expect("deserialize themes");
+    assert_eq!(themes.len(), 1);
+    assert_eq!(themes[0].id, "custom-exported");
+
+    let merged = import_custom_themes(&db, themes, None)
+        .await
+        .expect("import themes");
+    assert_eq!(
+        merged.len(),
+        2,
+        "import must merge with existing themes, not overwrite"
+    );
+    assert!(merged.iter().any(|t| t.id == "custom-keep"));
+    assert!(merged.iter().any(|t| t.id == "custom-exported"));
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn import_custom_themes_replaces_same_id_but_keeps_others() {
+    use helix_core::service::import_custom_themes;
+
+    let db = init_memory_db().await.expect("init db");
+    let keep = sample_theme("custom-keep2", "Keep", "dark", "helix-oled");
+    let old = sample_theme("custom-same", "Old Name", "dark", "tron-grid");
+    save_custom_themes(&db, vec![keep.clone(), old])
+        .await
+        .expect("save initial");
+
+    let replacement = sample_theme("custom-same", "New Name", "light", "helix-paper");
+    let result = import_custom_themes(&db, vec![replacement], None)
+        .await
+        .expect("import replacement");
+    assert_eq!(result.len(), 2);
+    let same = result.iter().find(|t| t.id == "custom-same").unwrap();
+    assert_eq!(same.name, "New Name");
+    assert_eq!(same.polarity, "light");
+    assert!(result.iter().any(|t| t.id == "custom-keep2"));
+}
+
+#[tokio::test]
+async fn export_single_custom_theme_writes_named_file() {
+    use helix_core::service::export_single_custom_theme;
+    use std::fs;
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-single-theme-export-{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(&tmp_dir).expect("create temp dir");
+    let payload = serde_json::to_vec_pretty(&serde_json::json!({
+        "version": 1,
+        "exported_at": "2026-01-01T00:00:00Z",
+        "themes": [sample_theme("custom-one", "My Theme", "dark", "tron-grid")]
+    }))
+    .expect("serialize payload");
+
+    let result = export_single_custom_theme("My Theme", &payload, &tmp_dir)
+        .await
+        .expect("export single theme");
+    assert_eq!(result.file_name, "My_Theme.json");
+    let contents = fs::read_to_string(&result.saved_path).expect("read exported file");
+    let parsed: serde_json::Value = serde_json::from_str(&contents).expect("parse json");
+    assert_eq!(parsed["version"], 1);
+    assert_eq!(parsed["themes"].as_array().unwrap().len(), 1);
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+}

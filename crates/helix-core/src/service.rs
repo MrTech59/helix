@@ -340,11 +340,28 @@ impl AcpSessionManager {
     }
 
     pub fn clear_session_logs(&self, session_id: &str) {
-        if let Ok(mut map) = self.session_console_logs.lock() {
-            map.remove(session_id);
+        self.clear_session_logs_scoped(session_id, None);
+    }
+
+    pub fn clear_session_logs_scoped(&self, session_id: &str, scope: Option<&str>) {
+        let normalized = scope.map(|s| s.trim().to_ascii_lowercase());
+        let clear_console = matches!(
+            normalized.as_deref(),
+            None | Some("") | Some("all") | Some("console")
+        );
+        let clear_acp = matches!(
+            normalized.as_deref(),
+            None | Some("") | Some("all") | Some("acp") | Some("log")
+        );
+        if clear_console {
+            if let Ok(mut map) = self.session_console_logs.lock() {
+                map.remove(session_id);
+            }
         }
-        if let Ok(mut map) = self.session_acp_logs.lock() {
-            map.remove(session_id);
+        if clear_acp {
+            if let Ok(mut map) = self.session_acp_logs.lock() {
+                map.remove(session_id);
+            }
         }
     }
 
@@ -661,6 +678,133 @@ pub async fn get_session_live_state(
     }
 
     None
+}
+
+/// Same as `get_session_live_state`, but when the session is bound to a remote worker node
+/// with an established `remote_session_id`, also merges/fetches live state and buffered
+/// ACP logs/console entries from the remote peer if local hub buffers are empty or not running.
+pub async fn get_session_live_state_for_session(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> Option<SessionLiveState> {
+    let local = get_session_live_state(acp_manager, session_id.clone()).await;
+
+    let session = match fetch_session(db, &session_id).await {
+        Ok(s) => s,
+        Err(_) => return local,
+    };
+    let has_remote_binding = session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+        && session
+            .remote_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some();
+    if !has_remote_binding {
+        return local;
+    }
+
+    let need_remote = match local.as_ref() {
+        None => true,
+        Some(l) => !l.is_running || l.acp_logs.is_empty() || l.console_entries.is_empty(),
+    };
+    if !need_remote {
+        return local;
+    }
+
+    let Ok(Some(remote)) =
+        crate::worker::remote_session::fetch_remote_session_live_state(db, acp_manager, &session)
+            .await
+    else {
+        return local;
+    };
+
+    // Hydrate hub buffers when empty so subsequent calls / switches are instant.
+    if local
+        .as_ref()
+        .map(|l| l.console_entries.is_empty())
+        .unwrap_or(true)
+    {
+        for entry in &remote.console_entries {
+            acp_manager.push_console_entry(entry.clone());
+        }
+    }
+    if local
+        .as_ref()
+        .map(|l| l.acp_logs.is_empty())
+        .unwrap_or(true)
+    {
+        for entry in &remote.acp_logs {
+            acp_manager.push_acp_log(entry.clone());
+        }
+    }
+
+    match local {
+        None => Some(remote),
+        Some(mut l) => {
+            if l.console_entries.is_empty() && !remote.console_entries.is_empty() {
+                l.console_entries = remote.console_entries;
+            }
+            if l.acp_logs.is_empty() && !remote.acp_logs.is_empty() {
+                l.acp_logs = remote.acp_logs;
+            }
+            if l.pending_permissions.is_empty() && !remote.pending_permissions.is_empty() {
+                l.pending_permissions = remote.pending_permissions;
+            }
+            if !l.is_running && remote.is_running {
+                l.is_running = true;
+                l.started_at_ms = remote.started_at_ms;
+                l.streaming_text = remote.streaming_text;
+                l.streaming_thought = remote.streaming_thought;
+                l.tool_calls = remote.tool_calls;
+                l.plan = remote.plan;
+                l.subagents = remote.subagents;
+                l.compactions = remote.compactions;
+            }
+            Some(l)
+        }
+    }
+}
+
+/// Clears buffered ACP console/log entries for a session locally and, for remote-bound
+/// sessions, best-effort forwards the clear request to the remote worker peer.
+pub async fn clear_session_logs_for_session(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    scope: Option<String>,
+) -> Result<(), String> {
+    acp_manager.clear_session_logs_scoped(&session_id, scope.as_deref());
+    if let Ok(session) = fetch_session(db, &session_id).await {
+        let has_remote_binding = session
+            .worker_node_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some()
+            && session
+                .remote_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some();
+        if has_remote_binding {
+            let _ = crate::worker::remote_session::clear_remote_session_logs(
+                db,
+                acp_manager,
+                &session,
+                scope.as_deref(),
+            )
+            .await;
+        }
+    }
+    Ok(())
 }
 
 pub async fn list_active_sessions(
@@ -2984,6 +3128,10 @@ enum PromptUpdate {
     SubagentUpdate {
         subagent: PersistedSubagent,
     },
+    #[serde(rename_all = "camelCase")]
+    FileChanges {
+        changes: Vec<FileChangeEntry>,
+    },
     Usage {
         usage: Value,
     },
@@ -3101,7 +3249,7 @@ fn emit_event<T: serde::Serialize>(sink: Option<&Arc<dyn EventSink>>, event: &st
     }
 }
 
-fn emit_acp_log(
+pub(crate) fn emit_acp_log(
     sink: Option<&Arc<dyn EventSink>>,
     acp_logs: Option<&StdMutex<HashMap<String, VecDeque<AcpLogEvent>>>>,
     entry: AcpLogEvent,
@@ -3110,6 +3258,17 @@ fn emit_acp_log(
         record_acp_log(store, entry.clone());
     }
     emit_event(sink, "acp-log", entry);
+}
+
+pub(crate) fn emit_console_event(
+    sink: Option<&Arc<dyn EventSink>>,
+    console_logs: Option<&StdMutex<HashMap<String, VecDeque<AcpConsoleEvent>>>>,
+    entry: AcpConsoleEvent,
+) {
+    if let Some(store) = console_logs {
+        record_console_entry(store, entry.clone());
+    }
+    emit_event(sink, "acp-console", entry);
 }
 
 pub(crate) fn emit_console(
@@ -3127,10 +3286,7 @@ pub(crate) fn emit_console(
         title,
         text: text.into(),
     };
-    if let Some(store) = console_logs {
-        record_console_entry(store, entry.clone());
-    }
-    emit_event(sink, "acp-console", entry);
+    emit_console_event(sink, console_logs, entry);
 }
 
 fn summarize_acp_message(raw: &str) -> String {
@@ -5435,14 +5591,14 @@ pub fn apply_subagent_update(
     entry.clone()
 }
 
-fn is_terminal_tool_or_subagent_status(status: &str) -> bool {
+pub(crate) fn is_terminal_tool_or_subagent_status(status: &str) -> bool {
     matches!(
         status.trim().to_ascii_lowercase().as_str(),
         "completed" | "failed" | "error" | "cancelled" | "canceled" | "killed" | "stopped"
     )
 }
 
-fn is_non_terminal_tool_or_subagent_status(status: &str) -> bool {
+pub(crate) fn is_non_terminal_tool_or_subagent_status(status: &str) -> bool {
     matches!(
         status.trim().to_ascii_lowercase().as_str(),
         "" | "pending" | "in_progress" | "running"
@@ -5656,6 +5812,20 @@ pub fn append_compaction_summary_chunk(
     item
 }
 
+pub(crate) async fn persist_turn_compactions(
+    db: &Db,
+    session_id: &str,
+    compactions: &[PersistedCompaction],
+) {
+    persist_turn_compactions_with_visibility(
+        db,
+        session_id,
+        compactions,
+        crate::models::MESSAGE_VISIBILITY_VISIBLE,
+    )
+    .await;
+}
+
 async fn persist_turn_compactions_with_visibility(
     db: &Db,
     session_id: &str,
@@ -5676,6 +5846,16 @@ async fn persist_turn_compactions_with_visibility(
             .await;
         }
     }
+}
+
+pub(crate) async fn persist_turn_plan(db: &Db, session_id: &str, entries: &[PlanEntry]) {
+    persist_turn_plan_with_visibility(
+        db,
+        session_id,
+        entries,
+        crate::models::MESSAGE_VISIBILITY_VISIBLE,
+    )
+    .await;
 }
 
 async fn persist_turn_plan_with_visibility(
@@ -9418,6 +9598,18 @@ async fn send_prompt_inner(
             .unwrap_or(TurnFileChangeScope::FullWorkspace);
         if scope != TurnFileChangeScope::None {
             let changes = compute_turn_file_changes_scoped(snapshot, &scope);
+            if !changes.is_empty() {
+                emit_event(
+                    sink.as_ref(),
+                    "prompt-update",
+                    PromptUpdateEvent {
+                        session_id: session_id.clone(),
+                        update: PromptUpdate::FileChanges {
+                            changes: changes.clone(),
+                        },
+                    },
+                );
+            }
             persist_turn_file_changes_with_visibility(db, &session_id, changes, turn_visibility)
                 .await;
         }
@@ -10248,6 +10440,10 @@ pub fn list_workspace_files(
     query_str: Option<&str>,
     limit: usize,
 ) -> Vec<String> {
+    // Directories that are never listed by default: VCS metadata, build outputs,
+    // and dependency directories. These are large and noisy and are not useful in
+    // the workspace file browser or @-mention autocomplete. Dotfiles and hidden
+    // config directories (e.g. `.github`, `.env`) are still traversed.
     let root = std::path::PathBuf::from(working_dir);
     if !root.is_dir() {
         return Vec::new();
@@ -10293,6 +10489,9 @@ pub fn list_workspace_files(
                 }
                 subdirs.push(path);
             } else if file_type.is_file() {
+                // Only regular files are listed. Symlinks (to directories or
+                // broken) are intentionally excluded so they are not mistaken for
+                // readable files.
                 if let Ok(rel) = path.strip_prefix(&root) {
                     let rel_str = rel.to_string_lossy().replace('\\', "/");
                     let matches = match &needle {
@@ -10749,6 +10948,13 @@ pub fn read_workspace_file_at(
     let root = std::fs::canonicalize(working_dir)
         .map_err(|e| format!("Failed to resolve workspace directory: {}", e))?;
     let req_p = std::path::PathBuf::from(&norm_req);
+    let is_lexical_workspace_child = !req_p.is_absolute()
+        && req_p.components().all(|c| {
+            matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        });
     let mut candidate = if req_p.is_absolute() {
         req_p
     } else {
@@ -10785,6 +10991,7 @@ pub fn read_workspace_file_at(
         .map_err(|e| format!("Failed to open '{}': {}", norm_req, e))?;
 
     if !canonical.starts_with(&root)
+        && !is_lexical_workspace_child
         && !is_allowed_external_image_path(&canonical)
         && !is_allowed_teamwork_artifact_path(&canonical)
         && !is_allowed_agent_artifact_path(&canonical)
@@ -10923,7 +11130,9 @@ fn resolve_remote_unix_cwd(
     ];
     for cand in candidates.into_iter().flatten() {
         let trimmed = cand.trim();
-        if trimmed.starts_with('/') {
+        // A path starting with `/` that exists locally on a POSIX host is a local workspace
+        // directory, not a remote Hermes Unix cwd.
+        if trimmed.starts_with('/') && !std::path::Path::new(trimmed).exists() {
             return Some(trimmed.to_string());
         }
     }
@@ -11754,6 +11963,8 @@ pub async fn read_session_workspace_file_for_download_with_secrets(
 
     let local_err = match resolve_workspace_path_with_fallback(&cwd, fallback_project_dir, &path, false) {
         Ok(canonical) => {
+            // Enforce the 200 MB cap on local workspace downloads so files over
+            // the limit are rejected before being read into memory + base64.
             let meta = std::fs::metadata(&canonical)
                 .map_err(|e| format!("Failed to stat '{}': {}", path, e))?;
             let size_bytes = meta.len();
@@ -16476,6 +16687,82 @@ pub async fn save_custom_themes(
     event_sink: Option<&Arc<dyn EventSink>>,
 ) -> Result<Vec<crate::theme_ai::CustomThemeRecord>, String> {
     let saved = crate::theme_ai::save_custom_themes(db, themes).await?;
+    crate::ui_preferences::emit_preferences_updated(
+        event_sink,
+        crate::ui_preferences::UiPreferencesUpdatedEvent {
+            kind: "custom_themes".to_string(),
+            settings: None,
+            appearance: None,
+            custom_themes: Some(saved.clone()),
+            pinned_session_ids: None,
+            updated_at: Utc::now().to_rfc3339(),
+        },
+    );
+    Ok(saved)
+}
+
+/// Export all custom themes to a JSON file in `dest_dir`. The file is written
+/// with a versioned envelope so it can be re-imported later. Returns the saved
+/// path and file name.
+pub async fn export_custom_themes(
+    db: &Db,
+    dest_dir: &std::path::Path,
+) -> Result<crate::service::SavedDownloadResult, String> {
+    let themes = crate::theme_ai::get_custom_themes(db).await;
+    let payload = serde_json::json!({
+        "version": 1,
+        "exported_at": Utc::now().to_rfc3339(),
+        "themes": themes,
+    });
+    let bytes = serde_json::to_vec_pretty(&payload)
+        .map_err(|e| format!("Failed to serialize themes: {}", e))?;
+    write_bytes_to_dir_unique("helix-custom-themes.json", &bytes, dest_dir)
+}
+
+/// Export a single custom theme to a JSON file in `dest_dir`. The filename is
+/// derived from the theme name. Returns the saved path and file name.
+pub async fn export_single_custom_theme(
+    theme_name: &str,
+    json_payload: &[u8],
+    dest_dir: &std::path::Path,
+) -> Result<crate::service::SavedDownloadResult, String> {
+    let safe_name = theme_name
+        .replace(|c: char| !c.is_alphanumeric() && c != ' ', "_")
+        .trim()
+        .replace(' ', "_");
+    let file_name = if safe_name.is_empty() {
+        "custom-theme.json".to_string()
+    } else {
+        format!("{}.json", safe_name)
+    };
+    write_bytes_to_dir_unique(&file_name, json_payload, dest_dir)
+}
+
+/// Import selected custom themes into the database. Themes are validated and
+/// deduplicated by `sanitize_custom_themes` before merging with existing
+/// themes. Imported themes replace existing themes with the same ID; new IDs
+/// are appended (up to MAX_CUSTOM_THEMES total).
+pub async fn import_custom_themes(
+    db: &Db,
+    themes: Vec<crate::theme_ai::CustomThemeRecord>,
+    event_sink: Option<&Arc<dyn EventSink>>,
+) -> Result<Vec<crate::theme_ai::CustomThemeRecord>, String> {
+    let sanitized = crate::theme_ai::sanitize_custom_themes(themes);
+    if sanitized.is_empty() {
+        return Ok(crate::theme_ai::get_custom_themes(db).await);
+    }
+
+    let mut merged = crate::theme_ai::get_custom_themes(db).await;
+    for incoming in sanitized {
+        if let Some(existing) = merged.iter_mut().find(|t| t.id == incoming.id) {
+            *existing = incoming;
+        } else if merged.len() < crate::theme_ai::MAX_CUSTOM_THEMES {
+            merged.push(incoming);
+        }
+        // If at cap and ID is new, skip it.
+    }
+
+    let saved = crate::theme_ai::save_custom_themes(db, merged).await?;
     crate::ui_preferences::emit_preferences_updated(
         event_sink,
         crate::ui_preferences::UiPreferencesUpdatedEvent {

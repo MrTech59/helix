@@ -156,6 +156,18 @@ vi.mock("./api", () => ({
   updateAppControlConfig: vi.fn().mockImplementation(async (cfg) => cfg),
   getCustomThemes: vi.fn().mockResolvedValue([]),
   saveCustomThemes: vi.fn().mockImplementation(async (themes) => themes),
+  exportCustomThemes: vi.fn().mockResolvedValue({
+    savedPath: "",
+    fileName: "",
+    sizeBytes: 0,
+  }),
+  exportSingleCustomTheme: vi.fn().mockResolvedValue({
+    savedPath: "",
+    fileName: "",
+    sizeBytes: 0,
+  }),
+  previewCustomThemesImport: vi.fn().mockResolvedValue({ themes: [] }),
+  importCustomThemes: vi.fn().mockImplementation(async (themes) => themes),
   getUiPreferences: vi.fn(),
   getUiSettings: vi.fn(),
   updateUiSettings: vi.fn().mockImplementation(async (s) => s),

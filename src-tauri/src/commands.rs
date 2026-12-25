@@ -1765,6 +1765,42 @@ pub async fn save_custom_themes(
 }
 
 #[tauri::command]
+pub async fn export_custom_themes(
+    app: AppHandle,
+    db: State<'_, Db>,
+) -> Result<service::SavedDownloadResult, String> {
+    let downloads_dir = app
+        .path()
+        .download_dir()
+        .map_err(|e| format!("Failed to locate Downloads folder: {}", e))?;
+    service::export_custom_themes(&db, &downloads_dir).await
+}
+
+#[tauri::command]
+pub async fn export_single_custom_theme(
+    app: AppHandle,
+    theme_name: String,
+    json_payload: String,
+) -> Result<service::SavedDownloadResult, String> {
+    let downloads_dir = app
+        .path()
+        .download_dir()
+        .map_err(|e| format!("Failed to locate Downloads folder: {}", e))?;
+    service::export_single_custom_theme(&theme_name, json_payload.as_bytes(), &downloads_dir).await
+}
+
+
+#[tauri::command]
+pub async fn import_custom_themes(
+    app: AppHandle,
+    db: State<'_, Db>,
+    themes: Vec<helix_core::theme_ai::CustomThemeRecord>,
+) -> Result<Vec<helix_core::theme_ai::CustomThemeRecord>, String> {
+    let sink = sink_for(&app);
+    service::import_custom_themes(&db, themes, Some(&sink)).await
+}
+
+#[tauri::command]
 pub async fn get_ui_preferences(
     db: State<'_, Db>,
 ) -> Result<helix_core::ui_preferences::UiPreferencesSnapshot, String> {
@@ -2743,10 +2779,21 @@ pub async fn send_prompt(
 
 #[tauri::command]
 pub async fn get_session_live_state(
+    db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
 ) -> Result<Option<service::SessionLiveState>, String> {
-    Ok(service::get_session_live_state(&acp_manager, session_id).await)
+    Ok(service::get_session_live_state_for_session(&db, &acp_manager, session_id).await)
+}
+
+#[tauri::command]
+pub async fn clear_session_logs(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    scope: Option<String>,
+) -> Result<(), String> {
+    service::clear_session_logs_for_session(&db, &acp_manager, session_id, scope).await
 }
 
 #[tauri::command]
