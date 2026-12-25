@@ -480,16 +480,16 @@ async fn voice_message_transcribes_echoes_and_handles_missing_parakeet() {
         "expected transcript echo in Telegram before dispatch, got: {:?}",
         sent_msgs.iter().map(|m| &m.text).collect::<Vec<_>>()
     );
-    // Transcript echo must appear BEFORE the "Working on it" ack
+    // Transcript echo must appear BEFORE the Captain response
     let echo_idx = sent_msgs
         .iter()
         .position(|m| m.text.contains("🎙️ \"deploy staging now\""))
         .unwrap();
-    let ack_idx = sent_msgs
+    let reply_idx = sent_msgs
         .iter()
-        .position(|m| m.text.contains("Working on it"))
+        .position(|m| m.text.contains("Voice command executed."))
         .unwrap();
-    assert!(echo_idx < ack_idx, "transcript echo must precede dispatch ack");
+    assert!(echo_idx < reply_idx, "transcript echo must precede Captain response");
 
     let exec_calls = mock_exec.calls.lock().unwrap().clone();
     assert_eq!(exec_calls.len(), 1);

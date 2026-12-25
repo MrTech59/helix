@@ -1002,6 +1002,39 @@ pub async fn is_captain_session(db: &Db, session_id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Find the most recently active Captain session (`session_kind = 'captain'`) for the
+/// given scope (`None` => Workspace Captain with `project_id IS NULL`, `Some(pid)` =>
+/// Project-scoped Captain with `project_id = pid`).
+pub async fn find_latest_captain_session(
+    db: &Db,
+    project_id: Option<&str>,
+) -> Result<Option<Session>, String> {
+    let clean_pid = project_id.map(str::trim).filter(|s| !s.is_empty());
+    match clean_pid {
+        Some(pid) => sqlx::query_as::<_, Session>(
+            "SELECT * FROM sessions
+             WHERE LOWER(session_kind) = ? AND project_id = ?
+             ORDER BY updated_at DESC, created_at DESC, rowid DESC
+             LIMIT 1",
+        )
+        .bind(SESSION_KIND_CAPTAIN)
+        .bind(pid)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string()),
+        None => sqlx::query_as::<_, Session>(
+            "SELECT * FROM sessions
+             WHERE LOWER(session_kind) = ? AND (project_id IS NULL OR TRIM(project_id) = '')
+             ORDER BY updated_at DESC, created_at DESC, rowid DESC
+             LIMIT 1",
+        )
+        .bind(SESSION_KIND_CAPTAIN)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string()),
+    }
+}
+
 pub async fn has_pending_visible_question(db: &Db, session_id: &str) -> bool {
     sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM pending_session_questions WHERE session_id = ?",
@@ -1356,9 +1389,26 @@ pub async fn list_captain_workstreams(
     Ok(out)
 }
 
+/// A structured option from a `captain_ask_user` question card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptainAskOption {
+    pub label: String,
+    pub description: Option<String>,
+}
+
+/// Curated Captain message formatted for external messaging connectors, including
+/// any structured `captain_ask_user` options for interactive inline buttons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptainConnectorMessage {
+    pub markdown: String,
+    pub options: Vec<CaptainAskOption>,
+}
+
 /// Format a tool-curated visible Captain message (`captain_post_message` or `captain_ask_user`)
-/// into clean Markdown suitable for external messaging connectors (Telegram, etc.).
-pub fn format_captain_message_for_connector(msg: &Message) -> Option<String> {
+/// into clean Markdown plus any structured `captain_ask_user` options.
+pub fn format_captain_message_for_connector_with_options(
+    msg: &Message,
+) -> Option<CaptainConnectorMessage> {
     if msg.visibility != MESSAGE_VISIBILITY_VISIBLE {
         return None;
     }
@@ -1379,10 +1429,14 @@ pub fn format_captain_message_for_connector(msg: &Message) -> Option<String> {
                     .filter(|s| !s.is_empty())
                     .map(String::from)
             });
-        return match title {
-            Some(t) => Some(format!("**{}**\n\n{}", t, content)),
-            None => Some(content.to_string()),
+        let markdown = match title {
+            Some(t) => format!("**{}**\n\n{}", t, content),
+            None => content.to_string(),
         };
+        return Some(CaptainConnectorMessage {
+            markdown,
+            options: Vec::new(),
+        });
     }
 
     if msg.role == "tool" {
@@ -1406,11 +1460,17 @@ pub fn format_captain_message_for_connector(msg: &Message) -> Option<String> {
             lines.push(format!("**{}**", h));
         }
         lines.push(question.to_string());
+        let mut options = Vec::new();
         if let Some(opts) = first.get("options").and_then(|v| v.as_array()) {
             if !opts.is_empty() {
                 lines.push(String::new());
                 for (idx, opt) in opts.iter().enumerate() {
-                    if let Some(label) = opt.get("label").and_then(|v| v.as_str()) {
+                    if let Some(label) = opt
+                        .get("label")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
                         let desc = opt
                             .get("description")
                             .and_then(|v| v.as_str())
@@ -1420,14 +1480,27 @@ pub fn format_captain_message_for_connector(msg: &Message) -> Option<String> {
                             Some(d) => lines.push(format!("{}. **{}** — {}", idx + 1, label, d)),
                             None => lines.push(format!("{}. **{}**", idx + 1, label)),
                         }
+                        options.push(CaptainAskOption {
+                            label: label.to_string(),
+                            description: desc.map(String::from),
+                        });
                     }
                 }
             }
         }
-        return Some(lines.join("\n"));
+        return Some(CaptainConnectorMessage {
+            markdown: lines.join("\n"),
+            options,
+        });
     }
 
     None
+}
+
+/// Format a tool-curated visible Captain message (`captain_post_message` or `captain_ask_user`)
+/// into clean Markdown suitable for external messaging connectors (Telegram, etc.).
+pub fn format_captain_message_for_connector(msg: &Message) -> Option<String> {
+    format_captain_message_for_connector_with_options(msg).map(|m| m.markdown)
 }
 
 pub async fn handle_captain_post_message(

@@ -18,12 +18,13 @@ use crate::secrets::SecretStore;
 
 use super::telegram::{escape_telegram_html, markdown_to_telegram_html};
 use super::{
-    create_message_link, get_connector, get_thread_binding_by_session,
-    has_message_link_for_message_id, list_allowed_senders, list_connectors,
-    list_thread_bindings_for_connector, record_connector_event, ConnectorRuntimeState,
-    ConnectorStatus, ConnectorTestResult, CreateMessageLinkInput, InboundHandler,
-    MessagingConnector, MessagingConnectorRecord, OutboundActionButton, OutboundMessage,
-    CONNECTOR_STATUS_CHANGED_EVENT, MESSAGE_DIRECTION_OUTBOUND,
+    build_captain_ask_user_buttons, create_message_link, get_connector,
+    get_thread_binding_by_session, has_message_link_for_message_id, list_allowed_senders,
+    list_connectors, list_thread_bindings_for_connector, record_connector_event,
+    CallbackTokenStore, ConnectorRuntimeState, ConnectorStatus, ConnectorTestResult,
+    CreateMessageLinkInput, InboundHandler, MessagingConnector, MessagingConnectorRecord,
+    OutboundActionButton, OutboundMessage, CONNECTOR_STATUS_CHANGED_EVENT,
+    MESSAGE_DIRECTION_OUTBOUND,
 };
 
 pub const ACP_PERMISSION_REQUEST_EVENT: &str = "acp-permission-request";
@@ -118,12 +119,34 @@ pub struct ConnectorManager {
     inbound_handler: RwLock<Option<Arc<dyn InboundHandler>>>,
     active_connector_turns: RwLock<HashMap<String, usize>>,
     pending_permission_messages: RwLock<HashMap<String, PendingPermissionMessage>>,
+    callback_tokens: Arc<CallbackTokenStore>,
+    answered_captain_questions: RwLock<HashSet<String>>,
     event_listener_handle: TokioMutex<Option<JoinHandle<()>>>,
 }
 
 impl ConnectorManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Shared callback token store used for inline keyboard actions across both
+    /// `ConnectorManager` (async EventHub cards) and `ConnectorRouter` (synchronous replies & callbacks).
+    pub fn callback_tokens(&self) -> &Arc<CallbackTokenStore> {
+        &self.callback_tokens
+    }
+
+    /// Mark a `captain_ask_user` card as answered. Returns `true` on the first answer
+    /// and `false` if this card was already answered (prevents duplicate submissions on double-tap).
+    pub async fn mark_captain_question_answered(&self, question_key: &str) -> bool {
+        let key = question_key.trim();
+        if key.is_empty() {
+            return true;
+        }
+        let mut guard = self.answered_captain_questions.write().await;
+        if guard.len() > 2048 {
+            guard.clear();
+        }
+        guard.insert(key.to_string())
     }
 
     /// Register a pre-built active connector instance (used in tests and custom adapters).
@@ -350,13 +373,28 @@ impl ConnectorManager {
         let target = match self.resolve_session_target(db, session_id).await {
             Some(t) => Some(t),
             None => {
-                let parent_sid = payload
+                let parent_sid = match payload
                     .get("parentSessionId")
                     .or_else(|| payload.get("parent_session_id"))
                     .and_then(|v| v.as_str())
                     .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                match parent_sid {
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                {
+                    Some(pid) => Some(pid),
+                    None => query_scalar::<_, Option<String>>(
+                        "SELECT parent_session_id FROM sessions WHERE id = ? LIMIT 1",
+                    )
+                    .bind(session_id)
+                    .fetch_optional(db)
+                    .await
+                    .ok()
+                    .flatten()
+                    .flatten()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                };
+                match parent_sid.as_deref() {
                     Some(pid) => self.resolve_session_target(db, pid).await,
                     None => None,
                 }
@@ -633,7 +671,8 @@ impl ConnectorManager {
         let Ok(msg) = serde_json::from_value::<crate::models::Message>(msg_val.clone()) else {
             return;
         };
-        let Some(formatted) = crate::captain::format_captain_message_for_connector(&msg) else {
+        let Some(formatted) = crate::captain::format_captain_message_for_connector_with_options(&msg)
+        else {
             return;
         };
 
@@ -655,7 +694,16 @@ impl ConnectorManager {
             return;
         }
 
-        let html = markdown_to_telegram_html(formatted.trim());
+        let html = markdown_to_telegram_html(formatted.markdown.trim());
+        let buttons = build_captain_ask_user_buttons(
+            &self.callback_tokens,
+            &connector_id,
+            session_id,
+            Some(&msg.id),
+            &html,
+            thread_id.as_deref(),
+            &formatted.options,
+        );
         if let Ok(sent) = connector
             .send_message(OutboundMessage {
                 external_chat_id: chat_id.clone(),
@@ -663,7 +711,7 @@ impl ConnectorManager {
                 reply_to_message_id: None,
                 text: html,
                 parse_mode: Some("HTML".to_string()),
-                buttons: vec![],
+                buttons,
             })
             .await
         {

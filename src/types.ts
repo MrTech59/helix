@@ -3273,7 +3273,7 @@ export type ConnectorPermissionPolicy =
   | "allow-all"
   | "deny-all";
 
-export type ConnectorMode = "dispatcher" | "direct";
+export type ConnectorMode = "captain" | "direct" | "task_queue";
 
 export type ConnectorRuntimeState =
   | "stopped"

@@ -78,15 +78,21 @@ const PLATFORM_CHOICES: SelectChoice[] = [
 
 const MODE_CHOICES: SelectChoice[] = [
   {
-    value: "dispatcher",
-    name: "Dispatcher",
+    value: "captain",
+    name: "Captain",
     description:
-      "Multi-project command center with workspace & task-queue tools",
+      "Workspace-wide when no default project is set, or project-scoped when a default project is selected",
   },
   {
     value: "direct",
     name: "Direct Session",
     description: "Route messages directly to the default project & agent",
+  },
+  {
+    value: "task_queue",
+    name: "Task Queue",
+    description:
+      "Enqueue incoming messages as background tasks in the project queue",
   },
 ];
 
@@ -140,20 +146,29 @@ function parseConnectorConfig(configJson: string): Record<string, unknown> {
   return {};
 }
 
-function normalizeConnectorMode(raw: unknown): ConnectorMode | null {
+export function normalizeConnectorMode(raw: unknown): ConnectorMode | null {
   if (typeof raw !== "string") return null;
   const normalized = raw.trim().toLowerCase();
   if (!normalized) return null;
-  if (normalized === "dispatcher") return "dispatcher";
+  if (normalized === "captain" || normalized === "dispatcher") {
+    return "captain";
+  }
   if (
     normalized === "direct" ||
     normalized === "direct_session" ||
-    normalized === "session" ||
-    normalized === "direct_task" ||
-    normalized === "task_queue" ||
-    normalized === "task"
+    normalized === "direct-session" ||
+    normalized === "session"
   ) {
     return "direct";
+  }
+  if (
+    normalized === "task_queue" ||
+    normalized === "task-queue" ||
+    normalized === "direct_task" ||
+    normalized === "direct-task" ||
+    normalized === "task"
+  ) {
+    return "task_queue";
   }
   return null;
 }
@@ -164,8 +179,19 @@ export function getConnectorMode(configJson: string): ConnectorMode {
     normalizeConnectorMode(cfg.executionMode) ??
     normalizeConnectorMode(cfg.execution_mode) ??
     normalizeConnectorMode(cfg.mode) ??
-    "dispatcher"
+    "captain"
   );
+}
+
+function formatConnectorModeLabel(mode: ConnectorMode): string {
+  switch (mode) {
+    case "captain":
+      return "Captain";
+    case "direct":
+      return "Direct";
+    case "task_queue":
+      return "Task Queue";
+  }
 }
 
 function getConnectorDefaultConfigOptions(
@@ -192,6 +218,7 @@ export function withConnectorConfig(
   defaultConfigOptions: Record<string, string>,
 ): string {
   const cfg = parseConnectorConfig(configJson);
+  const normalizedMode = normalizeConnectorMode(mode) ?? "captain";
   const cleanedOptions: Record<string, string> = {};
   for (const [k, v] of Object.entries(defaultConfigOptions)) {
     if (k.trim() && v.trim()) {
@@ -200,8 +227,8 @@ export function withConnectorConfig(
   }
   const next: Record<string, unknown> = {
     ...cfg,
-    mode,
-    executionMode: mode,
+    mode: normalizedMode,
+    executionMode: normalizedMode,
   };
   delete next.execution_mode;
   delete next.default_config_options;
@@ -355,7 +382,7 @@ export default function ConnectorsSettingsPanel() {
     useState<MessagingConnectorRecord | null>(null);
   const [formPlatform, setFormPlatform] = useState("telegram");
   const [formName, setFormName] = useState("");
-  const [formMode, setFormMode] = useState<ConnectorMode>("dispatcher");
+  const [formMode, setFormMode] = useState<ConnectorMode>("captain");
   const [formTokenRef, setFormTokenRef] = useState("");
   const [formPendingToken, setFormPendingToken] = useState("");
   const [formDefaultProjectId, setFormDefaultProjectId] = useState("");
@@ -652,7 +679,7 @@ export default function ConnectorsSettingsPanel() {
     setEditingConnector(null);
     setFormPlatform("telegram");
     setFormName("");
-    setFormMode("dispatcher");
+    setFormMode("captain");
     setFormTokenRef("");
     setFormPendingToken("");
     setFormDefaultProjectId("");
@@ -1024,8 +1051,8 @@ export default function ConnectorsSettingsPanel() {
         <div className="py-8 px-4 text-center space-y-2.5 rounded-lg border border-dashed border-border/70 bg-background/40">
           <p className="text-xs text-muted-foreground max-w-md mx-auto">
             No messaging connectors configured yet. Add a Telegram bot to
-            dispatch work across projects, send voice notes, and approve tool
-            calls from your phone.
+            coordinate work across projects with Captain, send voice notes, and
+            approve tool calls from your phone.
           </p>
           <Button type="button" size="sm" onClick={openAddModal}>
             <Plus className="h-3.5 w-3.5" />
@@ -1090,7 +1117,7 @@ export default function ConnectorsSettingsPanel() {
                       <span>
                         Mode:{" "}
                         <strong className="font-medium text-foreground/85">
-                          {mode === "dispatcher" ? "Dispatcher" : "Direct"}
+                          {formatConnectorModeLabel(mode)}
                         </strong>
                       </span>
                       <span>·</span>
@@ -1509,7 +1536,7 @@ export default function ConnectorsSettingsPanel() {
                         choices={MODE_CHOICES}
                         value={formMode}
                         onChange={(v) =>
-                          setFormMode(v === "direct" ? "direct" : "dispatcher")
+                          setFormMode(normalizeConnectorMode(v) ?? "captain")
                         }
                       />
                     </div>

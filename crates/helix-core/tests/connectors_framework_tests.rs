@@ -9,14 +9,14 @@ use helix_core::app_control::{save_app_control_config, AppControlConfig};
 use helix_core::connectors::{
     add_allowed_sender, consume_pairing_code, create_connector, create_message_link,
     create_pairing_code, delete_connector, delete_thread_binding, find_message_link_by_external_id,
-    get_connector, get_thread_binding, get_thread_binding_by_session, is_dispatcher_session,
+    get_connector, get_thread_binding, get_thread_binding_by_session,
     is_sender_allowed, list_allowed_senders, list_connector_events, list_connectors,
     list_message_links_for_session, record_connector_event, remove_allowed_sender,
     set_session_origin, touch_allowed_sender, update_connector, upsert_thread_binding,
     AddConnectorAllowedSenderInput, ConnectorContext, ConnectorRuntimeState, ConnectorTestResult,
     CreateMessageLinkInput, CreateMessagingConnectorInput, MessagingConnector,
     OutboundActionButton, OutboundMessage, OutboundSendResult, UpdateMessagingConnectorInput,
-    UpsertThreadBindingInput, BINDING_KIND_DISPATCHER, BINDING_KIND_SESSION,
+    UpsertThreadBindingInput, BINDING_KIND_CAPTAIN, BINDING_KIND_SESSION,
     MESSAGE_DIRECTION_INBOUND, MESSAGE_DIRECTION_OUTBOUND, PERMISSION_POLICY_INTERACTIVE,
     PERMISSION_POLICY_SAFE, PLATFORM_TELEGRAM,
 };
@@ -280,7 +280,7 @@ async fn connectors_crud_pairing_allowlist_bindings_links_and_origin_fields() {
     .await
     .unwrap();
     assert_eq!(binding.session_id, session.id);
-    assert!(!is_dispatcher_session(&db, &session.id).await);
+    assert!(!helix_core::captain::is_captain_session(&db, &session.id).await);
 
     let found_binding = get_thread_binding(&db, &created.id, "chat-42", None)
         .await
@@ -557,10 +557,16 @@ async fn app_control_task_tools_and_dispatcher_auto_enable() {
         service::create_session(&db, None, "Normal Chat".to_string(), None)
             .await
             .unwrap();
-    let dispatcher_session =
-        service::create_session(&db, None, "Telegram Dispatcher".to_string(), None)
-            .await
-            .unwrap();
+    let dispatcher_session = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Captain".to_string(),
+        None,
+        None,
+        Some(helix_core::models::SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
     set_session_origin(&db, &dispatcher_session.id, &conn.id, PLATFORM_TELEGRAM)
         .await
         .unwrap();
@@ -571,14 +577,14 @@ async fn app_control_task_tools_and_dispatcher_auto_enable() {
             external_chat_id: "dm-100".to_string(),
             external_thread_id: None,
             session_id: dispatcher_session.id.clone(),
-            binding_kind: Some(BINDING_KIND_DISPATCHER.to_string()),
+            binding_kind: Some(BINDING_KIND_CAPTAIN.to_string()),
         },
     )
     .await
     .unwrap();
 
-    assert!(is_dispatcher_session(&db, &dispatcher_session.id).await);
-    assert!(!is_dispatcher_session(&db, &normal_session.id).await);
+    assert!(helix_core::captain::is_captain_session(&db, &dispatcher_session.id).await);
+    assert!(!helix_core::captain::is_captain_session(&db, &normal_session.id).await);
 
     // resolve_app_control_mcp_descriptor returns None for normal session, Some for Dispatcher!
     let normal_desc = service::resolve_app_control_mcp_descriptor(

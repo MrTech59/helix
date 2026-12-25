@@ -25,7 +25,7 @@ pub const TELEGRAM_MAX_CALLBACK_DATA_BYTES: usize = 64;
 
 /// Slash commands registered via Telegram's `setMyCommands` API on startup.
 pub const TELEGRAM_BOT_COMMANDS: &[(&str, &str)] = &[
-    ("new", "Start a new session (optional: project)"),
+    ("new", "Start a new Captain or project session (optional: project)"),
     ("clear", "Clear chat context and start fresh"),
     ("model", "View or switch the ACP model"),
     ("agent", "View or switch the ACP agent connection"),
@@ -33,13 +33,14 @@ pub const TELEGRAM_BOT_COMMANDS: &[(&str, &str)] = &[
     ("config", "View or change ACP config options"),
     ("thinking", "View or set reasoning/thought level"),
     ("permissions", "View or change tool permission policy"),
-    ("mode", "Switch execution mode (dispatcher/direct/task_queue)"),
-    ("project", "View or set the default project"),
+    ("mode", "Switch execution mode (captain/direct/task_queue)"),
+    ("project", "View or switch default project / Captain scope"),
     ("tasks", "List active and recent background tasks"),
     ("task", "Enqueue a background task with worktree"),
     ("projects", "List configured Helix projects"),
     ("sessions", "List recent Helix sessions"),
     ("switch", "Switch this chat to an existing session"),
+    ("attach", "Alias for /switch (attach chat to a session)"),
     ("status", "Show active sessions, settings, and queue status"),
     ("cancel", "Cancel a running prompt or task"),
     ("help", "Show available Helix bot commands"),

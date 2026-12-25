@@ -26,20 +26,20 @@ use super::audio::{
 };
 use super::telegram::{escape_telegram_html, markdown_to_telegram_html, TELEGRAM_MAX_MESSAGE_LEN};
 use super::{
-    clear_connector_default_config_options_in_config_json, consume_pairing_code,
-    create_message_link, emit_connector_updated, find_message_link_by_external_id, get_connector,
-    get_thread_binding, is_dispatcher_session, is_sender_allowed, normalize_connector_mode,
+    build_captain_ask_user_buttons, clear_connector_default_config_options_in_config_json,
+    consume_pairing_code, create_message_link, emit_connector_updated,
+    find_message_link_by_external_id, get_connector, get_thread_binding,
+    is_sender_allowed, normalize_binding_kind, normalize_connector_mode,
     normalize_permission_policy, parse_connector_default_config_options, parse_connector_mode,
     record_connector_event, set_connector_default_config_option_in_config_json,
     set_connector_mode_in_config_json, set_session_origin, touch_allowed_sender,
     update_connector_with_sink, upsert_thread_binding, CallbackTokenStore, ConnectorCallbackAction,
     CreateMessageLinkInput, InboundAttachment, InboundCallbackAction, InboundHandler,
     InboundMessage, MessagingConnector, MessagingConnectorRecord, OutboundActionButton,
-    OutboundMessage, UpdateMessagingConnectorInput, UpsertThreadBindingInput,
-    BINDING_KIND_DISPATCHER, BINDING_KIND_SESSION, CONNECTOR_MODE_DIRECT,
-    CONNECTOR_MODE_DISPATCHER, CONNECTOR_MODE_TASK_QUEUE, MESSAGE_DIRECTION_INBOUND,
-    MESSAGE_DIRECTION_OUTBOUND, PERMISSION_POLICY_ALLOW_ALL, PERMISSION_POLICY_DENY_ALL,
-    PERMISSION_POLICY_INTERACTIVE, PERMISSION_POLICY_SAFE,
+    OutboundMessage, UpdateMessagingConnectorInput, UpsertThreadBindingInput, BINDING_KIND_CAPTAIN,
+    BINDING_KIND_SESSION, CONNECTOR_MODE_CAPTAIN, CONNECTOR_MODE_DIRECT, CONNECTOR_MODE_TASK_QUEUE,
+    MESSAGE_DIRECTION_INBOUND, MESSAGE_DIRECTION_OUTBOUND, PERMISSION_POLICY_ALLOW_ALL,
+    PERMISSION_POLICY_DENY_ALL, PERMISSION_POLICY_INTERACTIVE, PERMISSION_POLICY_SAFE,
 };
 
 const DEFAULT_TYPING_INTERVAL_MS: u64 = 4_000;
@@ -134,14 +134,6 @@ fn extract_milestone_from_event(event: &str, payload: &Value) -> Option<String> 
                 _ => None,
             }
         }
-        "captain-status" => {
-            let summary = payload
-                .get("summary")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())?;
-            Some(summary.to_string())
-        }
         "acp-permission-request" | "permission-request" => {
             let tool = payload
                 .get("toolName")
@@ -167,11 +159,18 @@ impl PromptExecutor for ServicePromptExecutor {
         attachments: Option<Vec<PromptAttachment>>,
         milestone_tx: mpsc::UnboundedSender<String>,
     ) -> Result<PromptExecutionOutcome, String> {
-        let forwarding_sink: Arc<dyn EventSink> = Arc::new(MilestoneForwardingSink {
-            session_id: session_id.to_string(),
-            inner: sink,
-            milestone_tx,
-        });
+        let is_captain = crate::captain::is_captain_session(db, session_id).await;
+        // Captain sessions stay quiet in external connectors (native typing indicators only,
+        // no raw tool/plan/status milestone edits).
+        let effective_sink: Option<Arc<dyn EventSink>> = if is_captain {
+            sink
+        } else {
+            Some(Arc::new(MilestoneForwardingSink {
+                session_id: session_id.to_string(),
+                inner: sink,
+                milestone_tx,
+            }))
+        };
 
         let before_rowid: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(rowid), 0) FROM messages WHERE session_id = ?",
@@ -182,7 +181,7 @@ impl PromptExecutor for ServicePromptExecutor {
         .unwrap_or(0);
 
         service::send_prompt(
-            Some(forwarding_sink),
+            effective_sink,
             db,
             acp_manager,
             session_id.to_string(),
@@ -191,7 +190,7 @@ impl PromptExecutor for ServicePromptExecutor {
         )
         .await?;
 
-        if crate::captain::is_captain_session(db, session_id).await {
+        if is_captain {
             let curated_msgs: Vec<crate::models::Message> = sqlx::query_as(
                 "SELECT * FROM messages
                  WHERE session_id = ? AND rowid > ? AND visibility = 'visible' AND role IN ('assistant', 'tool')
@@ -244,8 +243,9 @@ impl PromptExecutor for ServicePromptExecutor {
 /// Execution mode resolved from a connector's configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectorExecutionMode {
-    /// Long-lived visible standalone Orchestrator ACP session with workspace/task-queue MCP tools.
-    Dispatcher,
+    /// Long-lived visible Captain ACP session with workspace/task-queue MCP tools.
+    /// `project_id: None` => Workspace Captain; `Some(pid)` => Project-scoped Captain.
+    Captain { project_id: Option<String> },
     /// Interactive ACP session bound to a specific Helix project.
     DirectSession { project_id: String },
     /// Task Queue mode bound to a specific Helix project (with git worktree isolation).
@@ -307,7 +307,7 @@ impl RouterConnectorConfig {
 
 /// Platform-agnostic inbound router enforcing pairing/allowlist security,
 /// slash commands, reply-to-message linking, Forum Topic thread routing,
-/// Dispatcher & Direct Project Binding modes, and interactive turn updates.
+/// Captain & Direct Project Binding modes, and interactive turn updates.
 pub struct ConnectorRouter {
     db: Db,
     acp_manager: Weak<AcpSessionManager>,
@@ -325,16 +325,25 @@ impl ConnectorRouter {
         acp_manager: Weak<AcpSessionManager>,
         event_sink: Option<Arc<dyn EventSink>>,
     ) -> Self {
+        let callback_tokens = acp_manager
+            .upgrade()
+            .map(|acp| Arc::clone(acp.connector_manager.callback_tokens()))
+            .unwrap_or_else(|| Arc::new(CallbackTokenStore::new()));
         Self {
             db,
             acp_manager,
             event_sink,
             executor: Arc::new(ServicePromptExecutor),
             voice_transcriber: None,
-            callback_tokens: Arc::new(CallbackTokenStore::new()),
+            callback_tokens,
             typing_interval_ms: DEFAULT_TYPING_INTERVAL_MS,
             milestone_throttle_ms: DEFAULT_MILESTONE_THROTTLE_MS,
         }
+    }
+
+    pub fn with_callback_tokens(mut self, callback_tokens: Arc<CallbackTokenStore>) -> Self {
+        self.callback_tokens = callback_tokens;
+        self
     }
 
     pub fn callback_tokens(&self) -> &Arc<CallbackTokenStore> {
@@ -502,7 +511,8 @@ impl ConnectorRouter {
     ) -> Result<(), String> {
         let mode = resolve_execution_mode(record, msg.external_thread_id.as_deref());
         let mode_label = match mode {
-            ConnectorExecutionMode::Dispatcher => "Dispatcher (Orchestrator)",
+            ConnectorExecutionMode::Captain { project_id: Some(_) } => "Captain (Project)",
+            ConnectorExecutionMode::Captain { project_id: None } => "Captain (Workspace)",
             ConnectorExecutionMode::DirectSession { .. } => "Direct Project Session",
             ConnectorExecutionMode::DirectTaskQueue { .. } => "Direct Project Task Queue",
         };
@@ -510,10 +520,10 @@ impl ConnectorRouter {
             "<b>Helix Bot Commands</b>\n\
              Mode: <code>{}</code>\n\n\
              <b>Sessions &amp; Tasks</b>\n\
-             <code>/new [project]</code> — Start a new session in this chat/topic\n\
+             <code>/new [project]</code> — Start a new Captain or project session in this chat/topic\n\
              <code>/clear</code> — Clear context and start a fresh session\n\
              <code>/sessions [project]</code> — List recent sessions\n\
-             <code>/switch &lt;id&gt;</code> — Switch this chat/topic to a session\n\
+             <code>/attach &lt;id&gt;</code> (<code>/switch</code>) — Attach this chat/topic to a session\n\
              <code>/task [project] &lt;prompt&gt;</code> — Enqueue a background task (with worktree)\n\
              <code>/tasks</code> — List active and recent background tasks\n\
              <code>/cancel [id]</code> — Cancel a running prompt or queued task\n\
@@ -525,8 +535,8 @@ impl ConnectorRouter {
              <code>/config [option] [value]</code> — View or change ACP config options\n\
              <code>/thinking [value]</code> — View or set reasoning/thought level\n\
              <code>/permissions [policy]</code> — View or change tool permission policy\n\
-             <code>/mode [dispatcher|direct|task_queue]</code> — Switch execution mode\n\
-             <code>/project [name|id|none]</code> — View or set default project\n\n\
+             <code>/mode [captain|direct|task_queue]</code> — Switch execution mode\n\
+             <code>/project [name|id|none]</code> — View or switch default project / Captain scope\n\n\
              <b>Account &amp; Help</b>\n\
              <code>/pair &lt;code&gt;</code> — Pair your account with Helix\n\
              <code>/help</code> — Show this help message",
@@ -659,7 +669,9 @@ impl ConnectorRouter {
                 .as_ref()
                 .map(|b| b.session_id == s.id)
                 .unwrap_or(false);
-            let is_disp = is_dispatcher_session(&self.db, &s.id).await;
+            let is_captain = s
+                .session_kind
+                .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN);
             let running = active_ids.iter().any(|id| id == &s.id);
             let proj = s
                 .project_id
@@ -671,12 +683,7 @@ impl ConnectorRouter {
             if bound {
                 tags.push("bound");
             }
-            if is_disp {
-                tags.push("dispatcher");
-            }
-            if s.session_kind
-                .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN)
-            {
+            if is_captain {
                 tags.push("captain");
             }
             if running {
@@ -695,7 +702,10 @@ impl ConnectorRouter {
                 tag_str
             ));
         }
-        lines.push("\nUse <code>/switch &lt;id&gt;</code> to bind this chat/topic.".to_string());
+        lines.push(
+            "\nUse <code>/attach &lt;id&gt;</code> (or <code>/switch &lt;id&gt;</code>) to bind this chat/topic."
+                .to_string(),
+        );
         let _ = self.send_reply(connector, msg, lines.join("\n"), vec![]).await;
         Ok(())
     }
@@ -712,7 +722,7 @@ impl ConnectorRouter {
                 .send_reply(
                     connector,
                     msg,
-                    "Usage: <code>/switch &lt;session-id&gt;</code>\nRun <code>/sessions</code> to list available session IDs.".to_string(),
+                    "Usage: <code>/attach &lt;session-id&gt;</code> (or <code>/switch &lt;session-id&gt;</code>)\nRun <code>/sessions</code> to list available session IDs.".to_string(),
                     vec![],
                 )
                 .await;
@@ -729,11 +739,7 @@ impl ConnectorRouter {
             }
         };
 
-        let binding_kind = if is_dispatcher_session(&self.db, &session.id).await {
-            BINDING_KIND_DISPATCHER
-        } else {
-            BINDING_KIND_SESSION
-        };
+        let binding_kind = self.binding_kind_for_session(&session).await;
 
         upsert_thread_binding(
             &self.db,
@@ -770,6 +776,7 @@ impl ConnectorRouter {
         args: &str,
     ) -> Result<(), String> {
         let projects = service::list_projects(&self.db).await?;
+        let mode = resolve_execution_mode(record, msg.external_thread_id.as_deref());
         let trimmed = args.trim();
         let (project_id, project_name) = if !trimmed.is_empty() {
             match find_project_by_selector(&projects, trimmed) {
@@ -789,25 +796,37 @@ impl ConnectorRouter {
                     return Ok(());
                 }
             }
-        } else if let Some(ref default_pid) = record.default_project_id {
-            let name = projects
-                .iter()
-                .find(|p| p.id == *default_pid)
-                .map(|p| p.name.clone());
-            (Some(default_pid.clone()), name)
         } else {
-            (None, None)
+            let resolved_pid = match &mode {
+                ConnectorExecutionMode::Captain { project_id } => project_id.clone(),
+                ConnectorExecutionMode::DirectSession { project_id }
+                | ConnectorExecutionMode::DirectTaskQueue { project_id, .. } => {
+                    Some(project_id.clone())
+                }
+            };
+            match resolved_pid {
+                Some(pid) => {
+                    let name = projects
+                        .iter()
+                        .find(|p| p.id == pid)
+                        .map(|p| p.name.clone());
+                    (Some(pid), name)
+                }
+                None => (None, None),
+            }
         };
 
-        let is_dispatcher = project_id.is_none()
-            && matches!(
-                resolve_execution_mode(record, msg.external_thread_id.as_deref()),
-                ConnectorExecutionMode::Dispatcher
-            );
+        let is_captain_mode = matches!(mode, ConnectorExecutionMode::Captain { .. });
 
-        let session = if is_dispatcher {
-            self.create_dispatcher_session_with_suffix(record, msg, true)
-                .await?
+        let session = if is_captain_mode {
+            self.create_captain_session(
+                record,
+                &msg.external_chat_id,
+                msg.external_thread_id.as_deref(),
+                project_id,
+                true,
+            )
+            .await?
         } else {
             let base_title = match project_name.as_deref() {
                 Some(name) => format!("Telegram — {}", name),
@@ -843,12 +862,18 @@ impl ConnectorRouter {
             .as_deref()
             .map(|n| format!(" in project <b>{}</b>", escape_telegram_html(n)))
             .unwrap_or_default();
+        let kind_label = if is_captain_mode {
+            "Captain session"
+        } else {
+            "session"
+        };
         let _ = self
             .send_reply(
                 connector,
                 msg,
                 format!(
-                    "Started new session <b>{}</b> (<code>{}</code>){}.",
+                    "Started new {} <b>{}</b> (<code>{}</code>){}.",
+                    kind_label,
                     escape_telegram_html(&session.title),
                     short_id(&session.id),
                     proj_suffix
@@ -873,36 +898,50 @@ impl ConnectorRouter {
         )
         .await?;
 
-        // If this chat/topic is already bound to a session, reset its AI context in-place
+        // If this chat/topic is already bound to an existing session, reset its AI context in-place
         // and insert a visual divider so the open Helix session tab stays live.
         if let Some(binding) = current_binding {
-            let acp_manager = self.acp_manager()?;
-            let session = service::reset_session_context(
-                self.event_sink.clone(),
-                &self.db,
-                &acp_manager,
-                &binding.session_id,
-                "Context cleared via Telegram — fresh AI session",
-            )
-            .await?;
-            let _ = self
-                .send_reply(
-                    connector,
-                    msg,
-                    format!(
-                        "Cleared AI context in <b>{}</b> (<code>{}</code>). Your next message will start with a fresh context window.",
-                        escape_telegram_html(&session.title),
-                        short_id(&session.id),
-                    ),
-                    vec![],
+            if service::get_session(&self.db, binding.session_id.clone())
+                .await
+                .is_ok()
+            {
+                let acp_manager = self.acp_manager()?;
+                let session = service::reset_session_context(
+                    self.event_sink.clone(),
+                    &self.db,
+                    &acp_manager,
+                    &binding.session_id,
+                    "Context cleared via Telegram — fresh AI session",
                 )
-                .await;
-            return Ok(());
+                .await?;
+                let _ = self
+                    .send_reply(
+                        connector,
+                        msg,
+                        format!(
+                            "Cleared AI context in <b>{}</b> (<code>{}</code>). Your next message will start with a fresh context window.",
+                            escape_telegram_html(&session.title),
+                            short_id(&session.id),
+                        ),
+                        vec![],
+                    )
+                    .await;
+                return Ok(());
+            }
         }
 
-        // No existing binding yet — create an initial session matching the connector's mode.
+        // No existing binding (or bound session was deleted) — create an initial session matching the connector's mode.
         let session = match resolve_execution_mode(record, msg.external_thread_id.as_deref()) {
-            ConnectorExecutionMode::Dispatcher => self.create_dispatcher_session(record, msg).await?,
+            ConnectorExecutionMode::Captain { project_id } => {
+                self.create_captain_session(
+                    record,
+                    &msg.external_chat_id,
+                    msg.external_thread_id.as_deref(),
+                    project_id,
+                    false,
+                )
+                .await?
+            }
             ConnectorExecutionMode::DirectSession { project_id }
             | ConnectorExecutionMode::DirectTaskQueue { project_id, .. } => {
                 let projects = service::list_projects(&self.db).await?;
@@ -1120,11 +1159,13 @@ impl ConnectorRouter {
                     .as_ref()
                     .map(|s| s.title.clone())
                     .unwrap_or_else(|| "(deleted)".to_string());
+                let display_kind =
+                    normalize_binding_kind(&b.binding_kind).unwrap_or_else(|_| b.binding_kind.clone());
                 format!(
                     "Bound session: <b>{}</b> (<code>{}</code>, <i>{}</i>)",
                     escape_telegram_html(&title),
                     short_id(&b.session_id),
-                    escape_telegram_html(&b.binding_kind)
+                    escape_telegram_html(&display_kind)
                 )
             }
             None => "Bound session: <i>none (will auto-bind on next message)</i>".to_string(),
@@ -1714,12 +1755,13 @@ impl ConnectorRouter {
         &self,
         record: &MessagingConnectorRecord,
         chat_id: &str,
+        thread_id: Option<&str>,
         sender_id: &str,
         project: Option<&Project>,
         source: &str,
     ) -> Result<String, String> {
         let project_id = project.map(|p| p.id.clone());
-        let _updated = update_connector_with_sink(
+        let updated = update_connector_with_sink(
             &self.db,
             self.event_sink.as_ref(),
             &record.id,
@@ -1750,6 +1792,27 @@ impl ConnectorRouter {
             }),
         )
         .await;
+
+        if effective_connector_mode_slug(&updated, thread_id) == CONNECTOR_MODE_CAPTAIN {
+            let captain = self
+                .resolve_or_create_captain_session(&updated, chat_id, thread_id, project_id)
+                .await?;
+            let confirmation = match project {
+                Some(p) => format!(
+                    "✅ Default project set to <b>{}</b> (<code>{}</code>).\nBound to Captain <b>{}</b> (<code>{}</code>).",
+                    escape_telegram_html(&p.name),
+                    short_id(&p.id),
+                    escape_telegram_html(&captain.title),
+                    short_id(&captain.id)
+                ),
+                None => format!(
+                    "✅ Default project cleared (<code>none</code> — Workspace scope).\nBound to Captain <b>{}</b> (<code>{}</code>).",
+                    escape_telegram_html(&captain.title),
+                    short_id(&captain.id)
+                ),
+            };
+            return Ok(confirmation);
+        }
 
         let confirmation = match project {
             Some(p) => format!(
@@ -2307,7 +2370,7 @@ impl ConnectorRouter {
         let current_mode =
             effective_connector_mode_slug(record, msg.external_thread_id.as_deref());
         let modes = [
-            (CONNECTOR_MODE_DISPATCHER, "Dispatcher"),
+            (CONNECTOR_MODE_CAPTAIN, "Captain"),
             (CONNECTOR_MODE_DIRECT, "Direct Session"),
             (CONNECTOR_MODE_TASK_QUEUE, "Task Queue"),
         ];
@@ -2390,6 +2453,7 @@ impl ConnectorRouter {
                         &record.id,
                         ConnectorCallbackAction::SetProject {
                             project_id: Some(p.id.clone()),
+                            thread_id: msg.external_thread_id.clone(),
                         },
                     );
                     vec![OutboundActionButton {
@@ -2400,13 +2464,16 @@ impl ConnectorRouter {
                 .collect();
 
             let none_label = if record.default_project_id.is_none() {
-                "✓ None (no default project)".to_string()
+                "✓ None (Workspace scope)".to_string()
             } else {
-                "None (clear default project)".to_string()
+                "None (Workspace scope)".to_string()
             };
             let none_token = self.register_callback_action(
                 &record.id,
-                ConnectorCallbackAction::SetProject { project_id: None },
+                ConnectorCallbackAction::SetProject {
+                    project_id: None,
+                    thread_id: msg.external_thread_id.clone(),
+                },
             );
             rows.push(vec![OutboundActionButton {
                 label: none_label,
@@ -2425,10 +2492,20 @@ impl ConnectorRouter {
                     .unwrap_or_else(|| format!("<code>{}</code>", short_id(pid))),
                 None => "<i>none</i>".to_string(),
             };
-            let text = format!(
-                "<b>Default Project</b>\nCurrent: {}\n<i>Changing default project affects new sessions; send <code>/new</code> to start one.</i>",
-                current_display
-            );
+            let is_captain =
+                effective_connector_mode_slug(record, msg.external_thread_id.as_deref())
+                    == CONNECTOR_MODE_CAPTAIN;
+            let text = if is_captain {
+                format!(
+                    "<b>Default Project (Captain Scope)</b>\nCurrent: {}\n<i>Switching project rebinds this chat to that scope's Captain (or Workspace Captain for None).</i>",
+                    current_display
+                )
+            } else {
+                format!(
+                    "<b>Default Project</b>\nCurrent: {}\n<i>Changing default project affects new sessions; send <code>/new</code> to start one.</i>",
+                    current_display
+                )
+            };
             let _ = self.send_reply(connector, msg, text, build_buttons()).await;
             return Ok(());
         }
@@ -2441,6 +2518,7 @@ impl ConnectorRouter {
                 .apply_project_change(
                     record,
                     &msg.external_chat_id,
+                    msg.external_thread_id.as_deref(),
                     &msg.sender_id,
                     None,
                     "command",
@@ -2469,6 +2547,7 @@ impl ConnectorRouter {
             .apply_project_change(
                 record,
                 &msg.external_chat_id,
+                msg.external_thread_id.as_deref(),
                 &msg.sender_id,
                 Some(matched),
                 "command",
@@ -2719,13 +2798,23 @@ impl ConnectorRouter {
         .await?
         {
             if let Ok(session) = service::get_session(&self.db, binding.session_id.clone()).await {
-                return self
-                    .execute_interactive_turn(connector, record, msg, &session)
-                    .await;
+                let is_captain_binding = binding.binding_kind.eq_ignore_ascii_case(BINDING_KIND_CAPTAIN)
+                    || binding.binding_kind.eq_ignore_ascii_case("dispatcher");
+                let is_captain_session = session
+                    .session_kind
+                    .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN);
+                // Auto-migrate legacy pre-Captain "dispatcher" bindings that still point
+                // to a `standard` session: fall through to step 3 so Captain mode rebinds
+                // to the active Captain session for this scope.
+                if !is_captain_binding || is_captain_session {
+                    return self
+                        .execute_interactive_turn(connector, record, msg, &session)
+                        .await;
+                }
             }
         }
 
-        // 3. No existing binding — resolve execution mode from connector config
+        // 3. No existing binding (or bound session was deleted) — resolve execution mode from connector config
         match resolve_execution_mode(record, msg.external_thread_id.as_deref()) {
             ConnectorExecutionMode::DirectTaskQueue {
                 project_id,
@@ -2744,8 +2833,15 @@ impl ConnectorRouter {
                         )
                         .await;
                 }
-                // Fallback to Dispatcher if project was deleted
-                let session = self.create_dispatcher_session(record, msg).await?;
+                // Fallback to Workspace Captain if project was deleted
+                let session = self
+                    .resolve_or_create_captain_session(
+                        record,
+                        &msg.external_chat_id,
+                        msg.external_thread_id.as_deref(),
+                        None,
+                    )
+                    .await?;
                 self.execute_interactive_turn(connector, record, msg, &session)
                     .await
             }
@@ -2781,8 +2877,15 @@ impl ConnectorRouter {
                 self.execute_interactive_turn(connector, record, msg, &session)
                     .await
             }
-            ConnectorExecutionMode::Dispatcher => {
-                let session = self.create_dispatcher_session(record, msg).await?;
+            ConnectorExecutionMode::Captain { project_id } => {
+                let session = self
+                    .resolve_or_create_captain_session(
+                        record,
+                        &msg.external_chat_id,
+                        msg.external_thread_id.as_deref(),
+                        project_id,
+                    )
+                    .await?;
                 self.execute_interactive_turn(connector, record, msg, &session)
                     .await
             }
@@ -2817,24 +2920,84 @@ impl ConnectorRouter {
         }
     }
 
-    async fn create_dispatcher_session(
-        &self,
-        record: &MessagingConnectorRecord,
-        msg: &InboundMessage,
-    ) -> Result<Session, String> {
-        self.create_dispatcher_session_with_suffix(record, msg, false)
-            .await
+    async fn binding_kind_for_session(&self, session: &Session) -> &'static str {
+        if session
+            .session_kind
+            .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN)
+        {
+            BINDING_KIND_CAPTAIN
+        } else {
+            BINDING_KIND_SESSION
+        }
     }
 
-    async fn create_dispatcher_session_with_suffix(
+    /// Reuse the most recently active Captain session for `project_id` scope
+    /// (`None` => Workspace Captain, `Some(pid)` => Project-scoped Captain) if one
+    /// exists, otherwise create a new Captain session, and bind this chat/topic to it.
+    async fn resolve_or_create_captain_session(
         &self,
         record: &MessagingConnectorRecord,
-        msg: &InboundMessage,
+        chat_id: &str,
+        thread_id: Option<&str>,
+        project_id: Option<String>,
+    ) -> Result<Session, String> {
+        let effective_project = match project_id {
+            Some(pid) => match service::get_project(&self.db, pid).await {
+                Ok(p) => Some(p),
+                Err(_) => None,
+            },
+            None => None,
+        };
+        let effective_pid = effective_project.as_ref().map(|p| p.id.as_str());
+
+        if let Some(existing) =
+            crate::captain::find_latest_captain_session(&self.db, effective_pid).await?
+        {
+            upsert_thread_binding(
+                &self.db,
+                UpsertThreadBindingInput {
+                    connector_id: record.id.clone(),
+                    external_chat_id: chat_id.to_string(),
+                    external_thread_id: thread_id.map(str::to_string),
+                    session_id: existing.id.clone(),
+                    binding_kind: Some(BINDING_KIND_CAPTAIN.to_string()),
+                },
+            )
+            .await?;
+            return Ok(existing);
+        }
+
+        self.create_captain_session(
+            record,
+            chat_id,
+            thread_id,
+            effective_project.map(|p| p.id),
+            false,
+        )
+        .await
+    }
+
+    /// Always create a fresh Captain session for the given scope (`None` => Workspace Captain
+    /// titled `"Captain"`, `Some(pid)` => Project Captain titled `"Captain — <Project>"`)
+    /// and bind this chat/topic to it.
+    async fn create_captain_session(
+        &self,
+        record: &MessagingConnectorRecord,
+        chat_id: &str,
+        thread_id: Option<&str>,
+        project_id: Option<String>,
         disambiguate: bool,
     ) -> Result<Session, String> {
-        let base_title = match msg.external_thread_id.as_deref().filter(|s| !s.is_empty()) {
-            Some(tid) => format!("Telegram Dispatcher (Topic {})", tid),
-            None => format!("Telegram Dispatcher — {}", record.name),
+        let effective_project = match project_id {
+            Some(pid) => match service::get_project(&self.db, pid).await {
+                Ok(p) => Some(p),
+                Err(_) => None,
+            },
+            None => None,
+        };
+        let base_title = match effective_project.as_ref() {
+            Some(p) => format!("Captain — {}", p.name),
+            None => "Captain".to_string(),
         };
         let title = if disambiguate {
             self.disambiguate_session_title(&base_title).await
@@ -2843,7 +3006,7 @@ impl ConnectorRouter {
         };
         let session = service::create_session_with_worker_and_kind(
             &self.db,
-            None,
+            effective_project.map(|p| p.id),
             title,
             record.default_agent_connection_id.clone(),
             None,
@@ -2855,10 +3018,10 @@ impl ConnectorRouter {
             &self.db,
             UpsertThreadBindingInput {
                 connector_id: record.id.clone(),
-                external_chat_id: msg.external_chat_id.clone(),
-                external_thread_id: msg.external_thread_id.clone(),
+                external_chat_id: chat_id.to_string(),
+                external_thread_id: thread_id.map(str::to_string),
                 session_id: session.id.clone(),
-                binding_kind: Some(BINDING_KIND_DISPATCHER.to_string()),
+                binding_kind: Some(BINDING_KIND_CAPTAIN.to_string()),
             },
         )
         .await?;
@@ -3173,6 +3336,10 @@ impl ConnectorRouter {
         msg: &InboundMessage,
         session: &Session,
     ) -> Result<(), String> {
+        let is_captain = session
+            .session_kind
+            .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN);
+
         // Record inbound message link
         let _ = create_message_link(
             &self.db,
@@ -3187,30 +3354,32 @@ impl ConnectorRouter {
         )
         .await;
 
-        // 1. Immediate acknowledgement
-        let ack_text = format!(
-            "<i>Working on it in {}...</i>",
-            escape_telegram_html(&session.title)
-        );
-        let ack_msg_id = self
-            .send_reply(connector, msg, ack_text, vec![])
-            .await
-            .ok();
-
-        if let Some(ref ext_id) = ack_msg_id {
-            let _ = create_message_link(
-                &self.db,
-                CreateMessageLinkInput {
-                    connector_id: record.id.clone(),
-                    session_id: Some(session.id.clone()),
-                    message_id: None,
-                    external_chat_id: msg.external_chat_id.clone(),
-                    external_message_id: ext_id.clone(),
-                    direction: MESSAGE_DIRECTION_OUTBOUND.to_string(),
-                },
-            )
-            .await;
-        }
+        // 1. Immediate acknowledgement (suppressed for Captain sessions to keep Telegram
+        // quiet & high-signal; Captain uses native typing indicators while working).
+        let ack_msg_id = if is_captain {
+            None
+        } else {
+            let ack_text = format!(
+                "<i>Working on it in {}...</i>",
+                escape_telegram_html(&session.title)
+            );
+            let sent_id = self.send_reply(connector, msg, ack_text, vec![]).await.ok();
+            if let Some(ref ext_id) = sent_id {
+                let _ = create_message_link(
+                    &self.db,
+                    CreateMessageLinkInput {
+                        connector_id: record.id.clone(),
+                        session_id: Some(session.id.clone()),
+                        message_id: None,
+                        external_chat_id: msg.external_chat_id.clone(),
+                        external_message_id: ext_id.clone(),
+                        direction: MESSAGE_DIRECTION_OUTBOUND.to_string(),
+                    },
+                )
+                .await;
+            }
+            sent_id
+        };
 
         // 2. Background typing indicator loop
         let (stop_typing_tx, mut stop_typing_rx) = watch::channel(false);
@@ -3238,50 +3407,55 @@ impl ConnectorRouter {
             }
         });
 
-        // 3. Throttled milestone updater task
+        // 3. Throttled milestone updater task (disabled for Captain sessions)
         let (milestone_tx, mut milestone_rx) = mpsc::unbounded_channel::<String>();
         let (stop_milestone_tx, mut stop_milestone_rx) = watch::channel(false);
-        let milestone_connector = Arc::clone(connector);
-        let milestone_chat_id = msg.external_chat_id.clone();
-        let milestone_ack_id = ack_msg_id.clone();
-        let milestone_session_title = session.title.clone();
-        let throttle = Duration::from_millis(self.milestone_throttle_ms);
-        let milestone_handle = tokio::spawn(async move {
-            let mut last_edit: Option<Instant> = None;
-            loop {
-                let status_line = tokio::select! {
-                    biased;
-                    _ = stop_milestone_rx.changed() => {
-                        if *stop_milestone_rx.borrow() {
-                            break;
+        let milestone_handle = if is_captain {
+            drop(milestone_rx);
+            None
+        } else {
+            let milestone_connector = Arc::clone(connector);
+            let milestone_chat_id = msg.external_chat_id.clone();
+            let milestone_ack_id = ack_msg_id.clone();
+            let milestone_session_title = session.title.clone();
+            let throttle = Duration::from_millis(self.milestone_throttle_ms);
+            Some(tokio::spawn(async move {
+                let mut last_edit: Option<Instant> = None;
+                loop {
+                    let status_line = tokio::select! {
+                        biased;
+                        _ = stop_milestone_rx.changed() => {
+                            if *stop_milestone_rx.borrow() {
+                                break;
+                            }
+                            continue;
                         }
-                        continue;
-                    }
-                    maybe_line = milestone_rx.recv() => {
-                        match maybe_line {
-                            Some(line) => line,
-                            None => break,
+                        maybe_line = milestone_rx.recv() => {
+                            match maybe_line {
+                                Some(line) => line,
+                                None => break,
+                            }
                         }
-                    }
-                };
-                let should_emit = last_edit
-                    .map(|t| t.elapsed() >= throttle)
-                    .unwrap_or(true);
-                if should_emit {
-                    if let Some(mid) = &milestone_ack_id {
-                        let html = format!(
-                            "<i>{}</i>\n{}",
-                            escape_telegram_html(&milestone_session_title),
-                            escape_telegram_html(&status_line)
-                        );
-                        let _ = milestone_connector
-                            .edit_message(&milestone_chat_id, mid, &html, None)
-                            .await;
-                        last_edit = Some(Instant::now());
+                    };
+                    let should_emit = last_edit
+                        .map(|t| t.elapsed() >= throttle)
+                        .unwrap_or(true);
+                    if should_emit {
+                        if let Some(mid) = &milestone_ack_id {
+                            let html = format!(
+                                "<i>{}</i>\n{}",
+                                escape_telegram_html(&milestone_session_title),
+                                escape_telegram_html(&status_line)
+                            );
+                            let _ = milestone_connector
+                                .edit_message(&milestone_chat_id, mid, &html, None)
+                                .await;
+                            last_edit = Some(Instant::now());
+                        }
                     }
                 }
-            }
-        });
+            }))
+        };
 
         // 4. Ingest photo/document attachments via AttachmentStore & execute the prompt
         let acp_manager = self.acp_manager()?;
@@ -3307,7 +3481,9 @@ impl ConnectorRouter {
                     let _ = stop_milestone_tx.send(true);
                     let _ = typing_handle.await;
                     drop(milestone_tx);
-                    let _ = milestone_handle.await;
+                    if let Some(h) = milestone_handle {
+                        let _ = h.await;
+                    }
                     let err_html = format!(
                         "<b>Attachment download failed:</b> {}",
                         escape_telegram_html(&err)
@@ -3340,6 +3516,14 @@ impl ConnectorRouter {
             msg.text.clone()
         };
 
+        let before_rowid: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(rowid), 0) FROM messages WHERE session_id = ?",
+        )
+        .bind(&session.id)
+        .fetch_one(&self.db)
+        .await
+        .unwrap_or(0);
+
         acp_manager
             .connector_manager
             .mark_connector_turn_active(&session.id)
@@ -3362,62 +3546,139 @@ impl ConnectorRouter {
         let _ = stop_typing_tx.send(true);
         let _ = stop_milestone_tx.send(true);
         let _ = typing_handle.await;
-        let _ = milestone_handle.await;
+        if let Some(h) = milestone_handle {
+            let _ = h.await;
+        }
 
         // 6. Deliver completion or error summary
         match exec_result {
             Ok(outcome) => {
-                let raw = outcome.response_text.trim();
-                let html = if raw.is_empty() {
-                    "<i>Completed with no text output.</i>".to_string()
-                } else {
-                    markdown_to_telegram_html(raw)
-                };
+                if is_captain {
+                    // Deliver curated Captain messages (`captain_post_message` / `captain_ask_user`)
+                    // produced during this turn, attaching interactive inline keyboard buttons for
+                    // `captain_ask_user` options.
+                    let curated_msgs: Vec<crate::models::Message> = sqlx::query_as(
+                        "SELECT * FROM messages
+                         WHERE session_id = ? AND rowid > ? AND visibility = 'visible' AND role IN ('assistant', 'tool')
+                         ORDER BY created_at ASC, rowid ASC",
+                    )
+                    .bind(&session.id)
+                    .bind(before_rowid)
+                    .fetch_all(&self.db)
+                    .await
+                    .unwrap_or_default();
 
-                let final_ext_id = if html.chars().count() <= TELEGRAM_MAX_MESSAGE_LEN {
-                    if let Some(ref mid) = ack_msg_id {
-                        if connector
-                            .edit_message(&msg.external_chat_id, mid, &html, None)
-                            .await
-                            .is_ok()
+                    let mut sent_any_curated = false;
+                    for m in &curated_msgs {
+                        if let Some(formatted) =
+                            crate::captain::format_captain_message_for_connector_with_options(m)
                         {
-                            Some(mid.clone())
+                            let html = markdown_to_telegram_html(formatted.markdown.trim());
+                            let buttons = build_captain_ask_user_buttons(
+                                &self.callback_tokens,
+                                &record.id,
+                                &session.id,
+                                Some(&m.id),
+                                &html,
+                                msg.external_thread_id.as_deref(),
+                                &formatted.options,
+                            );
+                            if let Ok(ext_id) = self.send_reply(connector, msg, html, buttons).await
+                            {
+                                let _ = create_message_link(
+                                    &self.db,
+                                    CreateMessageLinkInput {
+                                        connector_id: record.id.clone(),
+                                        session_id: Some(session.id.clone()),
+                                        message_id: Some(m.id.clone()),
+                                        external_chat_id: msg.external_chat_id.clone(),
+                                        external_message_id: ext_id,
+                                        direction: MESSAGE_DIRECTION_OUTBOUND.to_string(),
+                                    },
+                                )
+                                .await;
+                            }
+                            sent_any_curated = true;
+                        }
+                    }
+
+                    // Fallback for non-DB mock executors in tests that return response_text directly.
+                    // If both curated DB messages and response_text are empty, stay silent.
+                    if !sent_any_curated {
+                        let raw = outcome.response_text.trim();
+                        if !raw.is_empty() {
+                            let html = markdown_to_telegram_html(raw);
+                            if let Ok(ext_id) =
+                                self.send_reply(connector, msg, html, vec![]).await
+                            {
+                                let _ = create_message_link(
+                                    &self.db,
+                                    CreateMessageLinkInput {
+                                        connector_id: record.id.clone(),
+                                        session_id: Some(session.id.clone()),
+                                        message_id: outcome.message_id,
+                                        external_chat_id: msg.external_chat_id.clone(),
+                                        external_message_id: ext_id,
+                                        direction: MESSAGE_DIRECTION_OUTBOUND.to_string(),
+                                    },
+                                )
+                                .await;
+                            }
+                        }
+                    }
+                } else {
+                    let raw = outcome.response_text.trim();
+                    let html = if raw.is_empty() {
+                        "<i>Completed with no text output.</i>".to_string()
+                    } else {
+                        markdown_to_telegram_html(raw)
+                    };
+
+                    let final_ext_id = if html.chars().count() <= TELEGRAM_MAX_MESSAGE_LEN {
+                        if let Some(ref mid) = ack_msg_id {
+                            if connector
+                                .edit_message(&msg.external_chat_id, mid, &html, None)
+                                .await
+                                .is_ok()
+                            {
+                                Some(mid.clone())
+                            } else {
+                                self.send_reply(connector, msg, html, vec![]).await.ok()
+                            }
                         } else {
                             self.send_reply(connector, msg, html, vec![]).await.ok()
                         }
                     } else {
+                        if let Some(ref mid) = ack_msg_id {
+                            let _ = connector
+                                .edit_message(
+                                    &msg.external_chat_id,
+                                    mid,
+                                    &format!(
+                                        "<i>Completed in {} — see response below.</i>",
+                                        escape_telegram_html(&session.title)
+                                    ),
+                                    None,
+                                )
+                                .await;
+                        }
                         self.send_reply(connector, msg, html, vec![]).await.ok()
-                    }
-                } else {
-                    if let Some(ref mid) = ack_msg_id {
-                        let _ = connector
-                            .edit_message(
-                                &msg.external_chat_id,
-                                mid,
-                                &format!(
-                                    "<i>Completed in {} — see response below.</i>",
-                                    escape_telegram_html(&session.title)
-                                ),
-                                None,
-                            )
-                            .await;
-                    }
-                    self.send_reply(connector, msg, html, vec![]).await.ok()
-                };
+                    };
 
-                if let Some(ext_id) = final_ext_id {
-                    let _ = create_message_link(
-                        &self.db,
-                        CreateMessageLinkInput {
-                            connector_id: record.id.clone(),
-                            session_id: Some(session.id.clone()),
-                            message_id: outcome.message_id,
-                            external_chat_id: msg.external_chat_id.clone(),
-                            external_message_id: ext_id,
-                            direction: MESSAGE_DIRECTION_OUTBOUND.to_string(),
-                        },
-                    )
-                    .await;
+                    if let Some(ext_id) = final_ext_id {
+                        let _ = create_message_link(
+                            &self.db,
+                            CreateMessageLinkInput {
+                                connector_id: record.id.clone(),
+                                session_id: Some(session.id.clone()),
+                                message_id: outcome.message_id,
+                                external_chat_id: msg.external_chat_id.clone(),
+                                external_message_id: ext_id,
+                                direction: MESSAGE_DIRECTION_OUTBOUND.to_string(),
+                            },
+                        )
+                        .await;
+                    }
                 }
 
                 acp_manager
@@ -3536,7 +3797,7 @@ impl InboundHandler for ConnectorRouter {
                         .await
                 }
                 "sessions" => self.handle_sessions_command(&connector, &msg, args).await,
-                "switch" => self.handle_switch_command(&connector, &msg, args).await,
+                "switch" | "attach" => self.handle_switch_command(&connector, &msg, args).await,
                 "new" => self.handle_new_command(&connector, &record, &msg, args).await,
                 "clear" | "reset" => self.handle_clear_command(&connector, &record, &msg).await,
                 "task" => self.handle_task_command(&connector, &record, &msg, args).await,
@@ -3768,11 +4029,7 @@ impl InboundHandler for ConnectorRouter {
             let trimmed = session_id.trim();
             match find_session_by_id_or_prefix(&self.db, trimmed).await? {
                 Ok(session) => {
-                    let binding_kind = if is_dispatcher_session(&self.db, &session.id).await {
-                        BINDING_KIND_DISPATCHER
-                    } else {
-                        BINDING_KIND_SESSION
-                    };
+                    let binding_kind = self.binding_kind_for_session(&session).await;
                     upsert_thread_binding(
                         &self.db,
                         UpsertThreadBindingInput {
@@ -4095,7 +4352,10 @@ impl ConnectorRouter {
                 }
                 Ok(())
             }
-            ConnectorCallbackAction::SetProject { project_id } => {
+            ConnectorCallbackAction::SetProject {
+                project_id,
+                thread_id,
+            } => {
                 let record = get_connector(&self.db, &callback.connector_id).await?;
                 let project = match project_id {
                     Some(pid) => match service::get_project(&self.db, pid).await {
@@ -4113,6 +4373,7 @@ impl ConnectorRouter {
                     .apply_project_change(
                         &record,
                         &callback.external_chat_id,
+                        thread_id.as_deref(),
                         &callback.sender_id,
                         project.as_ref(),
                         "callback",
@@ -4228,11 +4489,7 @@ impl ConnectorRouter {
             } => {
                 match find_session_by_id_or_prefix(&self.db, session_id.trim()).await? {
                     Ok(session) => {
-                        let binding_kind = if is_dispatcher_session(&self.db, &session.id).await {
-                            BINDING_KIND_DISPATCHER
-                        } else {
-                            BINDING_KIND_SESSION
-                        };
+                        let binding_kind = self.binding_kind_for_session(&session).await;
                         upsert_thread_binding(
                             &self.db,
                             UpsertThreadBindingInput {
@@ -4269,6 +4526,121 @@ impl ConnectorRouter {
                     }
                 }
                 Ok(())
+            }
+            ConnectorCallbackAction::AnswerCaptainQuestion {
+                session_id,
+                message_id,
+                answer,
+                original_html,
+                thread_id,
+            } => {
+                let record = get_connector(&self.db, &callback.connector_id).await?;
+                let session = match service::get_session(&self.db, session_id.clone()).await {
+                    Ok(s) => s,
+                    Err(err) => {
+                        let _ = connector
+                            .answer_callback(&callback.callback_id, Some(&err))
+                            .await;
+                        return Ok(());
+                    }
+                };
+
+                let acp_manager = self.acp_manager()?;
+                let dedup_key = message_id
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|m| format!("{}:{}", session.id, m))
+                    .or_else(|| {
+                        callback
+                            .external_message_id
+                            .as_deref()
+                            .map(|mid| format!("{}:{}:{}", callback.connector_id, callback.external_chat_id, mid))
+                    })
+                    .unwrap_or_default();
+
+                if !dedup_key.is_empty()
+                    && !acp_manager
+                        .connector_manager
+                        .mark_captain_question_answered(&dedup_key)
+                        .await
+                {
+                    let _ = connector
+                        .answer_callback(&callback.callback_id, Some("Already answered"))
+                        .await;
+                    return Ok(());
+                }
+
+                let _ = sqlx::query("DELETE FROM pending_session_questions WHERE session_id = ?")
+                    .bind(&session.id)
+                    .execute(&self.db)
+                    .await;
+
+                let toast = if answer.chars().count() > 48 {
+                    let prefix: String = answer.chars().take(47).collect();
+                    format!("Selected: {}…", prefix)
+                } else {
+                    format!("Selected: {}", answer)
+                };
+                let _ = connector
+                    .answer_callback(&callback.callback_id, Some(&toast))
+                    .await;
+
+                let badge = format!("✅ <b>Answered:</b> {}", escape_telegram_html(&answer));
+                let updated_html = match original_html
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(orig) => format!("{}\n\n{}", orig, badge),
+                    None => badge,
+                };
+                if let Some(ref mid) = callback.external_message_id {
+                    let _ = connector
+                        .edit_message(
+                            &callback.external_chat_id,
+                            mid,
+                            &updated_html,
+                            Some(vec![]),
+                        )
+                        .await;
+                }
+
+                let _ = record_connector_event(
+                    &self.db,
+                    self.event_sink.as_ref(),
+                    &callback.connector_id,
+                    "captain_question_answered",
+                    "info",
+                    &format!("Answered Captain question in '{}'", session.title),
+                    json!({
+                        "sessionId": session.id,
+                        "messageId": message_id,
+                        "answer": answer,
+                        "senderId": callback.sender_id,
+                        "chatId": callback.external_chat_id,
+                    }),
+                )
+                .await;
+
+                let synthetic_msg = InboundMessage {
+                    connector_id: callback.connector_id.clone(),
+                    platform: callback.platform.clone(),
+                    external_chat_id: callback.external_chat_id.clone(),
+                    external_thread_id: thread_id,
+                    external_message_id: callback
+                        .external_message_id
+                        .clone()
+                        .unwrap_or_else(|| callback.callback_id.clone()),
+                    sender_id: callback.sender_id.clone(),
+                    sender_username: None,
+                    sender_display_name: None,
+                    text: answer,
+                    reply_to_message_id: callback.external_message_id.clone(),
+                    attachments: vec![],
+                    received_at: chrono::Utc::now(),
+                };
+                self.execute_interactive_turn(connector, &record, &synthetic_msg, &session)
+                    .await
             }
             other => {
                 let _ = record_connector_event(
@@ -4333,6 +4705,8 @@ fn normalize_known_cmd(cmd: &str) -> &str {
         "sessions"
     } else if cmd.eq_ignore_ascii_case("switch") {
         "switch"
+    } else if cmd.eq_ignore_ascii_case("attach") {
+        "attach"
     } else if cmd.eq_ignore_ascii_case("new") {
         "new"
     } else if cmd.eq_ignore_ascii_case("clear") {
@@ -4378,29 +4752,36 @@ pub fn resolve_execution_mode(
     let effective_project = topic_project.or_else(|| record.default_project_id.clone());
 
     match cfg.execution_mode_override.as_deref() {
-        Some("dispatcher") => ConnectorExecutionMode::Dispatcher,
+        Some("captain") | Some("dispatcher") => ConnectorExecutionMode::Captain {
+            project_id: effective_project,
+        },
         Some("direct_task") | Some("direct-task") | Some("task_queue") | Some("task-queue")
         | Some("task") => match effective_project {
             Some(project_id) => ConnectorExecutionMode::DirectTaskQueue {
                 project_id,
                 use_worktree: cfg.use_worktree,
             },
-            None => ConnectorExecutionMode::Dispatcher,
+            None => ConnectorExecutionMode::Captain { project_id: None },
         },
         Some("direct_session") | Some("direct-session") | Some("direct") | Some("session") => {
             match effective_project {
                 Some(project_id) => ConnectorExecutionMode::DirectSession { project_id },
-                None => ConnectorExecutionMode::Dispatcher,
+                None => ConnectorExecutionMode::Captain { project_id: None },
             }
         }
-        _ => match effective_project {
-            Some(project_id) if cfg.direct_task_queue => ConnectorExecutionMode::DirectTaskQueue {
-                project_id,
-                use_worktree: cfg.use_worktree,
-            },
-            Some(project_id) => ConnectorExecutionMode::DirectSession { project_id },
-            None => ConnectorExecutionMode::Dispatcher,
-        },
+        _ => {
+            if cfg.direct_task_queue {
+                if let Some(project_id) = effective_project {
+                    return ConnectorExecutionMode::DirectTaskQueue {
+                        project_id,
+                        use_worktree: cfg.use_worktree,
+                    };
+                }
+            }
+            ConnectorExecutionMode::Captain {
+                project_id: effective_project,
+            }
+        }
     }
 }
 
@@ -4577,11 +4958,11 @@ fn effective_connector_mode_slug(
         return match parsed.as_str() {
             CONNECTOR_MODE_DIRECT => CONNECTOR_MODE_DIRECT,
             CONNECTOR_MODE_TASK_QUEUE => CONNECTOR_MODE_TASK_QUEUE,
-            _ => CONNECTOR_MODE_DISPATCHER,
+            _ => CONNECTOR_MODE_CAPTAIN,
         };
     }
     match resolve_execution_mode(record, thread_id) {
-        ConnectorExecutionMode::Dispatcher => CONNECTOR_MODE_DISPATCHER,
+        ConnectorExecutionMode::Captain { .. } => CONNECTOR_MODE_CAPTAIN,
         ConnectorExecutionMode::DirectSession { .. } => CONNECTOR_MODE_DIRECT,
         ConnectorExecutionMode::DirectTaskQueue { .. } => CONNECTOR_MODE_TASK_QUEUE,
     }

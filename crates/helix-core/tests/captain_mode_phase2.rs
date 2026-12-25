@@ -24,7 +24,7 @@ use helix_core::connectors::router::{PromptExecutor, ServicePromptExecutor};
 use helix_core::connectors::{
     create_connector, upsert_thread_binding, ConnectorTestResult, CreateMessagingConnectorInput,
     MessagingConnector, OutboundMessage, OutboundSendResult, UpsertThreadBindingInput,
-    BINDING_KIND_DISPATCHER,
+    BINDING_KIND_CAPTAIN,
 };
 use helix_core::db::init_memory_db;
 use helix_core::events::{EventHub, EventSink};
@@ -944,7 +944,7 @@ async fn test_connector_captain_curated_mirroring_and_child_permission_forwardin
             external_chat_id: "chat-42".to_string(),
             external_thread_id: None,
             session_id: captain.id.clone(),
-            binding_kind: Some(BINDING_KIND_DISPATCHER.to_string()),
+            binding_kind: Some(BINDING_KIND_CAPTAIN.to_string()),
         },
     )
     .await

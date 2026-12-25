@@ -13,7 +13,7 @@ use helix_core::connectors::{
     set_connector_mode_in_config_json, update_connector, update_connector_with_sink,
     CallbackTokenStore, ConnectorCallbackAction, CreateMessagingConnectorInput,
     OutboundActionButton, UpdateMessagingConnectorInput, CALLBACK_TOKEN_PREFIX,
-    CONNECTOR_MODE_DIRECT, CONNECTOR_MODE_DISPATCHER, CONNECTOR_MODE_TASK_QUEUE,
+    CONNECTOR_MODE_CAPTAIN, CONNECTOR_MODE_DIRECT, CONNECTOR_MODE_TASK_QUEUE,
     CONNECTOR_UPDATED_EVENT, MAX_CALLBACK_DATA_BYTES, PERMISSION_POLICY_INTERACTIVE,
     PLATFORM_TELEGRAM,
 };
@@ -179,11 +179,13 @@ async fn mode_and_execution_mode_stay_synchronized_across_reads_and_writes() {
     .await
     .unwrap();
     let cfg: Value = serde_json::from_str(&updated.config_json).unwrap();
-    assert_eq!(cfg["mode"], json!(CONNECTOR_MODE_DISPATCHER));
-    assert_eq!(cfg["executionMode"], json!(CONNECTOR_MODE_DISPATCHER));
+    assert_eq!(cfg["mode"], json!(CONNECTOR_MODE_CAPTAIN));
+    assert_eq!(cfg["executionMode"], json!(CONNECTOR_MODE_CAPTAIN));
     assert_eq!(
         resolve_execution_mode(&updated, None),
-        ConnectorExecutionMode::Dispatcher
+        ConnectorExecutionMode::Captain {
+            project_id: Some(project.id.clone()),
+        }
     );
 
     // Patch `executionMode` using alias `direct_task` -> canonical `task_queue` in both keys
@@ -237,6 +239,7 @@ fn telegram_set_my_commands_and_parser_include_all_new_slash_commands() {
         "projects",
         "sessions",
         "switch",
+        "attach",
         "status",
         "cancel",
         "help",
@@ -299,6 +302,7 @@ fn callback_token_store_handles_long_payloads_within_64_bytes() {
         "conn-1",
         ConnectorCallbackAction::SetProject {
             project_id: Some("p".repeat(120)),
+            thread_id: None,
         },
     );
     let t4 = store.register(

@@ -20,7 +20,7 @@ use helix_core::captain::{
 use helix_core::connectors::{
     create_connector, upsert_thread_binding, ConnectorManager, ConnectorTestResult,
     CreateMessagingConnectorInput, MessagingConnector, OutboundMessage, OutboundSendResult,
-    UpsertThreadBindingInput, BINDING_KIND_DISPATCHER,
+    UpsertThreadBindingInput, BINDING_KIND_CAPTAIN,
 };
 use helix_core::db::init_memory_db;
 use helix_core::events::{EventHub, EventSink};
@@ -1015,7 +1015,7 @@ async fn e2e_connector_mirroring_for_captain_messages_and_child_permissions() {
             external_chat_id: "chat-cap-1".into(),
             external_thread_id: None,
             session_id: captain.id.clone(),
-            binding_kind: Some(BINDING_KIND_DISPATCHER.into()),
+            binding_kind: Some(BINDING_KIND_CAPTAIN.into()),
         },
     )
     .await

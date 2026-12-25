@@ -860,25 +860,24 @@ pub fn captain_tool_definitions() -> Value {
 }
 
 pub fn app_control_tool_definitions_for_config(workspace_actions_enabled: bool) -> Value {
-    app_control_tool_definitions_for_session(true, workspace_actions_enabled, false, false)
+    app_control_tool_definitions_for_session(true, workspace_actions_enabled, false)
 }
 
 pub fn app_control_tool_definitions_for_session(
     app_control_enabled: bool,
     workspace_actions_enabled: bool,
-    is_dispatcher: bool,
     is_captain: bool,
 ) -> Value {
     let mut tools = Vec::new();
     // Preserve UI tool listing for standard sessions (call_tool enforces cfg.enabled),
-    // while Dispatcher and Captain sessions with global App Control off only expose
-    // workspace (+ Captain comms) tools.
-    if app_control_enabled || (!is_dispatcher && !is_captain) {
+    // while Captain sessions with global App Control off only expose
+    // workspace + Captain comms tools.
+    if app_control_enabled || !is_captain {
         if let Some(ui) = app_control_tool_definitions().as_array() {
             tools.extend(ui.iter().cloned());
         }
     }
-    if workspace_actions_enabled || is_dispatcher || is_captain {
+    if workspace_actions_enabled || is_captain {
         if let Some(ws) = app_control_workspace_tool_definitions().as_array() {
             tools.extend(ws.iter().cloned());
         }
@@ -929,10 +928,6 @@ async fn handle_jsonrpc(
         }
         "tools/list" => {
             let cfg = load_app_control_config(db).await;
-            let is_dispatcher = match session_id.as_deref() {
-                Some(sid) => crate::connectors::is_dispatcher_session(db, sid).await,
-                None => false,
-            };
             let is_captain = match session_id.as_deref() {
                 Some(sid) => crate::captain::is_captain_session(db, sid).await,
                 None => false,
@@ -944,7 +939,6 @@ async fn handle_jsonrpc(
                     "tools": app_control_tool_definitions_for_session(
                         cfg.enabled,
                         cfg.workspace_actions_enabled,
-                        is_dispatcher,
                         is_captain,
                     )
                 }
@@ -1050,10 +1044,6 @@ async fn call_tool(
     args: &Value,
 ) -> Result<Value, AppControlError> {
     let cfg = load_app_control_config(db).await;
-    let is_dispatcher = match session_id.as_deref() {
-        Some(sid) => crate::connectors::is_dispatcher_session(db, sid).await,
-        None => false,
-    };
     let is_captain = match session_id.as_deref() {
         Some(sid) => crate::captain::is_captain_session(db, sid).await,
         None => false,
@@ -1085,7 +1075,7 @@ async fn call_tool(
     }
 
     if is_workspace_tool(name) {
-        if !is_dispatcher && !is_captain {
+        if !is_captain {
             if !cfg.enabled {
                 return Err(AppControlError::disabled());
             }

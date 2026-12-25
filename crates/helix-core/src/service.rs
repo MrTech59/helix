@@ -16631,9 +16631,8 @@ pub async fn resolve_app_control_mcp_descriptor(
     supports_mcp_http: bool,
 ) -> Option<Value> {
     let app_ctrl_cfg = crate::app_control::load_app_control_config(db).await;
-    let is_dispatcher = crate::connectors::is_dispatcher_session(db, session_id).await;
     let is_captain = crate::captain::is_captain_session(db, session_id).await;
-    if !app_ctrl_cfg.enabled && !is_dispatcher && !is_captain {
+    if !app_ctrl_cfg.enabled && !is_captain {
         return None;
     }
 

@@ -16,7 +16,7 @@ use helix_core::connectors::telegram::{
 };
 use helix_core::connectors::{
     add_allowed_sender, create_connector, create_message_link, create_pairing_code, get_connector,
-    get_thread_binding, is_dispatcher_session, is_sender_allowed, list_connector_events,
+    get_thread_binding, is_sender_allowed, list_connector_events,
     register_builtin_connectors, AddConnectorAllowedSenderInput, ConnectorRuntimeState,
     CreateMessageLinkInput, CreateMessagingConnectorInput, InboundCallbackAction, InboundHandler,
     InboundMessage, MessagingConnector, OutboundActionButton, OutboundMessage,
@@ -648,7 +648,7 @@ async fn router_pairing_gate_slash_commands_reply_linking_and_forum_topics() {
         &acp_manager,
         &base_url,
         Some(project_a.id.clone()),
-        json!({}),
+        json!({ "mode": "direct" }),
     )
     .await;
 
@@ -906,7 +906,7 @@ async fn execution_modes_dispatcher_direct_task_and_turn_ack_typing_milestones_s
     let disp_rec = get_connector(&db, &disp_conn_id).await.unwrap();
     assert_eq!(
         resolve_execution_mode(&disp_rec, None),
-        ConnectorExecutionMode::Dispatcher
+        ConnectorExecutionMode::Captain { project_id: None }
     );
 
     add_allowed_sender(
@@ -933,11 +933,11 @@ async fn execution_modes_dispatcher_direct_task_and_turn_ack_typing_milestones_s
     let binding = get_thread_binding(&db, &disp_conn_id, "300", None)
         .await
         .unwrap()
-        .expect("dispatcher binding");
-    assert_eq!(binding.binding_kind, "dispatcher");
+        .expect("captain binding");
+    assert_eq!(binding.binding_kind, "captain");
     assert!(
-        is_dispatcher_session(&db, &binding.session_id).await,
-        "Dispatcher session must be flagged so AppControl workspace/task tools auto-enable"
+        helix_core::captain::is_captain_session(&db, &binding.session_id).await,
+        "Captain session must be flagged so AppControl workspace/task tools auto-enable"
     );
     let session = service::get_session(&db, binding.session_id.clone())
         .await
@@ -946,7 +946,8 @@ async fn execution_modes_dispatcher_direct_task_and_turn_ack_typing_milestones_s
     assert_eq!(session.origin_connector_id.as_deref(), Some(disp_conn_id.as_str()));
     assert_eq!(session.origin_platform.as_deref(), Some(PLATFORM_TELEGRAM));
 
-    // Verify immediate ack (sendMessage), typing indicator (sendChatAction), throttled milestone edits, and final summary
+    // Verify quiet high-signal Captain UX: typing indicator (sendChatAction) while working,
+    // NO "Working on it" placeholder or noisy milestone edits, and clean final summary.
     {
         let st = state.lock().unwrap();
         let sends: Vec<&RecordedRequest> = st
@@ -965,17 +966,16 @@ async fn execution_modes_dispatcher_direct_task_and_turn_ack_typing_milestones_s
             .filter(|r| r.path.ends_with("/editMessageText"))
             .collect();
 
-        assert_eq!(sends.len(), 1, "immediate ack sent once");
-        assert!(sends[0].body["text"].as_str().unwrap().contains("Working on it"));
+        assert_eq!(sends.len(), 1, "quiet Captain turn sends only the final summary");
         assert!(!typings.is_empty(), "typing indicator must be sent during turn");
         assert_eq!(typings[0].body["action"], "typing");
-        // 4 rapid milestones (15ms apart) throttled at 80ms => fewer milestone edits than 4, plus 1 final completion edit
         assert!(
-            edits.len() >= 2 && edits.len() <= 4,
-            "expected throttled milestone edits + final summary edit, got {}",
+            edits.is_empty(),
+            "Captain sessions must suppress noisy milestone edits, got {}",
             edits.len()
         );
-        let final_text = edits.last().unwrap().body["text"].as_str().unwrap();
+        let final_text = sends[0].body["text"].as_str().unwrap();
+        assert!(!final_text.contains("Working on it"));
         assert!(final_text.contains("<b>done</b>"));
         assert!(final_text.contains("<code>main.rs</code>"));
     }
@@ -1085,12 +1085,25 @@ async fn router_completes_turn_even_when_executor_retains_milestone_sender() {
     let state = Arc::new(Mutex::new(MockTelegramState::new()));
     let (base_url, server_handle) = start_mock_telegram_server(Arc::clone(&state)).await;
 
+    let project = service::create_project(
+        &db,
+        "DirectMilestoneProj".to_string(),
+        "desc".to_string(),
+        "/tmp/direct-milestone".to_string(),
+        "".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("project");
+
     let (conn_id, connector) = setup_connector_with_mock_telegram(
         &db,
         &acp_manager,
         &base_url,
-        None,
-        json!({ "mode": "dispatcher" }),
+        Some(project.id),
+        json!({ "mode": "direct" }),
     )
     .await;
 
@@ -1299,9 +1312,9 @@ async fn slash_clear_and_new_preserve_dispatcher_and_project_context() {
     let b1 = get_thread_binding(&db, &conn_id, "800", None)
         .await
         .unwrap()
-        .expect("dispatcher binding after /new");
-    assert_eq!(b1.binding_kind, helix_core::connectors::BINDING_KIND_DISPATCHER);
-    assert!(is_dispatcher_session(&db, &b1.session_id).await);
+        .expect("captain binding after /new");
+    assert_eq!(b1.binding_kind, helix_core::connectors::BINDING_KIND_CAPTAIN);
+    assert!(helix_core::captain::is_captain_session(&db, &b1.session_id).await);
 
     // 2. `/clear` while bound to Dispatcher resets context IN-PLACE (same session, clears acp_session_id, inserts divider)
     sqlx::query("UPDATE sessions SET acp_session_id = 'acp-old-123' WHERE id = ?")
@@ -1320,10 +1333,10 @@ async fn slash_clear_and_new_preserve_dispatcher_and_project_context() {
     let b2 = get_thread_binding(&db, &conn_id, "800", None)
         .await
         .unwrap()
-        .expect("dispatcher binding after /clear");
+        .expect("captain binding after /clear");
     assert_eq!(b2.session_id, b1.session_id, "/clear keeps the same session bound");
-    assert_eq!(b2.binding_kind, helix_core::connectors::BINDING_KIND_DISPATCHER);
-    assert!(is_dispatcher_session(&db, &b2.session_id).await);
+    assert_eq!(b2.binding_kind, helix_core::connectors::BINDING_KIND_CAPTAIN);
+    assert!(helix_core::captain::is_captain_session(&db, &b2.session_id).await);
 
     let s2: helix_core::models::Session =
         sqlx::query_as("SELECT * FROM sessions WHERE id = ?")
@@ -1355,9 +1368,9 @@ async fn slash_clear_and_new_preserve_dispatcher_and_project_context() {
     let b3 = get_thread_binding(&db, &conn_id, "800", None)
         .await
         .unwrap()
-        .expect("project binding after /new Alpha");
+        .expect("project captain binding after /new Alpha");
     assert_ne!(b3.session_id, b2.session_id);
-    assert_eq!(b3.binding_kind, helix_core::connectors::BINDING_KIND_SESSION);
+    assert_eq!(b3.binding_kind, helix_core::connectors::BINDING_KIND_CAPTAIN);
 
     router
         .handle_message(
@@ -1369,9 +1382,9 @@ async fn slash_clear_and_new_preserve_dispatcher_and_project_context() {
     let b4 = get_thread_binding(&db, &conn_id, "800", None)
         .await
         .unwrap()
-        .expect("project binding after /clear");
+        .expect("project captain binding after /clear");
     assert_eq!(b4.session_id, b3.session_id, "/clear keeps the same project session bound");
-    assert_eq!(b4.binding_kind, helix_core::connectors::BINDING_KIND_SESSION);
+    assert_eq!(b4.binding_kind, helix_core::connectors::BINDING_KIND_CAPTAIN);
     let s4: helix_core::models::Session =
         sqlx::query_as("SELECT * FROM sessions WHERE id = ?")
             .bind(&b4.session_id)

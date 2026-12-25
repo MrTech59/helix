@@ -29,7 +29,7 @@ pub const PERMISSION_POLICY_SAFE: &str = "safe";
 pub const PERMISSION_POLICY_ALLOW_ALL: &str = "allow-all";
 pub const PERMISSION_POLICY_DENY_ALL: &str = "deny-all";
 
-pub const BINDING_KIND_DISPATCHER: &str = "dispatcher";
+pub const BINDING_KIND_CAPTAIN: &str = "captain";
 pub const BINDING_KIND_SESSION: &str = "session";
 
 pub const MESSAGE_DIRECTION_INBOUND: &str = "inbound";
@@ -39,7 +39,7 @@ pub const CONNECTOR_STATUS_CHANGED_EVENT: &str = "connector-status-changed";
 pub const CONNECTOR_EVENT_LOGGED_EVENT: &str = "connector-event-logged";
 pub const CONNECTOR_UPDATED_EVENT: &str = "connector-updated";
 
-pub const CONNECTOR_MODE_DISPATCHER: &str = "dispatcher";
+pub const CONNECTOR_MODE_CAPTAIN: &str = "captain";
 pub const CONNECTOR_MODE_DIRECT: &str = "direct";
 pub const CONNECTOR_MODE_TASK_QUEUE: &str = "task_queue";
 
@@ -116,9 +116,9 @@ pub fn normalize_permission_policy(policy: &str) -> Result<String, String> {
 pub fn normalize_binding_kind(kind: &str) -> Result<String, String> {
     match kind.trim().to_ascii_lowercase().as_str() {
         "" | "session" => Ok(BINDING_KIND_SESSION.to_string()),
-        "dispatcher" => Ok(BINDING_KIND_DISPATCHER.to_string()),
+        "captain" | "dispatcher" => Ok(BINDING_KIND_CAPTAIN.to_string()),
         other => Err(format!(
-            "Invalid binding_kind '{}'. Expected 'session' or 'dispatcher'.",
+            "Invalid binding_kind '{}'. Expected 'session' or 'captain'.",
             other
         )),
     }
@@ -126,7 +126,7 @@ pub fn normalize_binding_kind(kind: &str) -> Result<String, String> {
 
 fn normalize_connector_mode_opt(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "dispatcher" => Some(CONNECTOR_MODE_DISPATCHER),
+        "captain" | "dispatcher" => Some(CONNECTOR_MODE_CAPTAIN),
         "direct" | "direct_session" | "direct-session" | "session" => Some(CONNECTOR_MODE_DIRECT),
         "task_queue" | "task-queue" | "direct_task" | "direct-task" | "task" => {
             Some(CONNECTOR_MODE_TASK_QUEUE)
@@ -136,13 +136,14 @@ fn normalize_connector_mode_opt(raw: &str) -> Option<&'static str> {
 }
 
 /// Normalize a connector execution mode string into its canonical value
-/// (`"dispatcher"`, `"direct"`, or `"task_queue"`).
+/// (`"captain"`, `"direct"`, or `"task_queue"`).
+/// Legacy `"dispatcher"` is accepted as a silent alias for `"captain"`.
 pub fn normalize_connector_mode(raw: &str) -> Result<String, String> {
     normalize_connector_mode_opt(raw)
         .map(str::to_string)
         .ok_or_else(|| {
             format!(
-                "Invalid connector mode '{}'. Expected 'dispatcher', 'direct', or 'task_queue'.",
+                "Invalid connector mode '{}'. Expected 'captain', 'direct', or 'task_queue'.",
                 raw.trim()
             )
         })
@@ -316,6 +317,8 @@ pub enum ConnectorCallbackAction {
     },
     SetProject {
         project_id: Option<String>,
+        #[serde(default)]
+        thread_id: Option<String>,
     },
     CancelTask {
         task_id: String,
@@ -325,6 +328,16 @@ pub enum ConnectorCallbackAction {
     },
     SwitchSession {
         session_id: String,
+        #[serde(default)]
+        thread_id: Option<String>,
+    },
+    AnswerCaptainQuestion {
+        session_id: String,
+        #[serde(default)]
+        message_id: Option<String>,
+        answer: String,
+        #[serde(default)]
+        original_html: Option<String>,
         #[serde(default)]
         thread_id: Option<String>,
     },
@@ -508,6 +521,56 @@ impl CallbackTokenStore {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// Build Telegram inline keyboard button rows for structured `captain_ask_user` options,
+/// registering each option as a short `cb:<hex>` token in `callback_tokens`.
+pub fn build_captain_ask_user_buttons(
+    callback_tokens: &CallbackTokenStore,
+    connector_id: &str,
+    session_id: &str,
+    message_id: Option<&str>,
+    original_html: &str,
+    thread_id: Option<&str>,
+    options: &[crate::captain::CaptainAskOption],
+) -> Vec<Vec<OutboundActionButton>> {
+    if options.is_empty() {
+        return Vec::new();
+    }
+    let all_short = options.len() <= 4 && options.iter().all(|o| o.label.chars().count() <= 18);
+    let per_row = if all_short { 2 } else { 1 };
+    let mut rows: Vec<Vec<OutboundActionButton>> = Vec::new();
+    let mut current_row: Vec<OutboundActionButton> = Vec::new();
+
+    for opt in options {
+        let token = callback_tokens.register(
+            connector_id,
+            ConnectorCallbackAction::AnswerCaptainQuestion {
+                session_id: session_id.to_string(),
+                message_id: message_id.map(str::to_string),
+                answer: opt.label.clone(),
+                original_html: Some(original_html.to_string()),
+                thread_id: thread_id.map(str::to_string),
+            },
+        );
+        let label = if opt.label.chars().count() > 48 {
+            let prefix: String = opt.label.chars().take(47).collect();
+            format!("{}…", prefix)
+        } else {
+            opt.label.clone()
+        };
+        current_row.push(OutboundActionButton {
+            label,
+            callback_data: token,
+        });
+        if current_row.len() >= per_row {
+            rows.push(std::mem::take(&mut current_row));
+        }
+    }
+    if !current_row.is_empty() {
+        rows.push(current_row);
+    }
+    rows
 }
 
 // ---------------------------------------------------------------------------
@@ -1415,7 +1478,7 @@ pub async fn consume_pairing_code(
 }
 
 // ---------------------------------------------------------------------------
-// Thread Bindings & Dispatcher Flag Detection
+// Thread Bindings
 // ---------------------------------------------------------------------------
 
 pub async fn get_thread_binding(
@@ -1676,26 +1739,6 @@ pub async fn delete_thread_binding(
     .await
     .map_err(|e| e.to_string())?;
     Ok(())
-}
-
-/// Returns `true` when the given session is bound as a messaging connector Dispatcher
-/// session (which auto-enables workspace + task-queue AppControl MCP tools regardless of
-/// the global App Control toggle).
-pub async fn is_dispatcher_session(db: &Db, session_id: &str) -> bool {
-    let trimmed = session_id.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let count: i64 = query_scalar(
-        "SELECT COUNT(*) FROM connector_thread_bindings
-         WHERE session_id = ? AND binding_kind = ?",
-    )
-    .bind(trimmed)
-    .bind(BINDING_KIND_DISPATCHER)
-    .fetch_one(db)
-    .await
-    .unwrap_or(0);
-    count > 0
 }
 
 /// Persist `origin_connector_id` and `origin_platform` on an existing session.

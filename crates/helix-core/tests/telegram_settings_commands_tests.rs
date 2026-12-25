@@ -11,8 +11,9 @@ use helix_core::connectors::{
     upsert_thread_binding, AddConnectorAllowedSenderInput, ConnectorTestResult,
     CreateMessagingConnectorInput, InboundCallbackAction, InboundHandler, InboundMessage,
     MessagingConnector, OutboundActionButton, OutboundMessage, OutboundSendResult,
-    UpsertThreadBindingInput, BINDING_KIND_SESSION, CONNECTOR_MODE_DIRECT,
-    CONNECTOR_MODE_DISPATCHER, CONNECTOR_MODE_TASK_QUEUE, CONNECTOR_UPDATED_EVENT,
+    UpsertThreadBindingInput, BINDING_KIND_SESSION, CONNECTOR_MODE_CAPTAIN,
+    CONNECTOR_MODE_DIRECT, CONNECTOR_MODE_TASK_QUEUE,
+    CONNECTOR_UPDATED_EVENT,
     MAX_CALLBACK_DATA_BYTES, PERMISSION_POLICY_ALLOW_ALL, PERMISSION_POLICY_INTERACTIVE,
     PERMISSION_POLICY_SAFE, PLATFORM_TELEGRAM,
 };
@@ -738,7 +739,7 @@ async fn permissions_mode_project_commands_and_enriched_status() {
         .unwrap();
     let mode_btns = all_buttons(&h.fake.last_sent());
     assert_eq!(mode_btns.len(), 3);
-    assert!(mode_btns.iter().any(|b| b.label == "✓ Dispatcher"));
+    assert!(mode_btns.iter().any(|b| b.label == "✓ Captain"));
     let tq_btn = mode_btns.iter().find(|b| b.label == "Task Queue").unwrap();
 
     h.sink.take_events();
@@ -982,7 +983,7 @@ async fn tasks_command_lists_tasks_with_cancel_and_retry_callbacks() {
         .unwrap();
     assert!(events.iter().any(|e| e.event_type == "task_cancelled"));
     assert!(events.iter().any(|e| e.event_type == "task_retried"));
-    let _ = CONNECTOR_MODE_DISPATCHER;
+    let _ = CONNECTOR_MODE_CAPTAIN;
 }
 
 #[tokio::test]
@@ -1400,7 +1401,7 @@ async fn expired_callback_token_unauthorized_callback_and_empty_tasks_list() {
     assert_eq!(
         parse_connector_mode(&get_connector(&h.db, &h.connector_id).await.unwrap().config_json)
             .as_deref(),
-        Some(CONNECTOR_MODE_DISPATCHER)
+        Some(CONNECTOR_MODE_CAPTAIN)
     );
     let events = list_connector_events(&h.db, &h.connector_id, Some(10))
         .await

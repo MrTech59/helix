@@ -64,6 +64,7 @@ vi.mock("../api", () => ({
 
 import ConnectorsSettingsPanel, {
   getConnectorMode,
+  normalizeConnectorMode,
   withConnectorConfig,
 } from "./ConnectorsSettingsPanel";
 
@@ -78,7 +79,7 @@ const SAMPLE_CONNECTOR: MessagingConnectorRecord = {
   permissionPolicy: "interactive",
   forwardAllNotifications: false,
   mirrorDesktopUpdates: true,
-  configJson: JSON.stringify({ mode: "dispatcher" }),
+  configJson: JSON.stringify({ mode: "captain" }),
   createdAt: "2026-12-24T10:00:00Z",
   updatedAt: "2026-12-24T10:00:00Z",
 };
@@ -290,6 +291,11 @@ describe("ConnectorsSettingsPanel", () => {
     // Zero native <select> elements anywhere in the document
     expect(document.querySelectorAll("select").length).toBe(0);
 
+    // Routing mode defaults to Captain
+    expect(
+      within(dialog).getByRole("button", { name: "Routing mode" }),
+    ).toHaveTextContent("Captain");
+
     // Fill name & bot token (auto-saved via SecretFieldInput pending value)
     fireEvent.change(within(dialog).getByLabelText("Connector Name"), {
       target: { value: "Work Bot" },
@@ -323,6 +329,10 @@ describe("ConnectorsSettingsPanel", () => {
           permissionPolicy: "safe",
           mirrorDesktopUpdates: true,
           forwardAllNotifications: false,
+          configJson: JSON.stringify({
+            mode: "captain",
+            executionMode: "captain",
+          }),
         }),
       );
     });
@@ -571,7 +581,7 @@ describe("ConnectorsSettingsPanel", () => {
 
     expect(await screen.findByText("Personal Telegram")).toBeInTheDocument();
     expect(screen.getByTestId("connector-card-conn-1")).toHaveTextContent(
-      "Dispatcher",
+      "Captain",
     );
     expect(screen.getByTestId("connector-card-conn-1")).toHaveTextContent(
       "interactive",
@@ -616,8 +626,23 @@ describe("ConnectorsSettingsPanel", () => {
     expect(nameInput).toHaveValue("My Unsaved Draft");
   });
 
-  it("reads and writes both mode and executionMode in config_json helpers and edit saves", async () => {
-    // Unit-level checks for getConnectorMode and withConnectorConfig
+  it("normalizes captain, legacy dispatcher, direct, and task_queue modes in helpers and UI", async () => {
+    // Unit-level checks for normalizeConnectorMode, getConnectorMode, and withConnectorConfig
+    expect(normalizeConnectorMode("captain")).toBe("captain");
+    expect(normalizeConnectorMode("dispatcher")).toBe("captain");
+    expect(normalizeConnectorMode(" DISPATCHER ")).toBe("captain");
+    expect(normalizeConnectorMode("direct")).toBe("direct");
+    expect(normalizeConnectorMode("direct_session")).toBe("direct");
+    expect(normalizeConnectorMode("direct-session")).toBe("direct");
+    expect(normalizeConnectorMode("session")).toBe("direct");
+    expect(normalizeConnectorMode("task_queue")).toBe("task_queue");
+    expect(normalizeConnectorMode("task-queue")).toBe("task_queue");
+    expect(normalizeConnectorMode("direct_task")).toBe("task_queue");
+    expect(normalizeConnectorMode("direct-task")).toBe("task_queue");
+    expect(normalizeConnectorMode("task")).toBe("task_queue");
+    expect(normalizeConnectorMode("unknown")).toBeNull();
+    expect(normalizeConnectorMode(null)).toBeNull();
+
     expect(getConnectorMode(JSON.stringify({ executionMode: "direct" }))).toBe(
       "direct",
     );
@@ -626,21 +651,27 @@ describe("ConnectorsSettingsPanel", () => {
     ).toBe("direct");
     expect(
       getConnectorMode(JSON.stringify({ execution_mode: "direct_task" })),
-    ).toBe("direct");
+    ).toBe("task_queue");
+    expect(
+      getConnectorMode(JSON.stringify({ executionMode: "task_queue" })),
+    ).toBe("task_queue");
     expect(getConnectorMode(JSON.stringify({ mode: "direct" }))).toBe("direct");
     expect(
       getConnectorMode(
         JSON.stringify({ mode: "direct", executionMode: "dispatcher" }),
       ),
-    ).toBe("dispatcher");
+    ).toBe("captain");
     expect(
       getConnectorMode(
         JSON.stringify({ mode: "dispatcher", executionMode: "direct" }),
       ),
     ).toBe("direct");
-    expect(getConnectorMode("{}")).toBe("dispatcher");
+    expect(
+      getConnectorMode(JSON.stringify({ mode: "dispatcher" })),
+    ).toBe("captain");
+    expect(getConnectorMode("{}")).toBe("captain");
 
-    const written = JSON.parse(
+    const writtenDirect = JSON.parse(
       withConnectorConfig(
         JSON.stringify({
           execution_mode: "dispatcher",
@@ -650,14 +681,69 @@ describe("ConnectorsSettingsPanel", () => {
         { model: "claude-opus-4-1" },
       ),
     );
-    expect(written).toEqual({
+    expect(writtenDirect).toEqual({
       mode: "direct",
       executionMode: "direct",
       topicProjectBindings: { "42": "proj-1" },
       defaultConfigOptions: { model: "claude-opus-4-1" },
     });
 
-    // UI-level check: connector with only executionMode="direct" loads as Direct and saves both keys
+    const writtenTaskQueue = JSON.parse(
+      withConnectorConfig("{}", "task_queue", {}),
+    );
+    expect(writtenTaskQueue).toEqual({
+      mode: "task_queue",
+      executionMode: "task_queue",
+    });
+
+    // UI-level check: connector with legacy mode="dispatcher" displays as Captain and persists "captain"
+    apiMocks.listMessagingConnectors.mockResolvedValueOnce([
+      {
+        ...SAMPLE_CONNECTOR,
+        configJson: JSON.stringify({ mode: "dispatcher" }),
+      },
+    ]);
+
+    const { unmount } = render(<ConnectorsSettingsPanel />);
+    await screen.findByText("Personal Telegram");
+    expect(screen.getByTestId("connector-card-conn-1")).toHaveTextContent(
+      "Captain",
+    );
+    expect(screen.getByTestId("connector-card-conn-1")).not.toHaveTextContent(
+      "Dispatcher",
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit Personal Telegram" }),
+    );
+    let dialog = screen.getByRole("dialog", { name: "Edit connector" });
+    expect(
+      within(dialog).getByRole("button", { name: "Routing mode" }),
+    ).toHaveTextContent("Captain");
+
+    // Save without changing mode -> persists normalized "captain"
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /save changes/i }),
+    );
+    await waitFor(() => {
+      expect(apiMocks.updateMessagingConnector).toHaveBeenCalledWith(
+        "conn-1",
+        expect.objectContaining({
+          configJson: expect.any(String),
+        }),
+      );
+    });
+    let savedPayload =
+      apiMocks.updateMessagingConnector.mock.calls[
+        apiMocks.updateMessagingConnector.mock.calls.length - 1
+      ]?.[1];
+    expect(JSON.parse(savedPayload.configJson)).toMatchObject({
+      mode: "captain",
+      executionMode: "captain",
+    });
+    unmount();
+
+    // UI-level check: connector with executionMode="direct" loads as Direct, switches to Task Queue, then back to Captain
     apiMocks.listMessagingConnectors.mockResolvedValueOnce([
       {
         ...SAMPLE_CONNECTOR,
@@ -674,34 +760,83 @@ describe("ConnectorsSettingsPanel", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Edit Personal Telegram" }),
     );
-    const dialog = screen.getByRole("dialog", { name: "Edit connector" });
+    dialog = screen.getByRole("dialog", { name: "Edit connector" });
     expect(
       within(dialog).getByRole("button", { name: "Routing mode" }),
     ).toHaveTextContent("Direct Session");
 
-    // Switch back to Dispatcher and save
+    // Open Routing mode dropdown and verify all 3 options exist (Captain, Direct Session, Task Queue)
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Routing mode" }),
     );
-    fireEvent.click(screen.getByRole("option", { name: /Dispatcher/i }));
+    expect(
+      screen.getByRole("option", { name: /Captain/i }),
+    ).toHaveTextContent(/Workspace-wide/i);
+    expect(
+      screen.getByRole("option", { name: /Direct Session/i }),
+    ).toBeInTheDocument();
+    const taskQueueOption = screen.getByRole("option", {
+      name: /Task Queue/i,
+    });
+    fireEvent.click(taskQueueOption);
+
     fireEvent.click(
       within(dialog).getByRole("button", { name: /save changes/i }),
     );
 
     await waitFor(() => {
-      expect(apiMocks.updateMessagingConnector).toHaveBeenCalledWith(
-        "conn-1",
-        expect.objectContaining({
-          configJson: expect.any(String),
-        }),
+      const calls = apiMocks.updateMessagingConnector.mock.calls;
+      const last = calls[calls.length - 1]?.[1];
+      expect(JSON.parse(last.configJson)).toMatchObject({
+        mode: "task_queue",
+        executionMode: "task_queue",
+      });
+    });
+
+    // Verify Task Queue card label renders properly
+    apiMocks.listMessagingConnectors.mockResolvedValueOnce([
+      {
+        ...SAMPLE_CONNECTOR,
+        configJson: JSON.stringify({ executionMode: "task_queue" }),
+      },
+    ]);
+    act(() => {
+      updatedListener?.({ connectorId: "conn-1" });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("connector-card-conn-1")).toHaveTextContent(
+        "Task Queue",
       );
     });
 
-    const updateCalls = apiMocks.updateMessagingConnector.mock.calls;
-    const savedPayload = updateCalls[updateCalls.length - 1]?.[1];
+    // Switch back to Captain and save
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit Personal Telegram" }),
+    );
+    dialog = screen.getByRole("dialog", { name: "Edit connector" });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Routing mode" }),
+    );
+    fireEvent.click(screen.getByRole("option", { name: /Captain/i }));
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /save changes/i }),
+    );
+
+    await waitFor(() => {
+      const calls = apiMocks.updateMessagingConnector.mock.calls;
+      const last = calls[calls.length - 1]?.[1];
+      expect(JSON.parse(last.configJson)).toMatchObject({
+        mode: "captain",
+        executionMode: "captain",
+      });
+    });
+    savedPayload =
+      apiMocks.updateMessagingConnector.mock.calls[
+        apiMocks.updateMessagingConnector.mock.calls.length - 1
+      ]?.[1];
     expect(JSON.parse(savedPayload.configJson)).toMatchObject({
-      mode: "dispatcher",
-      executionMode: "dispatcher",
+      mode: "captain",
+      executionMode: "captain",
     });
   });
 });
