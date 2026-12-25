@@ -1,0 +1,253 @@
+{
+  "version": "2.0.0",
+  "fps": 30,
+  "audioSpec": {
+    "sampleRate": 48000,
+    "bitDepth": 16,
+    "channels": 2,
+    "targetLufs": -14.0,
+    "lufsTolerance": 1.0,
+    "maxTruePeakDbtp": -1.0,
+    "targetLraMin": 4.5,
+    "targetLraMax": 9.0
+  },
+  "videoSpec": {
+    "codec": "h264",
+    "profile": "high",
+    "pixelFormat": "yuv420p",
+    "colorSpace": "bt709",
+    "colorPrimaries": "bt709",
+    "colorTransfer": "bt709",
+    "colorRange": "tv",
+    "faststart": true,
+    "audioCodec": "aac",
+    "audioBitrateKbps": 256,
+    "audioSampleRate": 48000,
+    "crf": 16
+  },
+  "safeZones": {
+    "landscape": {
+      "width": 1920,
+      "height": 1080,
+      "top": 56,
+      "bottom": 56,
+      "left": 72,
+      "right": 72
+    },
+    "vertical": {
+      "width": 1080,
+      "height": 1920,
+      "top": 220,
+      "bottom": 360,
+      "left": 56,
+      "right": 120
+    }
+  },
+  "compositions": {
+    "captainBliss": {
+      "idLandscape": "HelixCaptainBlissLandscape",
+      "idVertical": "HelixCaptainBlissVertical",
+      "audioFile": "audio/captain-bliss.wav",
+      "durationSeconds": 30.0,
+      "durationFrames": 900,
+      "bpmChaos": 132,
+      "bpmBliss": 76,
+      "key": "F major / D minor",
+      "sections": [
+        {
+          "id": "chaos",
+          "label": "Advanced Overload (Hook)",
+          "startSec": 0.0,
+          "endSec": 5.5,
+          "startFrame": 0,
+          "endFrame": 165,
+          "energy": 0.9,
+          "mood": "tense"
+        },
+        {
+          "id": "exhale",
+          "label": "Breath Silence & Toggle Click",
+          "startSec": 5.5,
+          "endSec": 6.0,
+          "startFrame": 165,
+          "endFrame": 180,
+          "energy": 0.05,
+          "mood": "silence"
+        },
+        {
+          "id": "blissBloom",
+          "label": "Simple Mode Calm Bloom",
+          "startSec": 6.0,
+          "endSec": 11.0,
+          "startFrame": 180,
+          "endFrame": 330,
+          "energy": 0.45,
+          "mood": "serene"
+        },
+        {
+          "id": "orchestrate",
+          "label": "Captain Prompt & 3 Workstreams",
+          "startSec": 11.0,
+          "endSec": 21.5,
+          "startFrame": 330,
+          "endFrame": 645,
+          "energy": 0.65,
+          "mood": "flowing"
+        },
+        {
+          "id": "advancedPeek",
+          "label": "Confident Peek at Advanced Mode",
+          "startSec": 21.5,
+          "endSec": 25.5,
+          "startFrame": 645,
+          "endFrame": 765,
+          "energy": 0.6,
+          "mood": "confident"
+        },
+        {
+          "id": "outro",
+          "label": "Meet Captain Mode CTA",
+          "startSec": 25.5,
+          "endSec": 30.0,
+          "startFrame": 765,
+          "endFrame": 900,
+          "energy": 0.4,
+          "mood": "resolve"
+        }
+      ],
+      "cues": {
+        "chaosAlert1": { "sec": 0.8, "frame": 24, "sfx": "soft_alert", "pan": -0.45, "midi": 69 },
+        "chaosAlert2": { "sec": 1.8, "frame": 54, "sfx": "soft_alert", "pan": 0.45, "midi": 72 },
+        "chaosAlert3": { "sec": 2.8, "frame": 84, "sfx": "soft_alert", "pan": -0.35, "midi": 74 },
+        "chaosAlert4": { "sec": 3.8, "frame": 114, "sfx": "soft_alert", "pan": 0.5, "midi": 76 },
+        "cursorStart": { "sec": 4.2, "frame": 126, "sfx": "none" },
+        "chaosEnd": { "sec": 5.5, "frame": 165, "sfx": "breath_mute" },
+        "toggleClick": { "sec": 5.85, "frame": 176, "sfx": "tactile_click", "pan": 0.15 },
+        "blissBloom": { "sec": 6.0, "frame": 180, "sfx": "bloom_harp", "midi": 65 },
+        "promptTypeStart": { "sec": 11.2, "frame": 336, "sfx": "keystroke_burst" },
+        "promptSend": { "sec": 13.0, "frame": 390, "sfx": "send_whoosh", "pan": 0.0, "midi": 72 },
+        "captainReply": { "sec": 13.6, "frame": 408, "sfx": "soft_pop", "pan": -0.15, "midi": 74 },
+        "workstreamsSpawn": { "sec": 14.5, "frame": 435, "sfx": "card_stagger", "pan": 0.0 },
+        "workstreamDone1": { "sec": 16.5, "frame": 495, "sfx": "bliss_chime", "pan": -0.4, "midi": 76 },
+        "workstreamDone2": { "sec": 18.0, "frame": 540, "sfx": "bliss_chime", "pan": 0.0, "midi": 79 },
+        "workstreamDone3": { "sec": 19.5, "frame": 585, "sfx": "bliss_chime", "pan": 0.4, "midi": 84 },
+        "memorySaved": { "sec": 20.3, "frame": 609, "sfx": "crystal_shimmer", "pan": 0.2, "midi": 88 },
+        "peekStart": { "sec": 21.5, "frame": 645, "sfx": "tactile_click", "pan": 0.15 },
+        "peekEnd": { "sec": 24.8, "frame": 744, "sfx": "tactile_click", "pan": -0.15 },
+        "outroStart": { "sec": 25.5, "frame": 765, "sfx": "outro_resolve_chord", "midi": 65 }
+      }
+    },
+    "simpleVsAdvanced": {
+      "idLandscape": "HelixSimpleVsAdvanced",
+      "audioFile": "audio/simple-vs-advanced.wav",
+      "durationSeconds": 24.0,
+      "durationFrames": 720,
+      "bpmChaos": 132,
+      "bpmBliss": 76,
+      "key": "F major / D minor",
+      "sections": [
+        {
+          "id": "chaos",
+          "label": "Advanced Mission Control",
+          "startSec": 0.0,
+          "endSec": 4.5,
+          "startFrame": 0,
+          "endFrame": 135,
+          "energy": 0.88,
+          "mood": "tense"
+        },
+        {
+          "id": "exhale",
+          "label": "Breath Silence & Toggle Click",
+          "startSec": 4.5,
+          "endSec": 5.0,
+          "startFrame": 135,
+          "endFrame": 150,
+          "energy": 0.05,
+          "mood": "silence"
+        },
+        {
+          "id": "simpleBliss",
+          "label": "Pure Simple Mode",
+          "startSec": 5.0,
+          "endSec": 10.0,
+          "startFrame": 150,
+          "endFrame": 300,
+          "energy": 0.5,
+          "mood": "serene"
+        },
+        {
+          "id": "splitCompare",
+          "label": "Synchronized Split-Screen Wipe",
+          "startSec": 10.0,
+          "endSec": 18.5,
+          "startFrame": 300,
+          "endFrame": 555,
+          "energy": 0.65,
+          "mood": "confident"
+        },
+        {
+          "id": "outro",
+          "label": "Two Views One Workspace CTA",
+          "startSec": 18.5,
+          "endSec": 24.0,
+          "startFrame": 555,
+          "endFrame": 720,
+          "energy": 0.4,
+          "mood": "resolve"
+        }
+      ],
+      "cues": {
+        "chaosAlert1": { "sec": 0.9, "frame": 27, "sfx": "soft_alert", "pan": -0.4, "midi": 69 },
+        "chaosAlert2": { "sec": 2.1, "frame": 63, "sfx": "soft_alert", "pan": 0.4, "midi": 74 },
+        "cursorStart": { "sec": 3.3, "frame": 99, "sfx": "none" },
+        "chaosEnd": { "sec": 4.5, "frame": 135, "sfx": "breath_mute" },
+        "toggleClick": { "sec": 4.85, "frame": 146, "sfx": "tactile_click", "pan": 0.15 },
+        "blissBloom": { "sec": 5.0, "frame": 150, "sfx": "bloom_harp", "midi": 65 },
+        "conversationShow": { "sec": 6.5, "frame": 195, "sfx": "send_whoosh", "pan": 0.0, "midi": 72 },
+        "workstreamsShow": { "sec": 7.8, "frame": 234, "sfx": "card_stagger", "pan": 0.0 },
+        "splitStart": { "sec": 10.0, "frame": 300, "sfx": "glass_wipe", "pan": 0.0, "midi": 76 },
+        "syncDone2": { "sec": 13.5, "frame": 405, "sfx": "bliss_chime", "pan": -0.25, "midi": 79 },
+        "syncDone3": { "sec": 15.5, "frame": 465, "sfx": "bliss_chime", "pan": 0.25, "midi": 84 },
+        "memorySaved": { "sec": 16.5, "frame": 495, "sfx": "crystal_shimmer", "pan": 0.0, "midi": 88 },
+        "outroStart": { "sec": 18.5, "frame": 555, "sfx": "outro_resolve_chord", "midi": 65 }
+      }
+    },
+    "helixPromo": {
+      "idLandscape": "HelixPromoLandscape",
+      "idVertical": "HelixPromoVertical",
+      "audioFile": "audio/soundtrack.wav",
+      "durationSeconds": 78.0,
+      "durationFrames": 2340,
+      "bpm": 120,
+      "framesPerBeat": 15,
+      "framesPerBar": 60,
+      "key": "D minor / Dorian",
+      "acts": [
+        { "id": "act1", "name": "Agitate", "startSec": 0.0, "endSec": 12.0, "startFrame": 0, "endFrame": 360 },
+        { "id": "act2", "name": "Reveal", "startSec": 12.0, "endSec": 18.0, "startFrame": 360, "endFrame": 540 },
+        { "id": "act3", "name": "Agent Hub", "startSec": 18.0, "endSec": 28.0, "startFrame": 540, "endFrame": 840 },
+        { "id": "act4", "name": "Local Voice", "startSec": 28.0, "endSec": 36.0, "startFrame": 840, "endFrame": 1080 },
+        { "id": "act5", "name": "Themes & AI Theme Builder", "startSec": 36.0, "endSec": 48.0, "startFrame": 1080, "endFrame": 1440 },
+        { "id": "act6", "name": "Multi-Model Agent Teamwork", "startSec": 48.0, "endSec": 58.0, "startFrame": 1440, "endFrame": 1740 },
+        { "id": "act7", "name": "Captain Mode & Simple View", "startSec": 58.0, "endSec": 68.0, "startFrame": 1740, "endFrame": 2040 },
+        { "id": "act8", "name": "Power Bento & Outro CTA", "startSec": 68.0, "endSec": 78.0, "startFrame": 2040, "endFrame": 2340 }
+      ],
+      "cues": {
+        "preDropSilenceStart": { "sec": 11.5, "frame": 345, "sfx": "hard_silence" },
+        "bassDrop": { "sec": 12.0, "frame": 360, "sfx": "drop_impact" },
+        "act4VoiceChime": { "sec": 28.0, "frame": 840, "sfx": "mic_chime" },
+        "act5AiSparkle": { "sec": 44.0, "frame": 1320, "sfx": "ai_sparkle" },
+        "act5NeonReveal": { "sec": 45.5, "frame": 1365, "sfx": "drop_impact" },
+        "act7CaptainStart": { "sec": 58.0, "frame": 1740, "sfx": "transition_whoosh" },
+        "act7ToggleClick": { "sec": 60.85, "frame": 1826, "sfx": "tactile_click", "pan": 0.15 },
+        "act7BlissStart": { "sec": 61.0, "frame": 1830, "sfx": "bloom_harp", "midi": 65 },
+        "act7WorkstreamDone1": { "sec": 64.0, "frame": 1920, "sfx": "bliss_chime", "pan": -0.3, "midi": 76 },
+        "act7WorkstreamDone2": { "sec": 65.2, "frame": 1956, "sfx": "bliss_chime", "pan": 0.0, "midi": 79 },
+        "act7WorkstreamDone3": { "sec": 66.4, "frame": 1992, "sfx": "bliss_chime", "pan": 0.3, "midi": 84 },
+        "act8OutroStart": { "sec": 68.0, "frame": 2040, "sfx": "transition_whoosh" },
+        "outroFinalHit": { "sec": 74.0, "frame": 2220, "sfx": "drop_impact" }
+      }
+    }
+  }
+}
