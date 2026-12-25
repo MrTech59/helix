@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot,
   Check,
@@ -28,6 +28,7 @@ import type { SessionActivity } from "./ProjectSidebar";
 import type { DetachedWorkspaceParams } from "./DetachedWorkspaceWindow";
 import OriginPlatformBadge, { getOriginPlatform } from "./OriginPlatformBadge";
 import { cn } from "../lib/utils";
+import { disambiguateCaptainTabTitles } from "../utils/captainTitle";
 
 export type TabKind =
   | "mission-control"
@@ -186,6 +187,14 @@ export default function SessionTabBar({
   isCreatingSession = false,
 }: SessionTabBarProps) {
   const [hoveredTab, setHoveredTab] = useState<HoveredTabState | null>(null);
+  const captainDisplayTitles = useMemo(
+    () => disambiguateCaptainTabTitles(openSessions),
+    [openSessions],
+  );
+  const getSessionDisplayTitle = useCallback(
+    (s: Session) => captainDisplayTitles.get(s.id) ?? s.title,
+    [captainDisplayTitles],
+  );
   const [pulseTick, setPulseTick] = useState(0);
   const [contextMenu, setContextMenu] = useState<TabContextMenuState | null>(
     null,
@@ -1312,11 +1321,11 @@ export default function SessionTabBar({
                       testId={`tab-origin-badge-${s.id}`}
                     />
                   )}
-                  <span className="truncate">{s.title}</span>
+                  <span className="truncate">{getSessionDisplayTitle(s)}</span>
                 </button>
                 <button
                   type="button"
-                  aria-label={`Close tab ${s.title}`}
+                  aria-label={`Close tab ${getSessionDisplayTitle(s)}`}
                   onClick={(e) => {
                     e.stopPropagation();
                     setHoveredTab((prev) =>
@@ -1702,7 +1711,7 @@ export default function SessionTabBar({
         >
           <div className="flex items-start justify-between gap-2">
             <span className="font-medium text-foreground break-words leading-snug">
-              {hoveredSession.title}
+              {getSessionDisplayTitle(hoveredSession)}
             </span>
             <span
               className={cn(
@@ -1728,6 +1737,11 @@ export default function SessionTabBar({
                   <span className="truncate text-foreground/90">
                     {hoveredMeta.project.name}
                   </span>
+                </>
+              ) : hoveredSession.session_kind === "captain" ? (
+                <>
+                  <Compass className="h-3 w-3 shrink-0 text-primary" />
+                  <span className="truncate text-foreground/90">Workspace</span>
                 </>
               ) : (
                 <>
@@ -2202,16 +2216,20 @@ export default function SessionTabBar({
                               testId={`sheet-tab-origin-badge-${s.id}`}
                             />
                           )}
-                          <span className="block truncate">{s.title}</span>
+                          <span className="block truncate">{getSessionDisplayTitle(s)}</span>
                         </span>
                         <span className="block truncate text-[11px] text-muted-foreground font-normal">
-                          {proj ? proj.name : "Quick chat"}
+                          {proj
+                            ? proj.name
+                            : s.session_kind === "captain"
+                              ? "Workspace"
+                              : "Quick chat"}
                         </span>
                       </span>
                     </button>
                     <button
                       type="button"
-                      aria-label={`Close tab ${s.title} from list`}
+                      aria-label={`Close tab ${getSessionDisplayTitle(s)} from list`}
                       onClick={(e) => {
                         e.stopPropagation();
                         onCloseSession(s.id);

@@ -1131,6 +1131,8 @@ describe("api Tauri invoke wrappers", () => {
       captainDefaultScope: "project" as const,
       captainAutoOpenWorkstreams: false,
       captainCustomInstructions: "",
+      uiMode: "advanced" as const,
+      onboardingCompleted: false,
     };
     await api.updateUiSettings(sampleSettings);
     expect(mockedInvoke).toHaveBeenCalledWith("update_ui_settings", {

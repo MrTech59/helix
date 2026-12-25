@@ -223,7 +223,11 @@ function parseWorkspaceShortcuts(raw: unknown): WorkspaceShortcuts {
   };
 }
 
+export type UiMode = "simple" | "advanced";
+
 export interface AppSettings {
+  uiMode: UiMode;
+  onboardingCompleted: boolean;
   showThinking: boolean;
   showToolCalls: boolean;
   showFileDiffs: boolean;
@@ -257,6 +261,8 @@ export interface AppSettings {
 export const SETTINGS_STORAGE_KEY = "helix_settings";
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  uiMode: "advanced",
+  onboardingCompleted: false,
   showThinking: true,
   showToolCalls: true,
   showFileDiffs: true,
@@ -293,6 +299,11 @@ export function sanitizeSettings(raw: unknown): AppSettings {
   }
   const parsed = raw as Record<string, unknown>;
   return {
+    uiMode: parsed.uiMode === "simple" ? "simple" : "advanced",
+    onboardingCompleted:
+      typeof parsed.onboardingCompleted === "boolean"
+        ? parsed.onboardingCompleted
+        : DEFAULT_SETTINGS.onboardingCompleted,
     showThinking:
       typeof parsed.showThinking === "boolean"
         ? parsed.showThinking

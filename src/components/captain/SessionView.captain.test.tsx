@@ -42,6 +42,8 @@ const listMessagesMock = vi.fn();
 const getCaptainLiveStateMock = vi.fn();
 const listCaptainWorkstreamsMock = vi.fn();
 const respondPermissionMock = vi.fn();
+const getSessionStatsMock = vi.fn();
+const getSessionGitBranchMock = vi.fn();
 
 vi.mock("../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api")>();
@@ -67,7 +69,7 @@ vi.mock("../../api", async (importOriginal) => {
       subagents: [],
       pendingPermissions: [],
     }),
-    getSessionStats: vi.fn().mockResolvedValue(null),
+    getSessionStats: (...args: unknown[]) => getSessionStatsMock(...args),
     listAgentConnections: vi.fn().mockResolvedValue([]),
     listMcpServers: vi.fn().mockResolvedValue([]),
     listTeamworkRunsForSession: vi.fn().mockResolvedValue([]),
@@ -80,7 +82,7 @@ vi.mock("../../api", async (importOriginal) => {
     listChatMacros: vi.fn().mockResolvedValue([]),
     getPendingMessages: vi.fn().mockResolvedValue({ paused: false, items: [] }),
     getSessionGitDiff: vi.fn().mockResolvedValue([]),
-    getSessionGitBranch: vi.fn().mockResolvedValue(null),
+    getSessionGitBranch: (...args: unknown[]) => getSessionGitBranchMock(...args),
     getWorktreeConfig: vi.fn().mockResolvedValue(null),
     listWorktreeCheckpoints: vi.fn().mockResolvedValue([]),
     getProject: vi.fn().mockResolvedValue(null),
@@ -125,6 +127,8 @@ describe("SessionView Captain Mode integration", () => {
     listeners.clear();
     clearAllSessionSidePanelStates();
     vi.clearAllMocks();
+    getSessionStatsMock.mockResolvedValue(null);
+    getSessionGitBranchMock.mockResolvedValue(null);
 
     const visibleMessages: Message[] = [
       {
@@ -405,5 +409,205 @@ describe("SessionView Captain Mode integration", () => {
       expect(screen.getByText("Beta fresh internal reasoning")).toBeTruthy();
       expect(screen.queryByText("Alpha secret internal reasoning")).toBeNull();
     });
+  });
+
+  it("deduplicates default Workspace Captain header label and renders Workspace Captain empty state with 4 starter pills", async () => {
+    const workspaceCaptain: Session = {
+      id: "cap-ws-empty",
+      project_id: null,
+      title: "Workspace Captain",
+      agent_connection_id: null,
+      acp_session_id: null,
+      session_kind: "captain",
+      created_at: "2026-12-25T00:00:00Z",
+      updated_at: "2026-12-25T00:00:00Z",
+    };
+    listMessagesMock.mockResolvedValue([]);
+    listCaptainWorkstreamsMock.mockResolvedValue([]);
+
+    render(
+      <SessionView
+        session={workspaceCaptain}
+        settings={DEFAULT_SETTINGS}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-empty-state")).toBeTruthy();
+    });
+
+    // Header should not duplicate "Workspace Captain" in both badge and h2
+    expect(screen.getAllByText("Workspace Captain")).toHaveLength(1);
+    expect(screen.getByTestId("session-captain-badge").textContent).toContain(
+      "Workspace Captain",
+    );
+
+    // Purpose-built Workspace Captain empty state
+    expect(
+      screen.getByText(
+        "Your workspace coordinator. Ask me to plan, split work across projects, and spin up parallel agents.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "I'll spawn isolated workstreams (each on its own branch) and report back here.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("What would you like to work on?")).toBeNull();
+
+    // All 4 dispatch starter pills render and populate the composer on click
+    const pills = [
+      "Run parallel bugfixes",
+      "Check what needs my attention",
+      "Plan a feature & split into tasks",
+      "Review open PRs & CI",
+    ];
+    for (const label of pills) {
+      expect(screen.getByRole("button", { name: label })).toBeTruthy();
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "Review open PRs & CI" }));
+    const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+    expect(composer.value).toBe("Review open PRs & CI");
+  });
+
+  it("renders Project Captain empty state with project name and deduplicates default project captain title", async () => {
+    const projectCaptain: Session = {
+      id: "cap-proj-empty",
+      project_id: "proj-1",
+      title: "Captain · helix-acp",
+      agent_connection_id: null,
+      acp_session_id: null,
+      session_kind: "captain",
+      created_at: "2026-12-25T00:00:00Z",
+      updated_at: "2026-12-25T00:00:00Z",
+    };
+    listMessagesMock.mockResolvedValue([]);
+    listCaptainWorkstreamsMock.mockResolvedValue([]);
+
+    render(
+      <SessionView
+        session={projectCaptain}
+        projectName="helix-acp"
+        settings={DEFAULT_SETTINGS}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-empty-state")).toBeTruthy();
+    });
+
+    // Header badge says "Captain" without duplicating "Captain · helix-acp" in an h2
+    expect(screen.queryByText("Captain · helix-acp")).toBeNull();
+    expect(screen.getByTestId("session-captain-badge").textContent).toContain(
+      "Captain",
+    );
+
+    // Project-tailored intro
+    expect(screen.getByTestId("captain-empty-state").textContent).toContain(
+      "Your coordinator for helix-acp. I can plan changes, run parallel branches, and monitor sub-tasks for you.",
+    );
+  });
+
+  it("keeps the generic empty state unchanged for non-Captain sessions", async () => {
+    const normalSession: Session = {
+      id: "reg-empty",
+      project_id: "proj-1",
+      title: "New chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      session_kind: "standard",
+      created_at: "2026-12-25T00:00:00Z",
+      updated_at: "2026-12-25T00:00:00Z",
+    };
+    listMessagesMock.mockResolvedValue([]);
+
+    render(
+      <SessionView
+        session={normalSession}
+        projectName="helix-acp"
+        settings={DEFAULT_SETTINGS}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("What would you like to work on?")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("captain-empty-state")).toBeNull();
+    expect(screen.getByRole("button", { name: "Explain this codebase" })).toBeTruthy();
+  });
+
+  it("hides Internal Log and bottom telemetry bar in Simple Mode, exposes telemetry on model pill tooltip, and allows expanding controls", async () => {
+    getSessionStatsMock.mockResolvedValue({
+      turns: 4,
+      steps: 12,
+      llmMs: 2000,
+      toolMs: 500,
+      ttftSumMs: 400,
+      ttftCount: 2,
+      inputTokens: 10000,
+      outputTokens: 2000,
+      totalTokens: 12000,
+      cachedReadTokens: 8000,
+      cachedWriteTokens: 0,
+      contextUsed: 12000,
+      contextSize: 100000,
+    });
+
+    getSessionGitBranchMock.mockResolvedValue("feat/simple-mode");
+    const sessionWithBranch: Session = {
+      ...captainSession,
+      worktree_branch: "feat/simple-mode",
+    };
+
+    const { rerender } = render(
+      <SessionView
+        session={sessionWithBranch}
+        projectName="Helix"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-workstreams-toggle")).toBeTruthy();
+    });
+
+    // Simple Mode keeps Workstreams but hides Internal Log, git branch badge, and bottom telemetry bar
+    expect(screen.queryByTestId("captain-internal-log-toggle")).toBeNull();
+    expect(screen.queryByTestId("session-git-branch-badge")).toBeNull();
+    expect(screen.queryByTestId("session-telemetry-bar")).toBeNull();
+
+    // Model picker trigger exposes collapsed telemetry in its hover tooltip
+    await waitFor(() => {
+      const modelBtn = screen.getByRole("button", { name: "Select agent" });
+      expect(modelBtn.getAttribute("data-telemetry-tooltip")).toContain("4 turns 12 steps");
+      expect(modelBtn.getAttribute("title")).toContain("12K tok");
+      expect(modelBtn.getAttribute("title")).toContain("Cache hit 80%");
+    });
+
+    // Expanding controls reveals Internal Log and git branch badge on demand
+    fireEvent.click(screen.getByTestId("simple-expand-controls-toggle"));
+    expect(screen.getByTestId("captain-internal-log-toggle")).toBeTruthy();
+    expect(screen.getByTestId("session-git-branch-badge")).toBeTruthy();
+
+    // Switching back to Advanced Mode restores bottom telemetry bar and Internal Log by default
+    rerender(
+      <SessionView
+        session={sessionWithBranch}
+        projectName="Helix"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("session-telemetry-bar")).toBeTruthy();
+    });
+    expect(screen.getByTestId("captain-internal-log-toggle")).toBeTruthy();
+    expect(screen.queryByTestId("simple-expand-controls-toggle")).toBeNull();
   });
 });

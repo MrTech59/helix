@@ -313,4 +313,32 @@ describe("sidebar navigation visibility & workspace shortcuts", () => {
       layoutMode: "split",
     });
   });
+
+  it("persists and sanitizes uiMode and onboardingCompleted settings", () => {
+    expect(DEFAULT_SETTINGS.uiMode).toBe("advanced");
+    expect(DEFAULT_SETTINGS.onboardingCompleted).toBe(false);
+
+    saveSettings({
+      ...DEFAULT_SETTINGS,
+      uiMode: "simple",
+      onboardingCompleted: true,
+    });
+    expect(loadSettings().uiMode).toBe("simple");
+    expect(loadSettings().onboardingCompleted).toBe(true);
+
+    saveSettings({
+      ...DEFAULT_SETTINGS,
+      uiMode: "advanced",
+      onboardingCompleted: false,
+    });
+    expect(loadSettings().uiMode).toBe("advanced");
+    expect(loadSettings().onboardingCompleted).toBe(false);
+
+    const sanitizedInvalid = sanitizeSettings({
+      uiMode: "invalid-mode",
+      onboardingCompleted: "yes",
+    });
+    expect(sanitizedInvalid.uiMode).toBe("advanced");
+    expect(sanitizedInvalid.onboardingCompleted).toBe(false);
+  });
 });

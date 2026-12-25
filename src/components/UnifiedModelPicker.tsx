@@ -95,6 +95,8 @@ export interface UnifiedModelPickerProps {
   workerNodeName?: string | null;
   remoteAgents?: RemoteAgentSummary[];
   isLoadingRemoteAgents?: boolean;
+  /** Optional collapsed telemetry summary appended to the trigger hover tooltip (Simple Mode). */
+  telemetryTooltip?: string | null;
 }
 
 export default function UnifiedModelPicker({
@@ -114,6 +116,7 @@ export default function UnifiedModelPicker({
   workerNodeName = null,
   remoteAgents,
   isLoadingRemoteAgents = false,
+  telemetryTooltip = null,
 }: UnifiedModelPickerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -264,15 +267,17 @@ export default function UnifiedModelPicker({
         disabled={disabled}
         onClick={() => onOpenChange(!open)}
         className="inline-flex items-center gap-1.5 px-2 py-1 min-h-9 sm:min-h-0 rounded-lg hover:bg-accent text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 max-w-[165px] sm:max-w-[320px]"
-        title={
-          isRemoteWorkerMode
+        data-telemetry-tooltip={telemetryTooltip || undefined}
+        title={(() => {
+          const base = isRemoteWorkerMode
             ? activeAgent
               ? `${activeAgent.name} on ${workerNodeName} — ${modelLabel}${reasoningLabel ? ` (${reasoningLabel})` : ""}`
               : `${workerNodeName} — Worker default`
             : activeAgent
               ? `${activeAgent.name} — ${modelLabel}${reasoningLabel ? ` (${reasoningLabel})` : ""}`
-              : "Local only"
-        }
+              : "Local only";
+          return telemetryTooltip ? `${base}\n${telemetryTooltip}` : base;
+        })()}
       >
         <span className="h-4 w-4 flex items-center justify-center shrink-0">
           {isBusy ? (

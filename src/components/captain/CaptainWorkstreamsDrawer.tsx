@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { CaptainWorkstreamSummary } from "../../types";
 import { cn } from "../../lib/utils";
+import { stripMarkdown } from "../../utils/stripMarkdown";
 
 interface CaptainWorkstreamsDrawerProps {
   workstreams: CaptainWorkstreamSummary[];
@@ -221,11 +222,16 @@ export default function CaptainWorkstreamsDrawer({
                     </div>
                   </div>
 
-                  {ws.lastMessagePreview && (
-                    <p className="text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
-                      {ws.lastMessagePreview}
-                    </p>
-                  )}
+                  {(() => {
+                    const previewText = ws.lastMessagePreview
+                      ? stripMarkdown(ws.lastMessagePreview)
+                      : "";
+                    return previewText ? (
+                      <p className="text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
+                        {previewText}
+                      </p>
+                    ) : null;
+                  })()}
                 </div>
               );
             })}

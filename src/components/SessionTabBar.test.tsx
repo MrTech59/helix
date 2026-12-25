@@ -1451,4 +1451,49 @@ describe("SessionTabBar", () => {
       title: "Mission Control",
     });
   });
+
+  it("disambiguates duplicate open Workspace Captain tabs so they are easy to scan", () => {
+    const cap1: Session = {
+      id: "cap-1",
+      project_id: null,
+      title: "Workspace Captain",
+      agent_connection_id: null,
+      acp_session_id: null,
+      session_kind: "captain",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const cap2: Session = {
+      id: "cap-2",
+      project_id: null,
+      title: "Workspace Captain",
+      agent_connection_id: null,
+      acp_session_id: null,
+      session_kind: "captain",
+      created_at: "2026-01-01T00:01:00Z",
+      updated_at: "2026-01-01T00:01:00Z",
+    };
+
+    render(
+      <SessionTabBar
+        openSessions={[cap1, cap2]}
+        focusedSessionId="cap-1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Workspace Captain" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Workspace Captain #2" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Close tab Workspace Captain #2" }),
+    ).toBeInTheDocument();
+  });
 });

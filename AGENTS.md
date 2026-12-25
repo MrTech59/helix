@@ -13,10 +13,31 @@
 - **Rust test placement**:
   - Always place Rust tests in separate files under `tests/` (`crates/helix-core/tests/`, `crates/helix-server/tests/`, `src-tauri/tests/`).
   - Do **not** add `#[cfg(test)] mod tests` blocks inside main Rust source files.
+- **Visual QA for UI changes**:
+  - Whenever performing QA on frontend/UI changes, **always capture and visually inspect screenshots** (both dark and light themes where relevant) alongside running `npm test` and `npm run build` to verify layout, spacing, contrast, overflow, modal layering, and visual polish.
 - **Verification commands**:
-  - Frontend tests: `npm test`
+  - Targeted frontend test (fast iteration — prefer during development): `npx vitest run <path/to/file.test.tsx>`
+  - Full frontend test suite (~90s across 137+ jsdom files — run once before finishing): `npm test`
   - Frontend typecheck + build: `npm run build`
   - Rust workspace tests: `cargo test --workspace`
+
+## Running Locally & Visual QA
+- **Fast seeded UI preview (no Rust backend required)**:
+  1. Build the frontend bundle: `npm run build`
+  2. Start the seeded mock RPC + static server: `npm run qa:serve` (serves `dist/` on `http://127.0.0.1:4177` by default; override with `QA_PORT=<port>` or `--port <port>`). It auto-configures `localStorage` (`helix_remote_backends` / `helix_active_backend`) so the app boots immediately with realistic projects, Captain sessions, Active Workstreams, and First-Run Wizard state.
+  3. Open `http://127.0.0.1:4177` in `helix-browser` (or headless Chrome CDP) and capture + visually inspect screenshots via `read_file`.
+- **Frontend HMR dev server (UI-only edits)**: `npm run dev` (Vite dev server).
+- **Full web app with real Rust backend**: `npm run build` followed by `cargo run -p helix-server -- --static-dir dist --port 4177 --db <temp.db>`.
+- **Windows PowerShell 5.1 shell note**: Do not chain commands with `&&` or `||`; use `; if ($LASTEXITCODE -eq 0) { ... }` instead.
+
+## Key Frontend Entry Points
+- `src/App.tsx` (~6.4k lines): top-level shell, layout/mode switching (`uiMode`), modal mounting (`FirstRunWizardModal`, `SettingsModal`), sidebar/tab orchestration, and session lifecycle. For large diffs, prefer targeted `git diff -- <file>`.
+- `src/components/SessionView.tsx` (~11.6k lines): active chat surface, Captain header/empty state, Active Workstreams toggle, composer controls, telemetry bar, and side panels (`Internal Log`).
+- `src/components/TitleBar.tsx`: top window chrome, layout mode controls, and the `Simple | Advanced` segmented pill toggle.
+- `src/components/SimpleModeBar.tsx`: compact Captain thread switcher + Needs Attention / Inbox bar shown in Simple Mode.
+- `src/components/captain/CaptainWorkstreamsDrawer.tsx`: Active Workstreams card strip (uses `src/utils/stripMarkdown.ts` for 2-line previews).
+- `src/components/FirstRunWizardModal.tsx`: 3-step skippable onboarding wizard (portaled at `z-[60]`, reopenable from Settings).
+- `src/settings.ts`: persisted UI preferences (`uiMode`, `onboardingCompleted`, shortcuts, alerts) synced with `localStorage` and backend preferences.
 
 ## Key Conventions
 - **Tauri v2 `invoke` arguments**: Tauri v2 automatically converts Rust `snake_case` command parameter names to `camelCase` on the JS side (`projectId`, `sessionId`, `agentConnectionId`, `workingDir`, `configId`, etc.). Always match `camelCase` in `src/api.ts`.

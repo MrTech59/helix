@@ -63,6 +63,7 @@ import {
   Search,
   Send,
   Server,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Terminal,
@@ -117,6 +118,7 @@ import VoiceInputButton, {
 } from "./VoiceInputButton";
 import VoiceWaveform from "./VoiceWaveform";
 import ProviderQuotaBadge from "./ProviderQuotaBadge";
+import { getCaptainHeaderDisplay } from "../utils/captainTitle";
 import TeamworkDagGraph, {
   computeDagStages,
 } from "./teamwork/TeamworkDagGraph";
@@ -876,6 +878,13 @@ export default function SessionView({
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState(session.title);
   const isCaptainSession = session.session_kind === "captain";
+  const isSimpleMode = activeSettings.uiMode === "simple";
+  const [showSimpleAdvancedControls, setShowSimpleAdvancedControls] =
+    useState(false);
+  const showFullControls = !isSimpleMode || showSimpleAdvancedControls;
+  useEffect(() => {
+    setShowSimpleAdvancedControls(false);
+  }, [session.id, isSimpleMode]);
   const [captainLiveState, setCaptainLiveState] =
     useState<CaptainLiveState | null>(null);
   const [captainWorkstreams, setCaptainWorkstreams] = useState<
@@ -6986,27 +6995,61 @@ export default function SessionView({
             />
           ) : (
             <div className="group flex items-center gap-1 min-w-0">
-              {isCaptainSession && (
-                <span
-                  data-testid="session-captain-badge"
-                  title={
-                    session.project_id
-                      ? "Project-Scoped Captain"
-                      : "Workspace-Wide Captain"
-                  }
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-primary/15 text-primary text-[11px] font-semibold shrink-0 mr-1"
+              {isCaptainSession ? (() => {
+                const captainHeader = getCaptainHeaderDisplay(
+                  title,
+                  session.project_id,
+                  projectName,
+                );
+                return (
+                  <>
+                    <span
+                      data-testid="session-captain-badge"
+                      onDoubleClick={
+                        !captainHeader.showTitle
+                          ? () => setIsEditingTitle(true)
+                          : undefined
+                      }
+                      title={
+                        !captainHeader.showTitle
+                          ? `${session.project_id ? "Project-Scoped Captain" : "Workspace-Wide Captain"} — Double-click to rename`
+                          : session.project_id
+                            ? "Project-Scoped Captain"
+                            : "Workspace-Wide Captain"
+                      }
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-full bg-primary/15 text-primary text-[11px] font-semibold shrink-0",
+                        captainHeader.badgeLabel
+                          ? "px-2 py-0.5 mr-1"
+                          : "p-1 mr-0.5",
+                        !captainHeader.showTitle && "cursor-pointer",
+                      )}
+                    >
+                      <Compass className="h-3 w-3 shrink-0" />
+                      {captainHeader.badgeLabel && (
+                        <span>{captainHeader.badgeLabel}</span>
+                      )}
+                    </span>
+                    {captainHeader.showTitle && (
+                      <h2
+                        onDoubleClick={() => setIsEditingTitle(true)}
+                        className="font-semibold text-sm truncate cursor-pointer"
+                        title="Double-click to rename"
+                      >
+                        {captainHeader.displayTitle}
+                      </h2>
+                    )}
+                  </>
+                );
+              })() : (
+                <h2
+                  onDoubleClick={() => setIsEditingTitle(true)}
+                  className="font-semibold text-sm truncate cursor-pointer"
+                  title="Double-click to rename"
                 >
-                  <Compass className="h-3 w-3 shrink-0" />
-                  <span>{session.project_id ? "Captain" : "Workspace Captain"}</span>
-                </span>
+                  {title}
+                </h2>
               )}
-              <h2
-                onDoubleClick={() => setIsEditingTitle(true)}
-                className="font-semibold text-sm truncate cursor-pointer"
-                title="Double-click to rename"
-              >
-                {title}
-              </h2>
               <button
                 type="button"
                 aria-label="Rename chat"
@@ -7058,6 +7101,7 @@ export default function SessionView({
                   />
                 )}
               </button>
+              {showFullControls && (
               <button
                 type="button"
                 data-testid="captain-internal-log-toggle"
@@ -7081,9 +7125,10 @@ export default function SessionView({
                 <Terminal className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden sm:inline">Internal Log</span>
               </button>
+              )}
             </>
           )}
-          {effectiveWorkerNodeId && (
+          {showFullControls && effectiveWorkerNodeId && (
             <SessionWorkerPill
               session={session}
               workerNode={activeWorkerNode}
@@ -7117,7 +7162,7 @@ export default function SessionView({
               openRequestToken={workerPillOpenToken}
             />
           )}
-          {(() => {
+          {showFullControls && (() => {
             const isWorktreeSession = Boolean(
               session.worktree_path || session.worktree_branch,
             );
@@ -7148,6 +7193,7 @@ export default function SessionView({
               </span>
             );
           })()}
+          {showFullControls && (
           <SessionSourceControlChips
             sessionId={session.id}
             onOpenPullRequest={onOpenPullRequest}
@@ -7171,7 +7217,9 @@ export default function SessionView({
                 : undefined
             }
           />
-          {agentConnections.find((a) => a.id === selectedAgentId)?.transport ===
+          )}
+          {showFullControls &&
+            agentConnections.find((a) => a.id === selectedAgentId)?.transport ===
             "devin-cloud" && (
             <DevinSessionControls
               sessionId={session.id}
@@ -7185,7 +7233,30 @@ export default function SessionView({
               }}
             />
           )}
-          {isNarrowPane || isMobileViewport ? (
+          {isSimpleMode && (
+            <Button
+              type="button"
+              variant={showSimpleAdvancedControls ? "secondary" : "ghost"}
+              size="icon"
+              data-testid="simple-expand-controls-toggle"
+              aria-label={
+                showSimpleAdvancedControls
+                  ? "Hide advanced controls"
+                  : "Show advanced controls"
+              }
+              aria-expanded={showSimpleAdvancedControls}
+              title={
+                showSimpleAdvancedControls
+                  ? "Hide advanced controls"
+                  : "Show Internal Log, branch & worker controls"
+              }
+              onClick={() => setShowSimpleAdvancedControls((v) => !v)}
+              className="h-7 w-7 text-muted-foreground hover:text-foreground shrink-0"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+            </Button>
+          )}
+          {showFullControls && (isNarrowPane || isMobileViewport ? (
             <div ref={headerOverflowRef} className="relative">
               <Button
                 type="button"
@@ -7432,7 +7503,7 @@ export default function SessionView({
                 )}
               </Button>
             </>
-          )}
+          ))}
           {!compact && (onExpandTile || onClose) && (
             <span
               className="h-4 w-px bg-border/70 mx-0.5 shrink-0"
@@ -7949,6 +8020,62 @@ export default function SessionView({
                   });
                 })()}
               </div>
+            </div>
+          ) : isCaptainSession ? (
+            <div
+              data-testid="captain-empty-state"
+              className={cn(
+                "flex flex-col items-center gap-3.5 px-6 text-center max-w-xl mx-auto",
+                isCenteredEmptyChat ? "mt-0 pb-1" : "mt-8",
+              )}
+            >
+              <div className="flex flex-col items-center gap-2">
+                <div className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-primary/15 text-primary border border-primary/20">
+                  <Compass className="h-4 w-4" />
+                </div>
+                <p className="text-sm font-medium text-foreground/90 max-w-md leading-relaxed">
+                  {session.project_id ? (
+                    <>
+                      Your coordinator for{" "}
+                      <code className="px-1.5 py-0.5 rounded bg-muted text-foreground font-mono text-[13px]">
+                        {projectName || "this project"}
+                      </code>
+                      . I can plan changes, run parallel branches, and monitor
+                      sub-tasks for you.
+                    </>
+                  ) : (
+                    "Your workspace coordinator. Ask me to plan, split work across projects, and spin up parallel agents."
+                  )}
+                </p>
+              </div>
+              {!compact && !hasComposerDraft && (
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  {[
+                    "Run parallel bugfixes",
+                    "Check what needs my attention",
+                    "Plan a feature & split into tasks",
+                    "Review open PRs & CI",
+                  ].map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      onClick={() => {
+                        setInput(prompt);
+                        composerInputRef.current?.focus();
+                      }}
+                      className="px-2.5 py-1 rounded-full border border-border/70 bg-card/50 hover:bg-accent/60 hover:border-primary/35 text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {!compact && (
+                <p className="text-[11px] text-muted-foreground/75 italic">
+                  I&apos;ll spawn isolated workstreams (each on its own branch)
+                  and report back here.
+                </p>
+              )}
             </div>
           ) : (
             <div
@@ -10077,7 +10204,8 @@ export default function SessionView({
             send();
           }}
         >
-          {effectiveWorkerNodeId &&
+          {showFullControls &&
+            effectiveWorkerNodeId &&
             !isInactiveTile &&
             !isMobileCompactComposer && (
               <div
@@ -10127,7 +10255,8 @@ export default function SessionView({
                 </span>
               </div>
             )}
-          {messages.length === 0 &&
+          {showFullControls &&
+            messages.length === 0 &&
             !isInactiveTile &&
             !isMobileCompactComposer &&
             onChangeSessionProject &&
@@ -10604,7 +10733,7 @@ export default function SessionView({
                 <Paperclip className="h-3.5 w-3.5" />
               </button>
 
-            {(() => {
+            {showFullControls && (() => {
               const validIds = new Set(mcpServers.map((s) => s.id));
               const effectiveMcpIds =
                 sessionMcpOverride !== null
@@ -10728,6 +10857,7 @@ export default function SessionView({
               );
             })()}
 
+            {showFullControls && (
             <TeamworkComposerControl
               enabled={teamworkEnabled}
               onToggleEnabled={(next) => {
@@ -10796,6 +10926,7 @@ export default function SessionView({
                 setShowTeamworkSetup(true);
               }}
             />
+            )}
             </div>
 
             <div className="flex items-center gap-1.5 ml-auto">
@@ -10894,6 +11025,37 @@ export default function SessionView({
                   setShowAgents(true);
                 }
               }}
+              telemetryTooltip={
+                isSimpleMode
+                  ? (() => {
+                      const hasStats =
+                        sessionStats.turns > 0 ||
+                        sessionStats.steps > 0 ||
+                        sessionStats.totalTokens > 0 ||
+                        sessionStats.contextSize !== null;
+                      if (!hasStats) return null;
+                      const derived = computeDerivedStats(sessionStats);
+                      const parts: string[] = [];
+                      if (sessionStats.turns > 0 || sessionStats.steps > 0) {
+                        parts.push(
+                          `${sessionStats.turns} ${sessionStats.turns === 1 ? "turn" : "turns"} ${sessionStats.steps} ${sessionStats.steps === 1 ? "step" : "steps"}`,
+                        );
+                      }
+                      if (sessionStats.totalTokens > 0) {
+                        parts.push(
+                          `${formatCompactTokens(sessionStats.totalTokens)} tok`,
+                        );
+                      }
+                      if (derived.cacheHitPercent !== null) {
+                        parts.push(`Cache hit ${derived.cacheHitPercent}%`);
+                      }
+                      if (derived.contextPercent !== null) {
+                        parts.push(`Context ${derived.contextPercent}%`);
+                      }
+                      return parts.length > 0 ? parts.join(" · ") : null;
+                    })()
+                  : undefined
+              }
             />
 
             {voiceSupported && (
@@ -11002,7 +11164,7 @@ export default function SessionView({
         </>
         )}
 
-        {!isInactiveTile && !isMobileCompactComposer && (() => {
+        {!isSimpleMode && !isInactiveTile && !isMobileCompactComposer && (() => {
               const hasDevinInsights =
                 typeof devinSessionInfo?.acusConsumed === "number" ||
                 Boolean(devinSessionInfo?.sessionSize);
@@ -11017,7 +11179,10 @@ export default function SessionView({
               const turnsLabel = `${sessionStats.turns} ${sessionStats.turns === 1 ? "turn" : "turns"}`;
               const stepsLabel = `${sessionStats.steps} ${sessionStats.steps === 1 ? "step" : "steps"}`;
               return (
-                <div className="w-full flex flex-wrap items-center justify-between sm:justify-start gap-x-2.5 gap-y-0.5 sm:gap-3 px-1.5 pt-1.5 text-[10px] sm:text-[11px] text-muted-foreground empty:hidden">
+                <div
+                  data-testid="session-telemetry-bar"
+                  className="w-full flex flex-wrap items-center justify-between sm:justify-start gap-x-2.5 gap-y-0.5 sm:gap-3 px-1.5 pt-1.5 text-[10px] sm:text-[11px] text-muted-foreground empty:hidden"
+                >
                   {hasStats && (
                   <div className="relative">
                     <button

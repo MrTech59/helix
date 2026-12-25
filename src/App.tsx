@@ -2,6 +2,7 @@ import { startTransition, useCallback, useEffect, useRef, useState } from "react
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
+  ArrowLeft,
   Bot,
   Download,
   GripVertical,
@@ -105,6 +106,7 @@ import {
   type AppShellControlContext,
   type SessionControlHandle,
 } from "./appControl";
+import { getNextCaptainTitle } from "./utils/captainTitle";
 import {
   DEFAULT_APPEARANCE,
   applyThemeToDocument,
@@ -195,8 +197,12 @@ import { clearSessionSidePanelState } from "./utils/sessionSidePanelState";
 import { playSoundAlert, type SoundAlertEvent } from "./utils/soundAlerts";
 import { showSessionNotification } from "./utils/desktopNotifications";
 import SettingsModal, { type SettingsTab } from "./components/SettingsModal";
+import FirstRunWizardModal, {
+  type FirstRunWizardCompletePayload,
+} from "./components/FirstRunWizardModal";
 import UsageReportModal from "./components/UsageReportModal";
 import TitleBar, { type LayoutMode } from "./components/TitleBar";
+import SimpleModeBar from "./components/SimpleModeBar";
 import { usePwaInstallPrompt } from "./pwa";
 import { checkForAppUpdate, type UpdateInfo } from "./updater";
 import {
@@ -214,6 +220,7 @@ import {
   savePinnedSessionsToStorage,
   saveSettings,
   type AppSettings,
+  type UiMode,
   type WorkspaceShortcuts,
 } from "./settings";
 import { Button } from "./components/ui/button";
@@ -414,6 +421,12 @@ function App() {
   const [updateProgress, setUpdateProgress] = useState<number | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [uiPreferencesHydrated, setUiPreferencesHydrated] = useState(false);
+  const [manualOnboardingOpen, setManualOnboardingOpen] = useState(false);
+  const isSimpleMode = settings.uiMode === "simple";
+  const [simpleOverlaySession, setSimpleOverlaySession] =
+    useState<Session | null>(null);
+  const [simpleShowInbox, setSimpleShowInbox] = useState(false);
   const [isMobile, setIsMobile] = useState<boolean>(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
       return false;
@@ -842,6 +855,7 @@ function App() {
 
     if (typeof getUiPreferences !== "function") {
       fallbackCustomThemesOnly();
+      setUiPreferencesHydrated(true);
       return () => {
         cancelled = true;
       };
@@ -918,6 +932,11 @@ function App() {
       .catch(() => {
         if (!cancelled) {
           fallbackCustomThemesOnly();
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setUiPreferencesHydrated(true);
         }
       });
 
@@ -1890,7 +1909,23 @@ function App() {
       }
       if (!hasRestoredWorkspaceRef.current) {
         hasRestoredWorkspaceRef.current = true;
-        if (rememberOpenSessionsRef.current) {
+        if (settingsRef.current.uiMode === "simple") {
+          const existingWorkspaceCaptain =
+            standaloneList.find((s) => s.session_kind === "captain") ??
+            Object.values(projectSessionMap)
+              .flat()
+              .find((s) => s.session_kind === "captain") ??
+            null;
+          setShowMissionControl(false);
+          setShowInbox(false);
+          if (existingWorkspaceCaptain) {
+            setOpenSessions([existingWorkspaceCaptain]);
+            setFocusedSessionId(existingWorkspaceCaptain.id);
+            setSelectedProjectId(existingWorkspaceCaptain.project_id);
+          } else {
+            void handleCreateCaptainSession(null);
+          }
+        } else if (rememberOpenSessionsRef.current) {
           const saved = loadPersistedWorkspace(activeBackendId);
           if (saved) {
             const sessionMap = new Map<string, Session>();
@@ -2600,6 +2635,154 @@ function App() {
   };
   openSessionRef.current = openSession;
 
+  const handleOpenSessionInSimpleOverlay = async (
+    sessionId: string,
+    hintProjectId?: string | null,
+  ) => {
+    const existing = allSessions.find((s) => s.id === sessionId);
+    let target: Session | undefined = existing;
+    if (!target) {
+      try {
+        if (hintProjectId) {
+          const list = await listSessionsForProject(hintProjectId);
+          target = list.find((s) => s.id === sessionId);
+          if (target) {
+            setSessionsByProject((prev) => ({
+              ...prev,
+              [hintProjectId]: list,
+            }));
+          }
+        }
+        if (!target) {
+          const standalone = await listStandaloneSessions();
+          target = standalone.find((s) => s.id === sessionId);
+          if (target) {
+            setStandaloneSessions(standalone);
+          }
+        }
+        if (!target && typeof getSession === "function") {
+          target = (await getSession(sessionId)) ?? undefined;
+        }
+      } catch {
+        // Ignore transient fetch errors
+      }
+    }
+    if (!target) return;
+    if (target.session_kind === "captain") {
+      setSimpleOverlaySession(null);
+      setSimpleShowInbox(false);
+      openSession(target, "focus");
+      return;
+    }
+    setSimpleOverlaySession(target);
+  };
+
+  const handleChangeUiMode = (nextMode: UiMode) => {
+    commitSettings((prev) => ({ ...prev, uiMode: nextMode }));
+    setSimpleOverlaySession(null);
+    setSimpleShowInbox(false);
+    if (nextMode === "simple") {
+      setShowMissionControl(false);
+      setShowInbox(false);
+      setFocusedProjectTabId(null);
+      setFocusedPrTabId(null);
+      setFocusedIssueTabId(null);
+      const currentFocused = openSessions.find(
+        (s) => s.id === focusedSessionId,
+      );
+      if (currentFocused?.session_kind === "captain") {
+        return;
+      }
+      const existingWorkspaceCaptain =
+        allSessions.find((s) => s.session_kind === "captain" && !s.project_id) ??
+        allSessions.find((s) => s.session_kind === "captain") ??
+        null;
+      if (existingWorkspaceCaptain) {
+        openSession(existingWorkspaceCaptain, "focus");
+      } else {
+        void handleCreateCaptainSession(null);
+      }
+    }
+  };
+
+  const handleOnboardingSkip = () => {
+    setManualOnboardingOpen(false);
+    commitSettings((prev) => ({ ...prev, onboardingCompleted: true }));
+  };
+
+  const handleCreateProjectFromWizard = async (payload: {
+    name: string;
+    workingDir: string;
+    defaultAgentConnectionId: string | null;
+  }): Promise<Project> => {
+    const created = await createProject(
+      payload.name,
+      "",
+      "",
+      payload.workingDir,
+    );
+    if (payload.defaultAgentConnectionId) {
+      await updateProject(
+        created.id,
+        payload.name,
+        "",
+        "",
+        payload.workingDir,
+        payload.defaultAgentConnectionId,
+        "{}",
+        "ask",
+      ).catch(() => {});
+    }
+    await loadProjects();
+    return created;
+  };
+
+  const handleOnboardingComplete = (payload: FirstRunWizardCompletePayload) => {
+    setManualOnboardingOpen(false);
+    commitSettings((prev) => ({
+      ...prev,
+      onboardingCompleted: true,
+      uiMode: payload.uiMode,
+    }));
+    setSimpleOverlaySession(null);
+    setSimpleShowInbox(false);
+    void listAgentConnections()
+      .then(setAgentConnections)
+      .catch(() => {});
+
+    if (payload.uiMode === "simple" || payload.forceWorkspaceCaptain) {
+      setShowMissionControl(false);
+      setShowInbox(false);
+      setFocusedProjectTabId(null);
+      setFocusedPrTabId(null);
+      setFocusedIssueTabId(null);
+      const existingWorkspaceCaptain =
+        allSessions.find((s) => s.session_kind === "captain" && !s.project_id) ??
+        allSessions.find((s) => s.session_kind === "captain") ??
+        null;
+      if (existingWorkspaceCaptain) {
+        openSession(existingWorkspaceCaptain, "focus");
+      } else {
+        void handleCreateCaptainSession(null);
+      }
+    } else {
+      setOpenMissionControlTab(true);
+      setShowMissionControl(true);
+      setShowInbox(false);
+      setFocusedProjectTabId(null);
+      setFocusedPrTabId(null);
+      setFocusedIssueTabId(null);
+      if (payload.createdProject) {
+        setSelectedProjectId(payload.createdProject.id);
+      }
+    }
+  };
+
+  const showOnboardingWizard =
+    !needsWebPairing &&
+    (manualOnboardingOpen ||
+      (uiPreferencesHydrated && !settings.onboardingCompleted));
+
   const handleOpenSessionById = async (
     sessionId: string,
     hintProjectId?: string | null,
@@ -2808,7 +2991,20 @@ function App() {
         const proj = projectId
           ? projects.find((p) => p.id === projectId)
           : undefined;
-        const title = proj ? `Captain · ${proj.name}` : "Workspace Captain";
+        const baseTitle = proj ? `Captain · ${proj.name}` : "Workspace Captain";
+        const existingScopeSessions = projectId
+          ? [...openSessions, ...(sessionsByProject[projectId] ?? [])]
+          : [...openSessions, ...standaloneSessions];
+        const title = getNextCaptainTitle(
+          baseTitle,
+          existingScopeSessions
+            .filter(
+              (s) =>
+                s.session_kind === "captain" &&
+                (s.project_id ?? null) === projectId,
+            )
+            .map((s) => s.title),
+        );
         const created = await createSession(
           projectId,
           title,
@@ -3495,9 +3691,16 @@ function App() {
 
   const visibleSessions: Session[] = (() => {
     if (openSessions.length === 0) return [];
-    if (isMobile || layoutMode === "single") {
+    if (isSimpleMode || isMobile || layoutMode === "single") {
       const focused = openSessions.find((s) => s.id === focusedSessionId);
-      return focused ? [focused] : [];
+      if (focused) return [focused];
+      if (isSimpleMode) {
+        const fallbackCaptain = openSessions.find(
+          (s) => s.session_kind === "captain",
+        );
+        return fallbackCaptain ? [fallbackCaptain] : [];
+      }
+      return [];
     }
     if (layoutMode === "split" && splitPair) {
       const parent = openSessions.find((s) => s.id === splitPair.parentId);
@@ -4885,6 +5088,8 @@ function App() {
     <div className="fixed inset-0 flex flex-col h-dvh w-full overflow-hidden bg-background helix-glass-canvas text-foreground pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
       <AppTooltipLayer />
       <TitleBar
+        uiMode={settings.uiMode}
+        onChangeUiMode={handleChangeUiMode}
         layoutMode={layoutMode}
         onChangeLayoutMode={handleChangeLayoutMode}
         sidebarOpen={sidebarOpen}
@@ -5005,7 +5210,7 @@ function App() {
         </div>
       )}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
-        {sidebarPresence.shouldRender &&
+        {!isSimpleMode && sidebarPresence.shouldRender &&
           (isMobile ? (
             <div
               aria-hidden={!sidebarOpen || undefined}
@@ -5084,8 +5289,44 @@ function App() {
             </>
           ))}
 
-      <div className="flex-1 flex flex-col min-w-0 min-h-0 h-full overflow-hidden">
-        {(openMissionControlTab ||
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 h-full overflow-hidden relative">
+        {isSimpleMode && (
+          <SimpleModeBar
+            captainSessions={[...allSessions]
+              .filter((s) => s.session_kind === "captain")
+              .sort((a, b) =>
+                (b.updated_at || "").localeCompare(a.updated_at || ""),
+              )}
+            activeCaptainSessionId={focusedSessionId}
+            projects={projects}
+            runningSessionIds={
+              new Set(
+                Object.entries(sessionActivity)
+                  .filter(([, a]) => a.isLoading)
+                  .map(([id]) => id),
+              )
+            }
+            inboxBadgeCount={inboxBadgeCount}
+            showingInbox={simpleShowInbox}
+            isCreatingSession={isCreatingSession}
+            onSelectCaptainSession={(sess) => {
+              setSimpleShowInbox(false);
+              setSimpleOverlaySession(null);
+              openSession(sess, "focus");
+            }}
+            onNewCaptainSession={() => {
+              setSimpleShowInbox(false);
+              setSimpleOverlaySession(null);
+              void handleCreateCaptainSession(null);
+            }}
+            onToggleInbox={() => {
+              setSimpleOverlaySession(null);
+              setSimpleShowInbox((v) => !v);
+            }}
+          />
+        )}
+        {!isSimpleMode &&
+          (openMissionControlTab ||
           openInboxTab ||
           openPrTabs.length > 0 ||
           openIssueTabs.length > 0 ||
@@ -5178,8 +5419,36 @@ function App() {
           />
         )}
 
-        <main className="flex-1 min-h-0 overflow-hidden">
-          {showInbox ? (
+        <main className="flex-1 min-h-0 overflow-hidden relative">
+          {isSimpleMode && simpleShowInbox ? (
+            <div className="h-full flex flex-col min-h-0">
+              <div className="px-3 py-2 border-b border-border/60 bg-muted/20 flex items-center justify-between gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="simple-inbox-back"
+                  onClick={() => setSimpleShowInbox(false)}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground hover:text-primary transition-colors cursor-pointer"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>Back to Captain</span>
+                </button>
+                <span className="text-xs text-muted-foreground">Inbox</span>
+              </div>
+              <div className="flex-1 min-h-0 overflow-hidden">
+                <UnifiedInboxView
+                  key={activeBackendId}
+                  projects={projects}
+                  sessions={allSessions}
+                  initialSummary={inboxSummary}
+                  onOpenSession={(sid, pid) =>
+                    void handleOpenSessionInSimpleOverlay(sid, pid)
+                  }
+                  onOpenMissionControlTaskQueue={openMissionControlTaskQueue}
+                  onInboxSummaryChange={setInboxSummary}
+                />
+              </div>
+            </div>
+          ) : showInbox ? (
             <UnifiedInboxView
               key={activeBackendId}
               projects={projects}
@@ -5517,7 +5786,12 @@ function App() {
                         : 0
                     }
                     onOpenSession={(sid) =>
-                      void handleOpenSessionById(sid, sess.project_id)
+                      isSimpleMode
+                        ? void handleOpenSessionInSimpleOverlay(
+                            sid,
+                            sess.project_id,
+                          )
+                        : void handleOpenSessionById(sid, sess.project_id)
                     }
                     onOpenUsageReport={() => setShowUsageReport(true)}
                     onOpenPullRequest={
@@ -5948,6 +6222,70 @@ function App() {
               />
             );
           })()}
+          {isSimpleMode && simpleOverlaySession && (
+            <div
+              data-testid="simple-workstream-drawer"
+              className="absolute inset-0 z-30 flex justify-end"
+            >
+              <button
+                type="button"
+                data-testid="simple-workstream-backdrop"
+                aria-label="Back to Captain"
+                onClick={() => setSimpleOverlaySession(null)}
+                className="flex-1 bg-black/35 backdrop-blur-[1px] cursor-default"
+              />
+              <div className="relative w-full max-w-3xl h-full bg-background border-l border-border shadow-2xl flex flex-col min-w-0">
+                <div className="px-3 py-2 border-b border-border/70 bg-muted/25 flex items-center justify-between gap-2 shrink-0">
+                  <button
+                    type="button"
+                    data-testid="simple-workstream-back"
+                    onClick={() => setSimpleOverlaySession(null)}
+                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-accent text-xs font-medium text-foreground transition-colors cursor-pointer"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    <span>Back to Captain</span>
+                  </button>
+                  <span className="text-xs text-muted-foreground truncate">
+                    {simpleOverlaySession.title}
+                  </span>
+                </div>
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  <SessionView
+                    key={`simple-overlay-${simpleOverlaySession.id}`}
+                    session={simpleOverlaySession}
+                    projects={projects}
+                    projectName={
+                      simpleOverlaySession.project_id
+                        ? projects.find(
+                            (p) => p.id === simpleOverlaySession.project_id,
+                          )?.name
+                        : undefined
+                    }
+                    onSessionUpdated={(updated) => {
+                      handleSessionUpdated(updated);
+                      if (updated.id === simpleOverlaySession.id) {
+                        setSimpleOverlaySession(updated);
+                      }
+                    }}
+                    onOpenSession={(sid) =>
+                      void handleOpenSessionInSimpleOverlay(
+                        sid,
+                        simpleOverlaySession.project_id,
+                      )
+                    }
+                    onOpenAgents={() => openSettings("agents")}
+                    onOpenUsageReport={() => setShowUsageReport(true)}
+                    settings={settings}
+                    onUpdateSettings={(patch) =>
+                      commitSettings((prev) => ({ ...prev, ...patch }))
+                    }
+                    isFocused={true}
+                    isVisible={true}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
         </main>
       </div>
       </div>
@@ -6053,6 +6391,10 @@ function App() {
               .then((s) => openSession(s, "focus"))
               .catch(() => {});
           }}
+          onOpenOnboardingWizard={() => {
+            setShowSettings(false);
+            setManualOnboardingOpen(true);
+          }}
           availableUpdate={availableUpdate}
           isInstallingUpdate={isInstallingUpdate}
           updateProgress={updateProgress}
@@ -6063,6 +6405,21 @@ function App() {
             setUpdateBannerDismissed(false);
           }}
           onClose={() => setShowSettings(false)}
+        />
+      )}
+
+      {showOnboardingWizard && (
+        <FirstRunWizardModal
+          initialUiMode={settings.onboardingCompleted ? settings.uiMode : "simple"}
+          existingAgents={agentConnections}
+          onAgentsChanged={() => {
+            listAgentConnections()
+              .then(setAgentConnections)
+              .catch(() => {});
+          }}
+          onCreateProject={handleCreateProjectFromWizard}
+          onComplete={handleOnboardingComplete}
+          onSkip={handleOnboardingSkip}
         />
       )}
 

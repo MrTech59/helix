@@ -182,6 +182,7 @@ interface SettingsModalProps {
   onDeleteCustomTheme?: (id: CustomThemeId) => void;
   onOpenMemoryExplorer?: () => void;
   onOpenSession?: (sessionId: string) => void;
+  onOpenOnboardingWizard?: () => void;
   availableUpdate?: UpdateInfo | null;
   isInstallingUpdate?: boolean;
   updateProgress?: number | null;
@@ -302,6 +303,7 @@ export default function SettingsModal({
   onDeleteCustomTheme,
   onOpenMemoryExplorer,
   onOpenSession,
+  onOpenOnboardingWizard,
   availableUpdate = null,
   isInstallingUpdate = false,
   updateProgress = null,
@@ -1049,6 +1051,29 @@ export default function SettingsModal({
                         Customize Prompt
                       </Button>
                     </div>
+
+                    {onOpenOnboardingWizard && (
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-sm font-medium text-foreground">
+                            First-run setup wizard
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            Re-run the 3-step setup to connect ACP agents, switch between Simple and Advanced Mode, or add a project.
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid="reopen-onboarding-wizard-button"
+                          onClick={onOpenOnboardingWizard}
+                        >
+                          <Sparkles className="h-3.5 w-3.5 mr-1.5" />
+                          Launch Setup Wizard
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 </div>
 

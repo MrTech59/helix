@@ -118,6 +118,10 @@ vi.mock("./api", () => ({
   startTeamworkRun: vi.fn(),
   listTeamworkRunsForSession: vi.fn().mockResolvedValue([]),
   getTeamworkRunSnapshot: vi.fn(),
+  getCaptainLiveState: vi.fn().mockResolvedValue(null),
+  listCaptainWorkstreams: vi.fn().mockResolvedValue([]),
+  cancelCaptainWorkstream: vi.fn().mockResolvedValue(undefined),
+  listCaptainInternalMessages: vi.fn().mockResolvedValue([]),
   approveTeamworkRun: vi.fn(),
   resumeTeamworkRun: vi.fn(),
   cancelTeamworkRun: vi.fn(),
@@ -302,6 +306,12 @@ vi.mock("./api", () => ({
   deleteAgentConnection: vi.fn(),
   setDefaultAgentConnection: vi.fn(),
   detectAgentExecutable: vi.fn(),
+  detectInstalledAgents: vi.fn().mockResolvedValue([]),
+  bulkCreateAgentConnections: vi.fn().mockResolvedValue([]),
+  listAgentAuthMethods: vi.fn().mockResolvedValue([]),
+  startAgentAuth: vi.fn(),
+  submitAgentAuthResponse: vi.fn(),
+  cancelAgentAuth: vi.fn().mockResolvedValue(undefined),
   pickExecutableFile: vi.fn(),
   testAgentConnection: vi.fn(),
   checkSessionAgentAuth: vi.fn(),
@@ -327,7 +337,10 @@ describe("App", () => {
     latestTabBarProps = null;
     latestCommandPaletteProps = null;
     localStorage.removeItem("helix_open_workspace_local");
-    localStorage.removeItem("helix_settings");
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({ ...DEFAULT_SETTINGS, onboardingCompleted: true }),
+    );
     localStorage.removeItem(APPEARANCE_STORAGE_KEY);
     localStorage.removeItem(LEGACY_THEME_STORAGE_KEY);
     localStorage.removeItem(CUSTOM_THEMES_STORAGE_KEY);
@@ -3967,6 +3980,7 @@ describe("App", () => {
   });
 
   it("updates live on ui-preferences-updated events without echoing back to SQLite", async () => {
+    localStorage.removeItem(SETTINGS_STORAGE_KEY);
     const listeners = new Map<string, (event: { payload: unknown }) => void>();
     vi.mocked(listen).mockImplementation(async (eventName, cb) => {
       listeners.set(eventName, cb as (event: { payload: unknown }) => void);
@@ -5055,6 +5069,153 @@ describe("App", () => {
     });
     expect(
       screen.getByRole("button", { name: "Toggle Keep Project" }),
+    ).toBeInTheDocument();
+  });
+
+  it("switches cleanly between Advanced Mode and Simple Mode over shared state", async () => {
+    const user = userEvent.setup();
+    const workspaceCaptain: Session = {
+      id: "cap-ws-1",
+      project_id: null,
+      title: "Workspace Captain",
+      agent_connection_id: null,
+      acp_session_id: null,
+      session_kind: "captain",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:05:00Z",
+    };
+
+    vi.mocked(api.listProjects).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([workspaceCaptain]);
+
+    render(<App />);
+
+    // Starts in Advanced Mode: sidebar toggle and tab bar are present, SimpleModeBar is absent
+    expect(
+      await screen.findByRole("button", { name: "Toggle sidebar" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("simple-mode-bar")).not.toBeInTheDocument();
+
+    // Switch to Simple Mode from the top-bar segmented pill
+    await user.click(screen.getByTestId("ui-mode-simple"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("simple-mode-bar")).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByRole("button", { name: "Toggle sidebar" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("simple-captain-switcher")).toHaveTextContent(
+      "Workspace Captain",
+    );
+
+    // Open Inbox in Simple Mode and return to Captain in one click
+    await user.click(screen.getByTestId("simple-needs-attention-btn"));
+    expect(await screen.findByTestId("simple-inbox-back")).toBeInTheDocument();
+    await user.click(screen.getByTestId("simple-inbox-back"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("simple-inbox-back")).not.toBeInTheDocument();
+    });
+
+    // Switch back to Advanced Mode
+    await user.click(screen.getByTestId("ui-mode-advanced"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("simple-mode-bar")).not.toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("button", { name: "Toggle sidebar" }),
+    ).toBeInTheDocument();
+  });
+
+  it("auto-launches FirstRunWizardModal when onboardingCompleted is false and persists skip", async () => {
+    const user = userEvent.setup();
+    localStorage.removeItem(SETTINGS_STORAGE_KEY);
+
+    render(<App />);
+
+    expect(
+      await screen.findByTestId("first-run-wizard-modal"),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("wizard-skip-button"));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("first-run-wizard-modal"),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) || "{}"),
+    ).toMatchObject({ onboardingCompleted: true });
+  });
+
+  it("completes FirstRunWizardModal in Simple Mode, persists settings, and lands in Workspace Captain", async () => {
+    const user = userEvent.setup();
+    localStorage.removeItem(SETTINGS_STORAGE_KEY);
+
+    const workspaceCaptain: Session = {
+      id: "cap-wizard-1",
+      project_id: null,
+      title: "Workspace Captain",
+      agent_connection_id: null,
+      acp_session_id: null,
+      session_kind: "captain",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([workspaceCaptain]);
+
+    render(<App />);
+
+    await screen.findByTestId("first-run-wizard-modal");
+
+    // Step 1 -> Step 2
+    await user.click(screen.getByTestId("wizard-next-button"));
+    await screen.findByTestId("wizard-step-2");
+    expect(screen.getByTestId("wizard-mode-simple")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // Step 2 -> Step 3
+    await user.click(screen.getByTestId("wizard-next-button"));
+    await screen.findByTestId("wizard-step-3");
+
+    // Skip project and start in Workspace Captain
+    await user.click(screen.getByTestId("wizard-skip-project"));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("first-run-wizard-modal"),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) || "{}"),
+    ).toMatchObject({
+      onboardingCompleted: true,
+      uiMode: "simple",
+    });
+    expect(await screen.findByTestId("simple-mode-bar")).toBeInTheDocument();
+    expect(screen.getByTestId("simple-captain-switcher")).toHaveTextContent(
+      "Workspace Captain",
+    );
+  });
+
+  it("allows reopening the First-Run Setup Wizard from Settings", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Open Settings from sidebar button
+    const settingsBtn = await screen.findByRole("button", { name: "Settings" });
+    await user.click(settingsBtn);
+
+    const launchWizardBtn = await screen.findByTestId(
+      "reopen-onboarding-wizard-button",
+    );
+    await user.click(launchWizardBtn);
+
+    expect(
+      await screen.findByTestId("first-run-wizard-modal"),
     ).toBeInTheDocument();
   });
 });

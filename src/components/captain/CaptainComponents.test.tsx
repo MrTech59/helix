@@ -230,6 +230,29 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(onOpenSession).toHaveBeenNthCalledWith(2, "ws-1");
     expect(onParentPaneClick).not.toHaveBeenCalled();
   });
+
+  it("strips markdown syntax from 2-line workstream message previews", () => {
+    const markdownWorkstream: CaptainWorkstreamSummary = {
+      ...sampleWorkstreams[0],
+      sessionId: "ws-md",
+      title: "Review PR #59",
+      lastMessagePreview:
+        "## Verdict: **Ready to Approve** *(pending Frontend CI green)* Commit `b081573`",
+    };
+
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={[markdownWorkstream]}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByText(
+        "Verdict: Ready to Approve (pending Frontend CI green) Commit b081573",
+      ),
+    ).toBeTruthy();
+  });
 });
 
 describe("CaptainInternalLogPanel", () => {

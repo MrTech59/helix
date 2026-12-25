@@ -388,4 +388,68 @@ describe("TitleBar", () => {
       ).toBeInTheDocument();
     });
   });
+
+  it("renders Simple | Advanced segmented toggle and hides sidebar/tile controls in Simple Mode", async () => {
+    const user = userEvent.setup();
+    const onChangeUiMode = vi.fn();
+    const onToggleSidebar = vi.fn();
+    const onChangeLayoutMode = vi.fn();
+
+    const { rerender } = render(
+      <TitleBar
+        uiMode="advanced"
+        onChangeUiMode={onChangeUiMode}
+        layoutMode="single"
+        onChangeLayoutMode={onChangeLayoutMode}
+        onToggleSidebar={onToggleSidebar}
+      />,
+    );
+
+    expect(screen.getByTestId("ui-mode-toggle")).toBeInTheDocument();
+    expect(screen.getByTestId("ui-mode-advanced")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("ui-mode-simple")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(
+      screen.getByRole("button", { name: "Toggle sidebar" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Split view" }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("ui-mode-simple"));
+    expect(onChangeUiMode).toHaveBeenCalledWith("simple");
+
+    rerender(
+      <TitleBar
+        uiMode="simple"
+        onChangeUiMode={onChangeUiMode}
+        layoutMode="single"
+        onChangeLayoutMode={onChangeLayoutMode}
+        onToggleSidebar={onToggleSidebar}
+      />,
+    );
+
+    expect(screen.getByTestId("ui-mode-simple")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("ui-mode-advanced")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(
+      screen.queryByRole("button", { name: "Toggle sidebar" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Split view" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("ui-mode-advanced"));
+    expect(onChangeUiMode).toHaveBeenCalledWith("advanced");
+  });
 });

@@ -30,11 +30,14 @@ import { formatShortcut } from "../utils/platform";
 import { useWindowMaximized } from "../utils/useWindowMaximized";
 import { Button } from "./ui/button";
 import { WindowMaximizeIcon } from "./WindowMaximizeIcon";
+import type { UiMode } from "../settings";
 
 export type LayoutMode = "single" | "split" | "grid";
 
 interface TitleBarProps {
   showWorkspaceControls?: boolean;
+  uiMode?: UiMode;
+  onChangeUiMode?: (mode: UiMode) => void;
   layoutMode?: LayoutMode;
   onChangeLayoutMode?: (mode: LayoutMode) => void;
   sidebarOpen?: boolean;
@@ -88,6 +91,8 @@ function SidebarToggleIcon({ open }: { open: boolean }) {
 
 export default function TitleBar({
   showWorkspaceControls = true,
+  uiMode = "advanced",
+  onChangeUiMode,
   layoutMode = "single",
   onChangeLayoutMode,
   sidebarOpen = false,
@@ -430,7 +435,7 @@ export default function TitleBar({
           )}
         </div>
 
-        {showWorkspaceControls && onToggleSidebar && (
+        {showWorkspaceControls && onToggleSidebar && uiMode !== "simple" && (
           <Button
             variant="ghost"
             size="icon"
@@ -503,7 +508,44 @@ export default function TitleBar({
             </span>
           </button>
         )}
-        {showWorkspaceControls && onChangeLayoutMode && (
+        {showWorkspaceControls && onChangeUiMode && (
+          <div
+            role="group"
+            aria-label="Workspace mode"
+            data-testid="ui-mode-toggle"
+            className="inline-flex items-center rounded-full border border-border/80 bg-muted/50 p-0.5 text-[11px] font-medium shrink-0"
+          >
+            <button
+              type="button"
+              data-testid="ui-mode-simple"
+              aria-pressed={uiMode === "simple"}
+              title="Simple Mode — calm Captain-first workspace"
+              onClick={() => onChangeUiMode("simple")}
+              className={`px-2 py-0.5 rounded-full transition-colors cursor-pointer ${
+                uiMode === "simple"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Simple
+            </button>
+            <button
+              type="button"
+              data-testid="ui-mode-advanced"
+              aria-pressed={uiMode === "advanced"}
+              title="Advanced Mode — full Mission Control"
+              onClick={() => onChangeUiMode("advanced")}
+              className={`px-2 py-0.5 rounded-full transition-colors cursor-pointer ${
+                uiMode === "advanced"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Advanced
+            </button>
+          </div>
+        )}
+        {showWorkspaceControls && onChangeLayoutMode && uiMode !== "simple" && (
           <div className="hidden md:flex items-center gap-0.5">
             <Button
               variant={layoutMode === "single" ? "secondary" : "ghost"}
