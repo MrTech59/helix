@@ -9439,6 +9439,10 @@ pub fn list_workspace_files(
     query_str: Option<&str>,
     limit: usize,
 ) -> Vec<String> {
+    // Directories that are never listed by default: VCS metadata, build outputs,
+    // and dependency directories. These are large and noisy and are not useful in
+    // the workspace file browser or @-mention autocomplete. Dotfiles and hidden
+    // config directories (e.g. `.github`, `.env`) are still traversed.
     let root = std::path::PathBuf::from(working_dir);
     if !root.is_dir() {
         return Vec::new();
@@ -9484,6 +9488,9 @@ pub fn list_workspace_files(
                 }
                 subdirs.push(path);
             } else if file_type.is_file() {
+                // Only regular files are listed. Symlinks (to directories or
+                // broken) are intentionally excluded so they are not mistaken for
+                // readable files.
                 if let Ok(rel) = path.strip_prefix(&root) {
                     let rel_str = rel.to_string_lossy().replace('\\', "/");
                     let matches = match &needle {
@@ -10945,6 +10952,8 @@ pub async fn read_session_workspace_file_for_download_with_secrets(
 
     let local_err = match resolve_workspace_path_with_fallback(&cwd, fallback_project_dir, &path, false) {
         Ok(canonical) => {
+            // Enforce the 200 MB cap on local workspace downloads so files over
+            // the limit are rejected before being read into memory + base64.
             let meta = std::fs::metadata(&canonical)
                 .map_err(|e| format!("Failed to stat '{}': {}", path, e))?;
             let size_bytes = meta.len();
@@ -15667,6 +15676,82 @@ pub async fn save_custom_themes(
     event_sink: Option<&Arc<dyn EventSink>>,
 ) -> Result<Vec<crate::theme_ai::CustomThemeRecord>, String> {
     let saved = crate::theme_ai::save_custom_themes(db, themes).await?;
+    crate::ui_preferences::emit_preferences_updated(
+        event_sink,
+        crate::ui_preferences::UiPreferencesUpdatedEvent {
+            kind: "custom_themes".to_string(),
+            settings: None,
+            appearance: None,
+            custom_themes: Some(saved.clone()),
+            pinned_session_ids: None,
+            updated_at: Utc::now().to_rfc3339(),
+        },
+    );
+    Ok(saved)
+}
+
+/// Export all custom themes to a JSON file in `dest_dir`. The file is written
+/// with a versioned envelope so it can be re-imported later. Returns the saved
+/// path and file name.
+pub async fn export_custom_themes(
+    db: &Db,
+    dest_dir: &std::path::Path,
+) -> Result<crate::service::SavedDownloadResult, String> {
+    let themes = crate::theme_ai::get_custom_themes(db).await;
+    let payload = serde_json::json!({
+        "version": 1,
+        "exported_at": Utc::now().to_rfc3339(),
+        "themes": themes,
+    });
+    let bytes = serde_json::to_vec_pretty(&payload)
+        .map_err(|e| format!("Failed to serialize themes: {}", e))?;
+    write_bytes_to_dir_unique("helix-custom-themes.json", &bytes, dest_dir)
+}
+
+/// Export a single custom theme to a JSON file in `dest_dir`. The filename is
+/// derived from the theme name. Returns the saved path and file name.
+pub async fn export_single_custom_theme(
+    theme_name: &str,
+    json_payload: &[u8],
+    dest_dir: &std::path::Path,
+) -> Result<crate::service::SavedDownloadResult, String> {
+    let safe_name = theme_name
+        .replace(|c: char| !c.is_alphanumeric() && c != ' ', "_")
+        .trim()
+        .replace(' ', "_");
+    let file_name = if safe_name.is_empty() {
+        "custom-theme.json".to_string()
+    } else {
+        format!("{}.json", safe_name)
+    };
+    write_bytes_to_dir_unique(&file_name, json_payload, dest_dir)
+}
+
+/// Import selected custom themes into the database. Themes are validated and
+/// deduplicated by `sanitize_custom_themes` before merging with existing
+/// themes. Imported themes replace existing themes with the same ID; new IDs
+/// are appended (up to MAX_CUSTOM_THEMES total).
+pub async fn import_custom_themes(
+    db: &Db,
+    themes: Vec<crate::theme_ai::CustomThemeRecord>,
+    event_sink: Option<&Arc<dyn EventSink>>,
+) -> Result<Vec<crate::theme_ai::CustomThemeRecord>, String> {
+    let sanitized = crate::theme_ai::sanitize_custom_themes(themes);
+    if sanitized.is_empty() {
+        return Ok(crate::theme_ai::get_custom_themes(db).await);
+    }
+
+    let mut merged = crate::theme_ai::get_custom_themes(db).await;
+    for incoming in sanitized {
+        if let Some(existing) = merged.iter_mut().find(|t| t.id == incoming.id) {
+            *existing = incoming;
+        } else if merged.len() < crate::theme_ai::MAX_CUSTOM_THEMES {
+            merged.push(incoming);
+        }
+        // If at cap and ID is new, skip it.
+    }
+
+    let saved = crate::theme_ai::save_custom_themes(db, merged).await?;
     crate::ui_preferences::emit_preferences_updated(
         event_sink,
         crate::ui_preferences::UiPreferencesUpdatedEvent {

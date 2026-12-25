@@ -729,3 +729,101 @@ describe("AppearanceSettingsPanel", () => {
     });
   });
 });
+vi.mock("../backend", () => ({
+  isLocalBackend: () => true,
+  isTauriEnv: () => false,
+}));
+
+vi.mock("../api", async () => {
+  const actual = await vi.importActual<typeof import("../api")>("../api");
+  return {
+    ...actual,
+    exportCustomThemes: vi.fn(),
+    exportSingleCustomTheme: vi.fn(),
+    previewCustomThemesImport: vi.fn(),
+    importCustomThemes: vi.fn(),
+  };
+});
+
+import * as api from "../api";
+
+const mockedApi = vi.mocked(api, true);
+
+describe("AppearanceSettingsPanel export/import", () => {
+  beforeEach(() => {
+    mockedApi.exportCustomThemes.mockReset();
+    mockedApi.exportSingleCustomTheme.mockReset();
+    mockedApi.previewCustomThemesImport.mockReset();
+    mockedApi.importCustomThemes.mockReset();
+  });
+
+  it("exports all custom themes (bulk)", async () => {
+    const user = userEvent.setup();
+    mockedApi.exportCustomThemes.mockResolvedValue({
+      savedPath: "/tmp/helix-custom-themes.json",
+      fileName: "helix-custom-themes.json",
+      sizeBytes: 123,
+    } as never);
+
+    const theme = clonePresetToCustomTheme("tron-grid");
+    renderPanel({ initialCustomThemes: [theme] });
+
+    await user.click(screen.getByRole("button", { name: /export themes/i }));
+
+    expect(mockedApi.exportCustomThemes).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(/Exported 1 custom theme/i)).toBeInTheDocument();
+  });
+
+  it("exports a single custom theme", async () => {
+    const user = userEvent.setup();
+    mockedApi.exportSingleCustomTheme.mockResolvedValue({
+      savedPath: "/tmp/My_Theme.json",
+      fileName: "My_Theme.json",
+      sizeBytes: 55,
+    } as never);
+
+    const theme = clonePresetToCustomTheme("tron-grid");
+    renderPanel({ initialCustomThemes: [theme] });
+
+    await user.click(screen.getByRole("button", { name: `Export ${theme.name}` }));
+
+    expect(mockedApi.exportSingleCustomTheme).toHaveBeenCalledTimes(1);
+    expect(mockedApi.exportSingleCustomTheme).toHaveBeenCalledWith(
+      theme.name,
+      expect.stringContaining('"themes"'),
+    );
+    expect(
+      await screen.findByText(new RegExp(`Exported "${theme.name}"`, "i")),
+    ).toBeInTheDocument();
+  });
+
+  it("imports selected themes from a file", async () => {
+    const user = userEvent.setup();
+    const imported = clonePresetToCustomTheme("helix-paper");
+    imported.name = "Imported Theme";
+    mockedApi.previewCustomThemesImport.mockResolvedValue({ themes: [imported] } as never);
+    mockedApi.importCustomThemes.mockResolvedValue([imported] as never);
+
+    const { container } = renderPanel();
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File([JSON.stringify({ version: 1, themes: [imported] })], "themes.json", {
+      type: "application/json",
+    });
+    // jsdom File doesn't always implement text() in older envs; polyfill for test.
+    if (!("text" in file)) {
+      // @ts-expect-error test polyfill
+      file.text = async () => JSON.stringify({ version: 1, themes: [imported] });
+    }
+    await user.upload(input, file);
+
+    expect(await screen.findByRole("dialog", { name: "Import custom themes" })).toBeInTheDocument();
+    expect(screen.getByText("Imported Theme")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Import selected" }));
+
+    expect(mockedApi.previewCustomThemesImport).toHaveBeenCalled();
+    expect(mockedApi.importCustomThemes).toHaveBeenCalledWith([imported]);
+    expect(await screen.findByText(/Imported 1 custom theme/i)).toBeInTheDocument();
+  });
+});

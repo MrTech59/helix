@@ -217,6 +217,7 @@ import type {
   PendingQueueState,
 } from "./utils/pendingMessages";
 import type { AppearanceSettings, CustomTheme } from "./themes";
+import { sanitizeCustomThemes } from "./themes";
 import type { AppSettings } from "./settings";
 
 // Projects
@@ -2360,6 +2361,68 @@ export const saveCustomThemes = (
 export const generateCustomTheme = (
   input: GenerateCustomThemeInput,
 ): Promise<GeneratedCustomTheme> => invoke("generate_custom_theme", { input });
+
+export const exportCustomThemes = async (): Promise<import("./types").SavedDownloadResult | CustomTheme[]> => {
+  if (isLocalBackend()) {
+    return invoke("export_custom_themes");
+  }
+  // Remote/web backend: fetch themes and let the client do a Blob download.
+  const themes = await invoke<CustomTheme[]>("export_custom_themes");
+  return themes;
+};
+
+export type CustomThemesImportPreview = {
+  themes: CustomTheme[];
+  filePath?: string;
+  fileName?: string;
+  jsonText?: string;
+};
+
+export const previewCustomThemesImport = async (
+  source: string | { jsonText?: string; fileName?: string },
+): Promise<CustomThemesImportPreview> => {
+  const jsonText =
+    typeof source === "string"
+      ? source
+      : (source.jsonText ?? "");
+  if (!jsonText.trim()) {
+    throw new Error("Import file is empty.");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch (e) {
+    throw new Error(
+      `Failed to parse JSON: ${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
+  const rawThemes = Array.isArray(parsed)
+    ? parsed
+    : parsed &&
+        typeof parsed === "object" &&
+        Array.isArray((parsed as { themes?: unknown }).themes)
+      ? (parsed as { themes: unknown[] }).themes
+      : null;
+  if (!rawThemes) {
+    throw new Error("Import file is missing a 'themes' array");
+  }
+  const themes = sanitizeCustomThemes(rawThemes);
+  return {
+    themes,
+    fileName: typeof source === "string" ? undefined : source.fileName,
+    jsonText,
+  };
+};
+
+export const importCustomThemes = (
+  themes: CustomTheme[],
+): Promise<CustomTheme[]> => invoke("import_custom_themes", { themes });
+
+export const exportSingleCustomTheme = (
+  themeName: string,
+  jsonPayload: string,
+): Promise<import("./types").SavedDownloadResult> =>
+  invoke("export_single_custom_theme", { themeName, jsonPayload });
 
 // On-Disk History Importers (Claude Code, Codex, Gemini CLI)
 export const discoverExternalSessions = (params?: {

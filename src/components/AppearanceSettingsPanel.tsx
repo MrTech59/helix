@@ -5,16 +5,21 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   Check,
   Copy,
+  Download,
+  Loader2,
   Monitor,
   Moon,
   Pencil,
   Plus,
   Sun,
   Trash2,
+  Upload,
+  X,
 } from "lucide-react";
 import {
   ACCENT_COLOR_PRESETS,
@@ -53,6 +58,13 @@ import {
   type ThemePresetId,
 } from "../themes";
 import { cn } from "../lib/utils";
+import { isLocalBackend } from "../backend";
+import {
+  exportCustomThemes,
+  exportSingleCustomTheme,
+  importCustomThemes,
+  previewCustomThemesImport,
+} from "../api";
 import CustomThemeEditorModal from "./CustomThemeEditorModal";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -378,6 +390,17 @@ export default function AppearanceSettingsPanel({
   const [confirmDeleteId, setConfirmDeleteId] = useState<CustomThemeId | null>(
     null,
   );
+  const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importPreview, setImportPreview] = useState<CustomTheme[]>([]);
+  const [importDialogOpen, setImportDialogOpen] = useState(false);
+  const [selectedImportIds, setSelectedImportIds] = useState<Set<string>>(
+    new Set(),
+  );
+  const [exportMessage, setExportMessage] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [importMessage, setImportMessage] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
   useEffect(() => {
     setPolarityChoice(null);
   }, [appearance.colorMode]);
@@ -516,8 +539,196 @@ export default function AppearanceSettingsPanel({
     onDeleteCustomTheme?.(theme.id);
   };
 
+  const handleExportThemes = async () => {
+    if (customThemes.length === 0) return;
+    setExporting(true);
+    setExportMessage(null);
+    setExportError(null);
+    try {
+      const result = await exportCustomThemes();
+      if ("savedPath" in result) {
+        // Local/Tauri backend: file was saved to disk.
+        setExportMessage(
+          `Exported ${customThemes.length} custom theme(s) to ${result.savedPath}`,
+        );
+      } else {
+        // Remote/web backend: themes returned as array, trigger client-side Blob download.
+        const themes = result as CustomTheme[];
+        const payload = JSON.stringify(
+          {
+            version: 1,
+            exported_at: new Date().toISOString(),
+            themes,
+          },
+          null,
+          2,
+        );
+        const blob = new Blob([payload], {
+          type: "application/json",
+        });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "helix-custom-themes.json";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        setExportMessage(
+          `Exported ${themes.length} custom theme(s) to helix-custom-themes.json`,
+        );
+      }
+    } catch (err) {
+      setExportError(
+        err instanceof Error ? err.message : String(err),
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleExportSingleTheme = async (theme: CustomTheme) => {
+    setExporting(true);
+    setExportMessage(null);
+    setExportError(null);
+    try {
+      if (isLocalBackend()) {
+        // Local/Tauri backend: write single-theme JSON to Downloads.
+        const payload = JSON.stringify(
+          {
+            version: 1,
+            exported_at: new Date().toISOString(),
+            themes: [theme],
+          },
+          null,
+          2,
+        );
+        const result = await exportSingleCustomTheme(theme.name, payload);
+        setExportMessage(
+          `Exported "${theme.name}" to ${result.savedPath}`,
+        );
+      } else {
+        // Remote/web backend: client-side Blob download.
+        const payload = JSON.stringify(
+          {
+            version: 1,
+            exported_at: new Date().toISOString(),
+            themes: [theme],
+          },
+          null,
+          2,
+        );
+        const blob = new Blob([payload], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `${theme.name.replace(/[^a-z0-9]/gi, "_")}.json`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        setExportMessage(`Exported "${theme.name}".`);
+      }
+    } catch (err) {
+      setExportError(
+        err instanceof Error ? err.message : String(err),
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleImportClick = () => {
+    const input = document.getElementById(
+      "import-themes-file",
+    ) as HTMLInputElement | null;
+    if (input) input.click();
+  };
+
+  const handleFileSelect = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input = event.target;
+    const file = input.files?.[0];
+    // Allow re-selecting the same file.
+    input.value = "";
+    if (!file) return;
+    setImportDialogOpen(false);
+    setSelectedImportIds(new Set());
+    setImportPreview([]);
+    setImportError(null);
+    setImportMessage(null);
+
+    try {
+      const jsonText = await file.text();
+      const preview = await previewCustomThemesImport({
+        jsonText,
+        fileName: file.name,
+      });
+      const themes = preview.themes;
+      if (themes.length === 0) {
+        setImportError("No importable themes found in the selected file.");
+        return;
+      }
+      // Pre-select all themes by default
+      setImportPreview(themes);
+      setSelectedImportIds(new Set(themes.map((t) => t.id)));
+      setImportDialogOpen(true);
+    } catch (err) {
+      setImportError(
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  };
+
+  const toggleImportSelection = (id: string) => {
+    setSelectedImportIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleImportSelectAll = () => {
+    setSelectedImportIds(
+      selectedImportIds.size >= importPreview.length
+        ? new Set()
+        : new Set(importPreview.map((t) => t.id)),
+    );
+  };
+
+  const handleConfirmImport = async () => {
+    if (selectedImportIds.size === 0) {
+      setImportDialogOpen(false);
+      return;
+    }
+    setImportDialogOpen(false);
+    setImporting(true);
+    setImportMessage(null);
+    setImportError(null);
+    try {
+      const toImport = importPreview.filter((t) => selectedImportIds.has(t.id));
+      await importCustomThemes(toImport);
+      setImportMessage(`Imported ${toImport.length} custom theme(s).`);
+    } catch (err) {
+      setImportError(
+        err instanceof Error ? err.message : String(err),
+      );
+    } finally {
+      setImporting(false);
+      setImportPreview([]);
+      setSelectedImportIds(new Set());
+    }
+  };
+
   return (
     <div className="space-y-3">
+      <input
+        id="import-themes-file"
+        type="file"
+        accept=".json"
+        style={{ display: "none" }}
+        onChange={handleFileSelect}
+      />
       {/* 1. Header + live mini preview (paints live CSS variables) */}
       <div className="space-y-2.5">
         <div>
@@ -611,20 +822,79 @@ export default function AppearanceSettingsPanel({
               </span>
             )}
           </div>
-          {visibleCustomThemes.length > 0 && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            {visibleCustomThemes.length > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={atCustomThemeLimit || exporting}
+                onClick={openCreateCustomTheme}
+                className="h-7 px-2.5 text-xs shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                New theme
+              </Button>
+            )}
+            {customThemes.length > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={handleExportThemes}
+                disabled={exporting}
+                className="h-7 px-2.5 text-xs shrink-0"
+              >
+                {exporting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <>
+                    <Download className="h-3.5 w-3.5" />
+                    Export themes
+                  </>
+                )}
+              </Button>
+            )}
             <Button
               type="button"
               size="sm"
               variant="outline"
-              disabled={atCustomThemeLimit}
-              onClick={openCreateCustomTheme}
+              onClick={handleImportClick}
+              disabled={importing}
               className="h-7 px-2.5 text-xs shrink-0"
             >
-              <Plus className="h-3.5 w-3.5" />
-              New theme
+              {importing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <>
+                  <Upload className="h-3.5 w-3.5" />
+                  Import themes
+                </>
+              )}
             </Button>
-          )}
+          </div>
         </div>
+
+        {exportMessage && (
+          <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2 text-xs text-emerald-700 dark:text-emerald-300">
+            {exportMessage}
+          </div>
+        )}
+        {exportError && (
+          <div className="rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive">
+            {exportError}
+          </div>
+        )}
+        {importMessage && (
+          <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2 text-xs text-emerald-700 dark:text-emerald-300">
+            {importMessage}
+          </div>
+        )}
+        {importError && (
+          <div className="rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive">
+            {importError}
+          </div>
+        )}
 
         {visibleCustomThemes.length === 0 ? (
           <div className="rounded-md border border-dashed border-border/80 bg-muted/20 px-4 py-4 text-center space-y-2">
@@ -743,6 +1013,21 @@ export default function AppearanceSettingsPanel({
                         className="h-7 w-7"
                       >
                         <Copy className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Export ${theme.name}`}
+                        title={`Export ${theme.name}`}
+                        disabled={exporting}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleExportSingleTheme(theme);
+                        }}
+                        className="h-7 w-7"
+                      >
+                        <Download className="h-3.5 w-3.5" />
                       </Button>
                       <Button
                         type="button"
@@ -884,6 +1169,118 @@ export default function AppearanceSettingsPanel({
           onClose={() => setEditorState(null)}
         />
       )}
+      {importDialogOpen &&
+        importPreview.length > 0 &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[60] flex items-center justify-center"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Import custom themes"
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setImportDialogOpen(false);
+            }}
+          >
+            <div
+              className="fixed inset-0 bg-black/40 backdrop-blur-sm"
+              onClick={() => setImportDialogOpen(false)}
+            />
+            <div className="relative mx-4 w-full max-w-md rounded-lg border border-border bg-background p-6 shadow-xl">
+              <div className="mb-4 flex items-center justify-between">
+                <h3 className="text-sm font-semibold">Import custom themes</h3>
+                <button
+                  type="button"
+                  onClick={() => setImportDialogOpen(false)}
+                  className="rounded-sm p-1.5 text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span className="sr-only">Close</span>
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+              <p className="mb-4 text-xs text-muted-foreground">
+                Select which themes to import ({selectedImportIds.size} of{" "}
+                {importPreview.length} selected):
+              </p>
+              <div className="mb-4">
+                <button
+                  type="button"
+                  onClick={toggleImportSelectAll}
+                  className="flex items-center gap-1.5 text-xs text-primary hover:underline"
+                >
+                  {selectedImportIds.size >= importPreview.length
+                    ? "Deselect all"
+                    : "Select all"}
+                </button>
+              </div>
+              <div className="mb-4 max-h-60 space-y-1.5 overflow-y-auto">
+                {importPreview.map((theme) => {
+                  const isSelected = selectedImportIds.has(theme.id);
+                  const resolved = resolveCustomThemeAsPreset(theme);
+                  return (
+                    <div
+                      key={theme.id}
+                      role="button"
+                      tabIndex={0}
+                      className="flex cursor-pointer items-center gap-2 rounded-md border p-1.5 transition-colors hover:bg-accent/50"
+                      onClick={() => toggleImportSelection(theme.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          toggleImportSelection(theme.id);
+                        }
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleImportSelection(theme.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        className="h-4 w-4 shrink-0 text-primary"
+                        aria-label={`Select ${theme.name}`}
+                      />
+                      <div className="flex h-6 w-14 shrink-0 items-center gap-1 rounded-sm border px-1">
+                        <span
+                          className="h-3 w-5 rounded-sm"
+                          style={{ background: `hsl(${resolved.tokens.background})` }}
+                        />
+                        <span
+                          className="h-1 w-full rounded-sm"
+                          style={{ background: `hsl(${resolved.tokens.card})` }}
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs font-medium">
+                          {theme.name}
+                        </div>
+                        <div className="truncate text-[10px] text-muted-foreground">
+                          custom-{theme.id.slice(7, 11)} · {theme.polarity}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setImportDialogOpen(false)}
+                  className="rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmImport}
+                  disabled={selectedImportIds.size === 0 || importing}
+                  className="rounded-md bg-primary/10 px-3 py-1.5 text-xs text-primary hover:bg-primary/20 disabled:opacity-50"
+                >
+                  {importing ? "Importing…" : "Import selected"}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }
