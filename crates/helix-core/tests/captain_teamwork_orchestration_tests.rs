@@ -443,3 +443,57 @@ async fn captain_can_query_and_manage_teamwork_stages_roles_and_workers_via_app_
     assert!(prompt.contains("app_get_teamwork_status"));
     assert!(prompt.contains("app_manage_teamwork"));
 }
+
+#[tokio::test]
+async fn captain_can_create_normal_child_session_on_remote_worker() {
+    let db = init_memory_db().await.expect("init db");
+    let linux = create_linux_worker(&db).await;
+
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Workspace Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .expect("create captain");
+
+    let acp_manager = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+    let app_control = Arc::new(AppControlManager::default());
+    let ctx = WorkspaceContext {
+        db: &db,
+        acp_manager: Arc::clone(&acp_manager),
+        app_control: &app_control,
+        sink: None,
+        calling_session_id: Some(captain.id.as_str()),
+    };
+
+    let create_args = json!({
+        "title": "Run tests on Linux",
+        "workerNodeId": "Linux Remote Worker",
+        "useWorktree": true
+    });
+    let res = call_workspace_tool(
+        &ctx,
+        "app_create_session",
+        create_args.as_object().unwrap(),
+    )
+    .await
+    .expect("app_create_session with remote worker");
+
+    let created_id = res["session"]["id"].as_str().expect("session id");
+    let fetched = service::get_session(&db, created_id.to_string())
+        .await
+        .expect("get created session");
+
+    assert_eq!(fetched.parent_session_id.as_deref(), Some(captain.id.as_str()));
+    assert_eq!(fetched.worker_node_id.as_deref(), Some(linux.id.as_str()));
+    assert!(
+        fetched.worktree_path.is_none(),
+        "remote worker sessions should skip local git worktree creation"
+    );
+}

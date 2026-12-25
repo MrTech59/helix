@@ -1243,14 +1243,18 @@ pub async fn handle_create_session(
         session.parent_session_id = Some(parent_id.clone());
     }
 
-    let should_use_worktree = match use_worktree_arg {
-        Some(flag) => flag,
-        None => {
-            caller_is_captain
-                && resolved_project
-                    .as_ref()
-                    .and_then(|p| p.default_use_worktree)
-                    .unwrap_or(false)
+    let should_use_worktree = if session.worker_node_id.is_some() {
+        false
+    } else {
+        match use_worktree_arg {
+            Some(flag) => flag,
+            None => {
+                caller_is_captain
+                    && resolved_project
+                        .as_ref()
+                        .and_then(|p| p.default_use_worktree)
+                        .unwrap_or(false)
+            }
         }
     };
 
