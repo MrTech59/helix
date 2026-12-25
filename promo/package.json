@@ -5,12 +5,16 @@
   "description": "Standalone Remotion v4 promo video workspace for Helix ACP Harness",
   "type": "module",
   "scripts": {
-    "audio": "node scripts/generate-audio.mjs",
+    "audio": "node scripts/generate-audio.mjs && node scripts/generate-captain-audio.mjs",
+    "audio:captain": "node scripts/generate-captain-audio.mjs",
     "sync-assets": "node scripts/sync-assets.mjs",
     "studio": "remotion studio src/index.ts",
     "render:landscape": "remotion render src/index.ts HelixPromoLandscape out/helix-promo-16x9.mp4 --codec=h264 --crf=18 --pixel-format=yuv420p",
     "render:vertical": "remotion render src/index.ts HelixPromoVertical out/helix-promo-9x16.mp4 --codec=h264 --crf=18 --pixel-format=yuv420p",
-    "render:all": "npm run render:landscape && npm run render:vertical",
+    "render:captain-landscape": "remotion render src/index.ts HelixCaptainBlissLandscape out/helix-captain-bliss-16x9.mp4 --codec=h264 --crf=18 --pixel-format=yuv420p",
+    "render:captain-vertical": "remotion render src/index.ts HelixCaptainBlissVertical out/helix-captain-bliss-9x16.mp4 --codec=h264 --crf=18 --pixel-format=yuv420p",
+    "render:simple-vs-advanced": "remotion render src/index.ts HelixSimpleVsAdvanced out/helix-simple-vs-advanced-16x9.mp4 --codec=h264 --crf=18 --pixel-format=yuv420p",
+    "render:all": "npm run render:landscape && npm run render:vertical && npm run render:captain-landscape && npm run render:captain-vertical && npm run render:simple-vs-advanced",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
