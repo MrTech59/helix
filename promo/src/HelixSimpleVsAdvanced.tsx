@@ -3,38 +3,36 @@ import {
   AbsoluteFill,
   Audio,
   Easing,
+  Img,
   interpolate,
   staticFile,
   useCurrentFrame,
 } from "remotion";
-import {
-  ChevronLeft,
-  ChevronRight,
-  Compass,
-  Layers,
-  MousePointer2,
-  Search,
-} from "lucide-react";
-import { BRAND, SIMPLE_VS_ADVANCED_CUES } from "./design/tokens";
+import { ChevronLeft, ChevronRight, Compass, Layers } from "lucide-react";
+import { BRAND, PromoFormat, SIMPLE_VS_ADVANCED_CUES } from "./design/tokens";
 import { FONTS } from "./design/fonts";
 import {
   CinematicBackdrop,
   CinematicStage,
   EditorialCaption,
   SocialOutroCard,
+  useLayoutMode,
   useSafeZone,
 } from "./components/SharedMotion";
 import { HelixLogo } from "./components/HelixLogo";
 import {
-  AdvancedModeSurface,
-  ModeTogglePill,
-  SimpleCaptainSurface,
-} from "./scenes/CaptainScene";
+  getRealUiSrc,
+  getToggleTransformOrigin,
+  REAL_UI_MANIFEST,
+  RealHelixFrame,
+  RealUiVariant,
+} from "./components/RealHelixFrame";
 
 export const SIMPLE_VS_ADVANCED_FRAMES =
   SIMPLE_VS_ADVANCED_CUES.durationFrames; // 720f / 24.0s
 
 export interface HelixSimpleVsAdvancedProps {
+  format?: PromoFormat;
   enableAudio?: boolean;
 }
 
@@ -42,26 +40,38 @@ export const HelixSimpleVsAdvanced: React.FC<HelixSimpleVsAdvancedProps> = ({
   enableAudio = true,
 }) => {
   const frame = useCurrentFrame();
+  const layout = useLayoutMode();
   const safe = useSafeZone();
+  const variant: RealUiVariant = layout.isVertical ? "vertical" : "landscape";
 
   const { cues } = SIMPLE_VS_ADVANCED_CUES;
   const CHAOS_END = cues.chaosEnd.frame; // 135
   const TOGGLE_CLICK = cues.toggleClick.frame; // 146
-  const BLISS_FRAME = cues.blissBloom.frame; // 150
-  const CONV_SHOW = cues.conversationShow.frame; // 195
   const WORKSTREAMS_SHOW = cues.workstreamsShow.frame; // 234
   const SPLIT_START = cues.splitStart.frame; // 300
-  const SYNC_DONE_2 = cues.syncDone2.frame; // 405
   const SYNC_DONE_3 = cues.syncDone3.frame; // 465
-  const MEMORY_SAVED = cues.memorySaved.frame; // 495
   const OUTRO_START = cues.outroStart.frame; // 555
 
-  const isChaos = frame < BLISS_FRAME;
-  // Keep split state active through Outro fade-out so splitPercent NEVER snaps back!
+  const isChaos = frame < TOGGLE_CLICK;
   const isSplitOrOutro = frame >= SPLIT_START;
-  const isOutro = frame >= OUTRO_START;
 
-  // Smooth camera zoom into top-right toggle pill on click
+  // Clean scale-out (100% -> 96%, opacity 1 -> 0 over 10 frames) BEFORE Outro appears
+  const APP_EXIT_FRAMES = 10;
+  const appExitProgress = interpolate(
+    frame,
+    [OUTRO_START, OUTRO_START + APP_EXIT_FRAMES],
+    [0, 1],
+    {
+      extrapolateLeft: "clamp",
+      extrapolateRight: "clamp",
+      easing: Easing.in(Easing.cubic),
+    },
+  );
+  const appOpacity = 1 - appExitProgress;
+  const appExitScale = 1 - 0.04 * appExitProgress;
+  const showOutro = frame >= OUTRO_START + APP_EXIT_FRAMES + 2;
+
+  // Smooth camera zoom into the REAL top-right Simple | Advanced button on click
   const toggleZoomIn = interpolate(
     frame,
     [cues.cursorStart.frame, TOGGLE_CLICK],
@@ -74,7 +84,7 @@ export const HelixSimpleVsAdvanced: React.FC<HelixSimpleVsAdvancedProps> = ({
   );
   const toggleZoomOut = interpolate(
     frame,
-    [BLISS_FRAME + 4, BLISS_FRAME + 36],
+    [TOGGLE_CLICK, TOGGLE_CLICK + 26],
     [0, 1],
     {
       extrapolateLeft: "clamp",
@@ -83,13 +93,14 @@ export const HelixSimpleVsAdvanced: React.FC<HelixSimpleVsAdvancedProps> = ({
     },
   );
   const toggleFocus = Math.max(0, toggleZoomIn - toggleZoomOut);
-  const stageScale = 1 + toggleFocus * 0.5;
-  const stageRotateX = !isChaos ? 1.6 * (1 - toggleFocus) : 0;
+  const stageScale =
+    (1 + toggleFocus * (layout.isVertical ? 0.36 : 0.48)) * appExitScale;
+  const stageRotateX = !isChaos ? 1.4 * (1 - toggleFocus) : 0;
 
   const clickDelta = frame - TOGGLE_CLICK;
   const pressScale =
     clickDelta >= 0 && clickDelta < 10
-      ? interpolate(clickDelta, [0, 3, 7, 10], [1, 0.91, 1.04, 1], {
+      ? interpolate(clickDelta, [0, 3, 7, 10], [1, 0.9, 1.04, 1], {
           extrapolateLeft: "clamp",
           extrapolateRight: "clamp",
         })
@@ -107,68 +118,87 @@ export const HelixSimpleVsAdvanced: React.FC<HelixSimpleVsAdvancedProps> = ({
   );
   const cursorOpacity = interpolate(
     frame,
-    [cues.cursorStart.frame - 6, cues.cursorStart.frame + 6, BLISS_FRAME + 8, BLISS_FRAME + 22],
+    [
+      cues.cursorStart.frame - 6,
+      cues.cursorStart.frame + 6,
+      TOGGLE_CLICK + 12,
+      TOGGLE_CLICK + 22,
+    ],
     [0, 1, 1, 0],
     { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
   );
 
-  const ripple = interpolate(frame, [BLISS_FRAME, BLISS_FRAME + 36], [0, 1], {
+  const ripple = interpolate(frame, [TOGGLE_CLICK, TOGGLE_CLICK + 30], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
 
-  // Split divider glides smoothly across SPLIT_START..OUTRO_START and freezes cleanly during Outro fade
-  const clampedSplitFrame = Math.min(frame, OUTRO_START);
+  // Purposeful split-screen wipe: sweep left -> right once (100% -> 18%), pause, then lock at 50/50!
+  const splitSweepRight = interpolate(
+    frame,
+    [SPLIT_START, SPLIT_START + 42],
+    [100, 18],
+    {
+      extrapolateLeft: "clamp",
+      extrapolateRight: "clamp",
+      easing: Easing.inOut(Easing.cubic),
+    },
+  );
+  const splitReturnCenter = interpolate(
+    frame,
+    [SPLIT_START + 58, SPLIT_START + 108],
+    [18, 50],
+    {
+      extrapolateLeft: "clamp",
+      extrapolateRight: "clamp",
+      easing: Easing.out(Easing.cubic),
+    },
+  );
   const splitPercent = isSplitOrOutro
-    ? clampedSplitFrame < SPLIT_START + 42
-      ? interpolate(
-          clampedSplitFrame,
-          [SPLIT_START, SPLIT_START + 42],
-          [100, 50],
-          {
-            extrapolateLeft: "clamp",
-            extrapolateRight: "clamp",
-            easing: Easing.inOut(Easing.cubic),
-          },
-        )
-      : 50 + Math.sin((clampedSplitFrame - (SPLIT_START + 42)) * 0.036) * 6.5
-    : frame < BLISS_FRAME
+    ? frame < SPLIT_START + 58
+      ? splitSweepRight
+      : splitReturnCenter
+    : frame < TOGGLE_CLICK
       ? 0
       : 100;
 
-  // Synchronized live workstream completion visibly mirrored on BOTH sides of the split!
-  const workstreamsDoneCount =
-    frame >= SYNC_DONE_3 ? 3 : frame >= SYNC_DONE_2 ? 2 : 1;
-
-  const outroOpacity = interpolate(
-    frame,
-    [OUTRO_START, OUTRO_START + 20],
-    [0, 1],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-  );
-
-  // Editorial caption keyed cleanly to section (locked during outro fade-out)
-  let kicker = "FULL MISSION CONTROL";
-  let headline = "Power when you want every knob.";
+  // Master copy aligned with the flagship 22s Captain Mode narrative
+  let kicker = "ADVANCED MODE · 4 TILED PANES + ALERTS";
+  let headline = "Too many panes, tabs & approval popups?";
   let kickerColor: string = BRAND.amber;
   let sectionStartFrame = 0;
 
   if (isSplitOrOutro) {
-    kicker = "SIMPLE  |  ADVANCED";
-    headline = "Same live state. Zero duplicated UI.";
+    kicker = "TWO MODES · ONE LIVE WORKSPACE";
+    headline = "Simple Mode vs. 4-Pane Mission Control.";
     kickerColor = BRAND.electricCyan;
     sectionStartFrame = SPLIT_START;
-  } else if (frame >= BLISS_FRAME) {
-    kicker = "SIMPLE MODE";
-    headline = "Pure calm when you just want to ship.";
+  } else if (frame >= WORKSTREAMS_SHOW) {
+    kicker = "FULL VISIBILITY · ZERO CLUTTER";
+    headline = "One drawer to check every branch at a glance.";
+    kickerColor = BRAND.electricCyan;
+    sectionStartFrame = WORKSTREAMS_SHOW;
+  } else if (!isChaos) {
+    kicker = "INTRODUCING CAPTAIN MODE";
+    headline = "1 coordinator chat spawns & tracks parallel agents.";
     kickerColor = BRAND.emerald;
-    sectionStartFrame = BLISS_FRAME;
+    sectionStartFrame = TOGGLE_CLICK;
   } else if (frame >= CHAOS_END) {
-    kicker = "ONE CLICK";
-    headline = "Switch views without losing context.";
+    kicker = "ONE CLICK TO SIMPLE MODE";
+    headline = "Exhale.";
     kickerColor = BRAND.electricCyan;
     sectionStartFrame = CHAOS_END;
   }
+
+  const spec = REAL_UI_MANIFEST[variant];
+  const aspectRatio = spec.width / spec.height;
+
+  const simpleView =
+    frame >= SYNC_DONE_3
+      ? "simpleCaptainMemory"
+      : frame >= WORKSTREAMS_SHOW
+        ? "simpleCaptainWorkstreams"
+        : "simpleCaptainActive";
 
   return (
     <AbsoluteFill style={{ backgroundColor: BRAND.bgDeep }}>
@@ -177,297 +207,236 @@ export const HelixSimpleVsAdvanced: React.FC<HelixSimpleVsAdvancedProps> = ({
       )}
 
       <CinematicBackdrop
-        primaryGlow={isChaos ? BRAND.amber : BRAND.emerald}
-        secondaryGlow={isChaos ? BRAND.rose : BRAND.electricCyan}
-        gridOpacity={isChaos ? 0.14 : 0.06}
+        primaryGlow={isChaos ? BRAND.amber : BRAND.electricCyan}
+        secondaryGlow={isSplitOrOutro ? BRAND.violet : BRAND.emerald}
+        gridOpacity={isChaos ? 0.12 : 0.05}
         pulseOnBeat={isChaos}
         calmness={isChaos ? 0 : 1}
       />
 
-      <AbsoluteFill
-        style={{
-          paddingTop: safe.top,
-          paddingBottom: safe.bottom,
-          paddingLeft: safe.left,
-          paddingRight: safe.right,
-          display: "flex",
-          flexDirection: "column",
-          gap: 18,
-          opacity: 1 - outroOpacity,
-        }}
-      >
-        {/* Top Editorial Caption (NO duplicate toggle pill!) */}
-        <EditorialCaption
-          kicker={kicker}
-          headline={headline}
-          kickerColor={kickerColor}
-          sectionStartFrame={sectionStartFrame}
-        />
-
-        {/* 3D Perspective Stage with Glassmorphic Split-Screen Wipe */}
-        <CinematicStage
-          scale={stageScale}
-          rotateX={stageRotateX}
-          transformOrigin="92% 4%"
+      {appOpacity > 0.005 && (
+        <AbsoluteFill
+          style={{
+            paddingTop: safe.top,
+            paddingBottom: safe.bottom,
+            paddingLeft: safe.left,
+            paddingRight: safe.right,
+            display: "flex",
+            flexDirection: "column",
+            gap: 18,
+            opacity: appOpacity,
+          }}
         >
-          <div
-            style={{
-              flex: 1,
-              borderRadius: 20,
-              overflow: "hidden",
-              border: `1px solid ${
-                isChaos
-                  ? "rgba(245, 158, 11, 0.4)"
-                  : "rgba(56, 189, 248, 0.38)"
-              }`,
-              backgroundColor: "#070b14",
-              boxShadow: isChaos
-                ? "0 26px 85px rgba(0, 0, 0, 0.65)"
-                : "0 34px 110px rgba(0, 217, 255, 0.18), 0 0 0 1px rgba(255, 255, 255, 0.05)",
-              display: "flex",
-              flexDirection: "column",
-              position: "relative",
-            }}
+          <EditorialCaption
+            kicker={kicker}
+            headline={headline}
+            kickerColor={kickerColor}
+            sectionStartFrame={sectionStartFrame}
+            compact={layout.isVertical}
+          />
+
+          <CinematicStage
+            scale={stageScale}
+            rotateX={stageRotateX}
+            transformOrigin={
+              isSplitOrOutro
+                ? "50% 50%"
+                : getToggleTransformOrigin(variant, "simple", !isChaos)
+            }
           >
-            {/* TitleBar — Single Hero Toggle Pill */}
-            <div
-              style={{
-                height: 46,
-                padding: "0 16px",
-                backgroundColor: "rgba(10, 15, 28, 0.96)",
-                borderBottom: "1px solid rgba(148, 163, 184, 0.14)",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                flexShrink: 0,
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <HelixLogo size={22} />
-                <span
-                  style={{
-                    fontFamily: FONTS.display,
-                    fontSize: 13.5,
-                    fontWeight: 700,
-                    color: BRAND.textPrimary,
-                  }}
-                >
-                  Helix
-                </span>
-              </div>
+            {!isSplitOrOutro ? (
+              <RealHelixFrame
+                variant={variant}
+                isSimpleMode={!isChaos}
+                view={
+                  isChaos
+                    ? "advancedTiled"
+                    : frame >= WORKSTREAMS_SHOW
+                      ? "simpleCaptainWorkstreams"
+                      : "simpleCaptainActive"
+                }
+                mood={isChaos ? "chaos" : "bliss"}
+                highlightButton={
+                  toggleFocus > 0.05 ||
+                  (frame >= TOGGLE_CLICK && frame < TOGGLE_CLICK + 28)
+                    ? "simple"
+                    : null
+                }
+                highlightIntensity={Math.max(toggleFocus, 1 - ripple)}
+                cursorOpacity={cursorOpacity}
+                cursorProgress={cursorT}
+                cursorTarget="simple"
+                cursorPressScale={pressScale}
+                rippleProgress={ripple}
+                rippleOrigin="simple"
+              />
+            ) : (
+              /* Pixel-aligned Split-Screen Wipe between REAL Simple Mode and REAL Advanced Mode */
               <div
                 style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 8,
-                  padding: "4px 14px",
-                  borderRadius: 8,
-                  backgroundColor: "rgba(15, 23, 42, 0.85)",
-                  border: "1px solid rgba(148, 163, 184, 0.16)",
-                  fontSize: 12,
-                  fontFamily: FONTS.sans,
-                  color: BRAND.textMuted,
-                }}
-              >
-                <Search size={12} />
-                <span>Search projects, chats, or commands…</span>
-              </div>
-              <ModeTogglePill
-                mode={isChaos ? "advanced" : "simple"}
-                highlightPulse={
-                  isChaos ? 0.35 + toggleFocus * 0.65 : 0.85 - ripple * 0.35
-                }
-                scale={0.92}
-                pressScale={pressScale}
-              />
-            </div>
-
-            {/* Layered Simple (left clip) + Advanced (right base — synced live!) */}
-            <div style={{ flex: 1, position: "relative", overflow: "hidden", minHeight: 0 }}>
-              <AbsoluteFill style={{ display: "flex" }}>
-                <AdvancedModeSurface
-                  frame={frame}
-                  chaosIntensity={isChaos ? 1 : 0}
-                  alertFrames={[cues.chaosAlert1.frame, cues.chaosAlert2.frame]}
-                  liveMode={isSplitOrOutro ? "synced" : "chaos"}
-                  workstreamsDoneCount={workstreamsDoneCount}
-                />
-              </AbsoluteFill>
-
-              <AbsoluteFill
-                style={{
+                  flex: 1,
+                  width: "100%",
+                  height: "100%",
                   display: "flex",
-                  clipPath: `inset(0 ${100 - splitPercent}% 0 0)`,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  minHeight: 0,
                 }}
               >
-                <SimpleCaptainSurface
-                  frame={frame}
-                  showConversation={frame >= CONV_SHOW}
-                  conversationStartFrame={CONV_SHOW}
-                  showCaptainReply={frame >= CONV_SHOW + 16}
-                  captainReplyFrame={CONV_SHOW + 16}
-                  showWorkstreams={frame >= WORKSTREAMS_SHOW}
-                  workstreamsStartFrame={WORKSTREAMS_SHOW}
-                  workstreamsDoneCount={workstreamsDoneCount}
-                  workstreamDoneFrames={[WORKSTREAMS_SHOW + 10, SYNC_DONE_2, SYNC_DONE_3]}
-                  showMemoryChip={frame >= MEMORY_SAVED}
-                  memorySavedFrame={MEMORY_SAVED}
-                  splitAlignLeft={isSplitOrOutro}
-                />
-              </AbsoluteFill>
+                <div
+                  style={{
+                    position: "relative",
+                    aspectRatio: `${aspectRatio}`,
+                    height: "100%",
+                    width: "auto",
+                    maxWidth: "100%",
+                    maxHeight: "100%",
+                    borderRadius: layout.isVertical ? 22 : 18,
+                    overflow: "hidden",
+                    border: "1.5px solid rgba(56, 189, 248, 0.36)",
+                    backgroundColor: "#060a13",
+                    boxShadow:
+                      "0 36px 115px rgba(0, 217, 255, 0.18), 0 0 0 1px rgba(255,255,255,0.05)",
+                  }}
+                >
+                  {/* RIGHT SIDE (Base): REAL Helix Advanced Mode */}
+                  <Img
+                    src={getRealUiSrc(variant, "advancedTiled")}
+                    style={{
+                      position: "absolute",
+                      inset: 0,
+                      width: "100%",
+                      height: "100%",
+                      objectFit: "cover",
+                      display: "block",
+                    }}
+                  />
 
-              {/* Luminous Split Divider Beam + Glassmorphic < | > Handle + Mode Badges */}
-              {isSplitOrOutro && (
-                <>
+                  {/* LEFT SIDE (Clipped): REAL Helix Simple Mode */}
+                  <div
+                    style={{
+                      position: "absolute",
+                      inset: 0,
+                      clipPath: `inset(0 ${Math.max(0, 100 - splitPercent)}% 0 0)`,
+                      backgroundColor: "#060a13",
+                    }}
+                  >
+                    <Img
+                      src={getRealUiSrc(variant, simpleView)}
+                      style={{
+                        position: "absolute",
+                        inset: 0,
+                        width: "100%",
+                        height: "100%",
+                        objectFit: "cover",
+                        display: "block",
+                      }}
+                    />
+                  </div>
+
+                  {/* Luminous Split Divider Line + Glassmorphic Handle */}
                   <div
                     style={{
                       position: "absolute",
                       top: 0,
                       bottom: 0,
                       left: `${splitPercent}%`,
-                      width: 3,
-                      transform: "translateX(-50%)",
+                      width: 2.5,
                       background:
-                        "linear-gradient(180deg, rgba(0,217,255,0.98) 0%, rgba(16,185,129,0.98) 100%)",
+                        "linear-gradient(180deg, #00D9FF 0%, #34D399 50%, #00D9FF 100%)",
                       boxShadow:
-                        "0 0 26px rgba(0, 217, 255, 0.85), 0 0 8px rgba(16, 185, 129, 0.8)",
-                      zIndex: 6,
-                    }}
-                  />
-                  {/* Glassmorphic Center Handle Pill */}
-                  <div
-                    style={{
-                      position: "absolute",
-                      top: "50%",
-                      left: `${splitPercent}%`,
-                      transform: "translate(-50%, -50%)",
-                      width: 44,
-                      height: 44,
-                      borderRadius: 999,
-                      backgroundColor: "rgba(8, 15, 30, 0.9)",
-                      border: "1.5px solid rgba(56, 189, 248, 0.78)",
-                      boxShadow:
-                        "0 0 28px rgba(0, 217, 255, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.25)",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      gap: 1,
-                      color: "#e0f7ff",
-                      zIndex: 7,
+                        "0 0 22px rgba(0, 217, 255, 0.9), 0 0 44px rgba(16, 185, 129, 0.45)",
+                      zIndex: 10,
                     }}
                   >
-                    <ChevronLeft size={15} strokeWidth={2.5} />
-                    <ChevronRight size={15} strokeWidth={2.5} />
+                    <div
+                      style={{
+                        position: "absolute",
+                        top: "50%",
+                        left: "50%",
+                        transform: "translate(-50%, -50%)",
+                        width: 44,
+                        height: 44,
+                        borderRadius: "50%",
+                        backgroundColor: "rgba(7, 11, 20, 0.94)",
+                        border: "1.5px solid rgba(0, 217, 255, 0.78)",
+                        boxShadow:
+                          "0 0 24px rgba(0, 217, 255, 0.48), 0 8px 24px rgba(0,0,0,0.65)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: 1,
+                      }}
+                    >
+                      <ChevronLeft size={14} color={BRAND.electricCyan} />
+                      <ChevronRight size={14} color={BRAND.electricCyan} />
+                    </div>
                   </div>
 
-                  {/* Left Badge */}
+                  {/* Bottom Pill Badges */}
                   <div
                     style={{
                       position: "absolute",
                       bottom: 16,
-                      left: 24,
-                      padding: "8px 14px",
-                      borderRadius: 10,
-                      backgroundColor: "rgba(6, 11, 20, 0.9)",
-                      border: "1px solid rgba(0, 217, 255, 0.48)",
-                      boxShadow: "0 8px 24px rgba(0, 0, 0, 0.5)",
+                      left: 16,
+                      padding: "6px 13px",
+                      borderRadius: 999,
+                      backgroundColor: "rgba(6, 12, 24, 0.92)",
+                      border: "1px solid rgba(56, 189, 248, 0.48)",
+                      boxShadow: "0 10px 28px rgba(0,0,0,0.6)",
                       fontFamily: FONTS.sans,
-                      fontSize: 13,
+                      fontSize: 12,
                       fontWeight: 700,
-                      color: "#e0f7ff",
+                      color: "#e0f2fe",
                       display: "inline-flex",
                       alignItems: "center",
-                      gap: 8,
-                      zIndex: 7,
+                      gap: 6,
+                      zIndex: 12,
                     }}
                   >
-                    <Compass size={15} color={BRAND.electricCyan} />
-                    Simple Mode · Calm Captain Chat
+                    <Compass size={13} color={BRAND.electricCyan} />
+                    <span>Simple · 1 thread</span>
                   </div>
-
-                  {/* Right Badge */}
                   <div
                     style={{
                       position: "absolute",
                       bottom: 16,
-                      right: 24,
-                      padding: "8px 14px",
-                      borderRadius: 10,
-                      backgroundColor: "rgba(6, 11, 20, 0.9)",
-                      border: "1px solid rgba(139, 92, 246, 0.5)",
-                      boxShadow: "0 8px 24px rgba(0, 0, 0, 0.5)",
+                      right: 16,
+                      padding: "6px 13px",
+                      borderRadius: 999,
+                      backgroundColor: "rgba(12, 10, 28, 0.92)",
+                      border: "1px solid rgba(139, 92, 246, 0.48)",
+                      boxShadow: "0 10px 28px rgba(0,0,0,0.6)",
                       fontFamily: FONTS.sans,
-                      fontSize: 13,
+                      fontSize: 12,
                       fontWeight: 700,
                       color: "#ede9fe",
                       display: "inline-flex",
                       alignItems: "center",
-                      gap: 8,
-                      zIndex: 7,
+                      gap: 6,
+                      zIndex: 12,
                     }}
                   >
-                    <Layers size={15} color={BRAND.violet} />
-                    Advanced Mode · Full Mission Control
+                    <Layers size={13} color={BRAND.violet} />
+                    <span>
+                      {layout.isVertical ? "Advanced · Mission Control" : "Advanced · 4 panes"}
+                    </span>
                   </div>
-                </>
-              )}
-
-              {/* Bliss Ripple */}
-              {ripple > 0 && ripple < 1 && (
-                <div
-                  style={{
-                    position: "absolute",
-                    top: -36,
-                    right: 76,
-                    width: 120 + ripple * 2400,
-                    height: 120 + ripple * 2400,
-                    borderRadius: "50%",
-                    transform: "translate(50%, -50%)",
-                    border: "2px solid rgba(0, 217, 255, 0.72)",
-                    background:
-                      "radial-gradient(circle, rgba(0, 217, 255, 0.3) 0%, rgba(16, 185, 129, 0.14) 45%, transparent 72%)",
-                    opacity: 1 - ripple,
-                    pointerEvents: "none",
-                  }}
-                />
-              )}
-            </div>
-
-            {cursorOpacity > 0.01 && (
-              <div
-                style={{
-                  position: "absolute",
-                  right: interpolate(cursorT, [0, 1], [380, 108]),
-                  top: interpolate(cursorT, [0, 1], [290, 20]),
-                  opacity: cursorOpacity,
-                  transform: `scale(${pressScale})`,
-                  pointerEvents: "none",
-                  filter: "drop-shadow(0 6px 14px rgba(0,0,0,0.7))",
-                  zIndex: 12,
-                }}
-              >
-                <MousePointer2
-                  size={28}
-                  fill="#ffffff"
-                  color="#0f172a"
-                  strokeWidth={1.75}
-                />
+                </div>
               </div>
             )}
-          </div>
-        </CinematicStage>
-      </AbsoluteFill>
+          </CinematicStage>
+        </AbsoluteFill>
+      )}
 
-      {/* Hero Outro CTA */}
-      {isOutro && (
+      {/* Clean Outro AFTER app window scales out */}
+      {showOutro && (
         <SocialOutroCard
-          outroStartFrame={OUTRO_START}
-          badgeText="Helix ACP Harness · Instant Mode Switching"
-          headline="Two views. One workspace."
-          subheadline="Switch between Simple calm and Advanced Mission Control anytime."
-          heroVisual={
-            <ModeTogglePill mode="simple" highlightPulse={0.95} scale={1.55} />
-          }
+          outroStartFrame={OUTRO_START + APP_EXIT_FRAMES + 2}
+          badgeText="CAPTAIN MODE · SIMPLE VIEW"
+          heroVisual={<HelixLogo size={layout.isVertical ? 88 : 104} />}
+          headline="Less juggling. More shipping."
+          subheadline="1 coordinator chat spawns & tracks parallel branches — saving time and cognitive load."
         />
       )}
     </AbsoluteFill>

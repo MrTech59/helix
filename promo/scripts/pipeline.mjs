@@ -240,6 +240,18 @@ function main() {
   console.log(`Mode    : ${opts.qaOnly ? "QA ONLY" : opts.preview ? "FAST PREVIEW (50%)" : "WORLD-CLASS SOCIAL DELIVERY"}`);
   console.log(`Out Dir : ${opts.outDir}`);
 
+  if (!opts.qaOnly && !opts.skipRender) {
+    const manifestPath = path.join(PUBLIC_DIR, "media", "real-ui", "manifest.json");
+    const forceRefreshUi = process.argv.includes("--refresh-ui");
+    if (forceRefreshUi || !fs.existsSync(manifestPath)) {
+      console.log("\n[0/5] Capturing real Helix UI screenshots (2x Retina via Chrome CDP)...");
+      const secs = runChecked(process.execPath, [path.join(PROMO_ROOT, "scripts", "capture-real-ui.mjs")], {
+        label: "capture-real-ui",
+      });
+      console.log(`  ✓ Real Helix UI captured in ${secs}s`);
+    }
+  }
+
   if (!opts.qaOnly && !opts.skipAudio) {
     generateAudioForTargets(targetObjects);
   } else if (!opts.qaOnly) {

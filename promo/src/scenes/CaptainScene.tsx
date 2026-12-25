@@ -21,8 +21,6 @@ import {
   LayoutGrid,
   Loader2,
   MessageSquare,
-  MousePointer2,
-  Search,
   Server,
   ShieldCheck,
   Sparkles,
@@ -37,7 +35,12 @@ import {
   useLayoutMode,
   useSafeZone,
 } from "../components/SharedMotion";
-import { HelixLogo } from "../components/HelixLogo";
+import {
+  getToggleTransformOrigin,
+  RealHelixFrame,
+  RealUiVariant,
+  RealUiViewKey,
+} from "../components/RealHelixFrame";
 
 export interface WorkstreamCardData {
   title: string;
@@ -1547,23 +1550,15 @@ export const CaptainScene: React.FC<{
   durationInFrames?: number;
 }> = ({ durationInFrames = 300 }) => {
   const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
   const layout = useLayoutMode();
   const safe = useSafeZone();
 
   const act7Start = HELIX_PROMO_CUES.cues.act7CaptainStart.frame; // 1740
   const toggleClickLocal = HELIX_PROMO_CUES.cues.act7ToggleClick.frame - act7Start; // 86
   const blissLocal = HELIX_PROMO_CUES.cues.act7BlissStart.frame - act7Start; // 90
-  const done1Local = HELIX_PROMO_CUES.cues.act7WorkstreamDone1.frame - act7Start; // 180
-  const done2Local = HELIX_PROMO_CUES.cues.act7WorkstreamDone2.frame - act7Start; // 216
   const done3Local = HELIX_PROMO_CUES.cues.act7WorkstreamDone3.frame - act7Start; // 252
 
-  const isSimple = frame >= blissLocal;
-  const blissProgress = spring({
-    frame: Math.max(0, frame - blissLocal),
-    fps,
-    config: { damping: 20, stiffness: 88 },
-  });
+  const isSimple = frame >= toggleClickLocal;
 
   // Smooth camera zoom into top-right Simple | Advanced toggle pill on click
   const zoomIn = interpolate(
@@ -1624,28 +1619,55 @@ export const CaptainScene: React.FC<{
     { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
   );
 
-  const conversationStart = blissLocal + 36; // 126
-  const captainReplyStart = blissLocal + 48; // 138
   const workstreamsStart = blissLocal + 62; // 152
   const memoryStart = done3Local + 12; // 264
 
-  const doneCount =
-    frame >= done3Local ? 3 : frame >= done2Local ? 2 : frame >= done1Local ? 1 : 0;
+  const variant: RealUiVariant = layout.isVertical ? "vertical" : "landscape";
+  let baseView: RealUiViewKey = "advancedTiled";
+  let overlayView: RealUiViewKey | undefined;
+  let overlayOpacity = 0;
+
+  if (!isSimple) {
+    baseView = "advancedTiled";
+  } else if (frame < workstreamsStart) {
+    baseView = "advancedTiled";
+    overlayView = "simpleCaptainActive";
+    overlayOpacity = interpolate(frame, [blissLocal, blissLocal + 12], [0, 1], {
+      extrapolateLeft: "clamp",
+      extrapolateRight: "clamp",
+    });
+  } else if (frame < memoryStart) {
+    baseView = "simpleCaptainActive";
+    overlayView = "simpleCaptainWorkstreams";
+    overlayOpacity = interpolate(
+      frame,
+      [workstreamsStart, workstreamsStart + 12],
+      [0, 1],
+      { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+    );
+  } else {
+    baseView = "simpleCaptainWorkstreams";
+    overlayView = "simpleCaptainMemory";
+    overlayOpacity = interpolate(frame, [memoryStart, memoryStart + 10], [0, 1], {
+      extrapolateLeft: "clamp",
+      extrapolateRight: "clamp",
+    });
+  }
 
   return (
     <AbsoluteFill style={{ backgroundColor: BRAND.bgDeep }}>
       <CinematicBackdrop
         primaryGlow={isSimple ? BRAND.emerald : BRAND.amber}
         secondaryGlow={isSimple ? BRAND.electricCyan : BRAND.rose}
-        gridOpacity={isSimple ? 0.05 : 0.14}
+        gridOpacity={isSimple ? 0.05 : 0.12}
         pulseOnBeat={!isSimple}
         calmness={isSimple ? 1 : 0}
       />
 
       <AbsoluteFill
         style={{
-          paddingTop: layout.isVertical ? safe.top : safe.top,
-          paddingBottom: layout.isVertical ? safe.bottom : safe.bottom,
+          paddingTop: safe.top,
+          paddingBottom: safe.bottom,
           paddingLeft: safe.left,
           paddingRight: safe.right,
           display: "flex",
@@ -1654,180 +1676,47 @@ export const CaptainScene: React.FC<{
           zIndex: 2,
         }}
       >
-        {/* Editorial Kinetic Headline (NO duplicate toggle pill!) */}
         <EditorialCaption
           kicker={
             isSimple
-              ? "SIMPLE MODE · CAPTAIN COORDINATOR"
-              : "TOO MANY TABS & TERMINALS?"
+              ? "INTRODUCING CAPTAIN MODE"
+              : "TOO MANY PANES & APPROVALS?"
           }
           headline={
             isSimple
-              ? "One calm thread. A fleet behind it."
-              : "One click from chaos to calm."
+              ? "One AI coordinator runs every task — saving time & focus."
+              : "Collapse 4 panes into one calm thread."
           }
           kickerColor={isSimple ? BRAND.emerald : BRAND.amber}
           sectionStartFrame={isSimple ? blissLocal : 0}
           compact={layout.isVertical}
         />
 
-        {/* 3D Perspective Stage */}
+        {/* 3D Perspective Stage showing 100% REAL Helix UI */}
         <CinematicStage
           scale={stageScale}
           rotateX={stageRotateX}
-          transformOrigin="92% 4%"
+          transformOrigin={getToggleTransformOrigin(variant, "simple")}
         >
-          <div
-            style={{
-              flex: 1,
-              borderRadius: 20,
-              overflow: "hidden",
-              border: `1px solid ${
-                isSimple
-                  ? "rgba(56, 189, 248, 0.36)"
-                  : "rgba(245, 158, 11, 0.38)"
-              }`,
-              backgroundColor: "#070b14",
-              boxShadow: isSimple
-                ? "0 32px 100px rgba(0, 217, 255, 0.18), 0 0 0 1px rgba(255,255,255,0.04)"
-                : "0 26px 80px rgba(0, 0, 0, 0.65)",
-              display: "flex",
-              flexDirection: "column",
-              position: "relative",
-            }}
-          >
-            {/* Window TitleBar (Single Hero Toggle Pill) */}
-            <div
-              style={{
-                height: 46,
-                padding: "0 16px",
-                backgroundColor: "rgba(10, 15, 28, 0.96)",
-                borderBottom: "1px solid rgba(148, 163, 184, 0.14)",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                flexShrink: 0,
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <HelixLogo size={22} />
-                <span
-                  style={{
-                    fontFamily: FONTS.display,
-                    fontSize: 13.5,
-                    fontWeight: 700,
-                    color: BRAND.textPrimary,
-                  }}
-                >
-                  Helix
-                </span>
-              </div>
-              {!layout.isVertical && (
-                <div
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 8,
-                    padding: "4px 14px",
-                    borderRadius: 8,
-                    backgroundColor: "rgba(15, 23, 42, 0.85)",
-                    border: "1px solid rgba(148, 163, 184, 0.16)",
-                    fontSize: 12,
-                    fontFamily: FONTS.sans,
-                    color: BRAND.textMuted,
-                  }}
-                >
-                  <Search size={12} />
-                  <span>Search projects, chats, or commands…</span>
-                </div>
-              )}
-              <ModeTogglePill
-                mode={isSimple ? "simple" : "advanced"}
-                highlightPulse={isSimple ? 1 - rippleProgress * 0.55 : 0.4 + toggleFocus * 0.6}
-                scale={0.92}
-                pressScale={pressScale}
-              />
-            </div>
-
-            {/* Crossfade from Advanced Chaos -> Simple Captain Bliss */}
-            <div style={{ flex: 1, position: "relative", display: "flex", minHeight: 0 }}>
-              {!isSimple ? (
-                <AdvancedModeSurface
-                  frame={frame}
-                  chaosIntensity={1}
-                  compact={layout.isVertical}
-                  alertFrames={[12, 34, 56]}
-                />
-              ) : (
-                <div
-                  style={{
-                    flex: 1,
-                    display: "flex",
-                    opacity: 0.45 + 0.55 * blissProgress,
-                    transform: `scale(${0.985 + 0.015 * blissProgress})`,
-                  }}
-                >
-                  <SimpleCaptainSurface
-                    frame={frame}
-                    showConversation={frame >= conversationStart}
-                    conversationStartFrame={conversationStart}
-                    showCaptainReply={frame >= captainReplyStart}
-                    captainReplyFrame={captainReplyStart}
-                    showWorkstreams={frame >= workstreamsStart}
-                    workstreamsStartFrame={workstreamsStart}
-                    workstreamsDoneCount={doneCount}
-                    workstreamDoneFrames={[done1Local, done2Local, done3Local]}
-                    showMemoryChip={frame >= memoryStart}
-                    memorySavedFrame={memoryStart}
-                    compact={layout.isVertical}
-                  />
-                </div>
-              )}
-
-              {/* Luminous Bliss Ripple on Toggle */}
-              {rippleProgress > 0 && rippleProgress < 1 && (
-                <div
-                  style={{
-                    position: "absolute",
-                    top: -36,
-                    right: 76,
-                    width: 120 + rippleProgress * 2400,
-                    height: 120 + rippleProgress * 2400,
-                    borderRadius: "50%",
-                    transform: "translate(50%, -50%)",
-                    border: "2px solid rgba(0, 217, 255, 0.72)",
-                    background:
-                      "radial-gradient(circle, rgba(0, 217, 255, 0.3) 0%, rgba(16, 185, 129, 0.14) 45%, transparent 72%)",
-                    opacity: 1 - rippleProgress,
-                    pointerEvents: "none",
-                  }}
-                />
-              )}
-            </div>
-
-            {/* Animated Cursor clicking the Simple toggle */}
-            {cursorOpacity > 0.01 && (
-              <div
-                style={{
-                  position: "absolute",
-                  right: interpolate(cursorProgress, [0, 1], [340, 108]),
-                  top: interpolate(cursorProgress, [0, 1], [240, 20]),
-                  opacity: cursorOpacity,
-                  transform: `scale(${pressScale})`,
-                  pointerEvents: "none",
-                  filter: "drop-shadow(0 6px 14px rgba(0,0,0,0.7))",
-                  zIndex: 12,
-                }}
-              >
-                <MousePointer2
-                  size={28}
-                  fill="#ffffff"
-                  color="#0f172a"
-                  strokeWidth={1.75}
-                />
-              </div>
-            )}
-          </div>
+          <RealHelixFrame
+            variant={variant}
+            view={baseView}
+            overlayView={overlayView}
+            overlayOpacity={overlayOpacity}
+            mood={isSimple ? "bliss" : "chaos"}
+            highlightButton={
+              toggleFocus > 0.05 || (isSimple && rippleProgress < 0.85)
+                ? "simple"
+                : null
+            }
+            highlightIntensity={Math.max(toggleFocus, 1 - rippleProgress)}
+            cursorOpacity={cursorOpacity}
+            cursorProgress={cursorProgress}
+            cursorTarget="simple"
+            cursorPressScale={pressScale}
+            rippleProgress={rippleProgress}
+            rippleOrigin="simple"
+          />
         </CinematicStage>
       </AbsoluteFill>
 

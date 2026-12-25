@@ -94,7 +94,18 @@ export const RemotionRoot: React.FC = () => {
         fps={FPS}
         width={1920}
         height={1080}
-        defaultProps={{ enableAudio: true }}
+        defaultProps={{ format: "landscape", enableAudio: true }}
+      />
+      <Composition
+        id={SIMPLE_VS_ADVANCED_CUES.idVertical}
+        component={
+          HelixSimpleVsAdvanced as unknown as React.FC<Record<string, unknown>>
+        }
+        durationInFrames={SIMPLE_VS_ADVANCED_FRAMES}
+        fps={FPS}
+        width={1080}
+        height={1920}
+        defaultProps={{ format: "vertical", enableAudio: true }}
       />
       <Composition
         id="HelixTeamworkSocial"

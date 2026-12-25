@@ -17,6 +17,7 @@ export const PRIMARY_TARGETS = [
   "captain-16x9",
   "captain-9x16",
   "simple-vs-advanced",
+  "simple-vs-advanced-9x16",
   "promo-16x9",
 ];
 
@@ -37,7 +38,7 @@ export function getTargets(contract = loadCuesContract()) {
       audioRelPath: compositions.captainBliss.audioFile,
       audioScript: "scripts/generate-captain-audio.mjs",
       outputFile: "helix-captain-bliss-16x9.mp4",
-      heroThumbSec: 19.6,
+      heroThumbSec: 13.5,
       isVertical: false,
     },
     "captain-9x16": {
@@ -51,7 +52,7 @@ export function getTargets(contract = loadCuesContract()) {
       audioRelPath: compositions.captainBliss.audioFile,
       audioScript: "scripts/generate-captain-audio.mjs",
       outputFile: "helix-captain-bliss-9x16.mp4",
-      heroThumbSec: 19.6,
+      heroThumbSec: 13.5,
       isVertical: true,
     },
     "simple-vs-advanced": {
@@ -67,6 +68,20 @@ export function getTargets(contract = loadCuesContract()) {
       outputFile: "helix-simple-vs-advanced-16x9.mp4",
       heroThumbSec: 14.5,
       isVertical: false,
+    },
+    "simple-vs-advanced-9x16": {
+      key: "simple-vs-advanced-9x16",
+      slug: "helix-simple-vs-advanced-9x16",
+      compositionId: compositions.simpleVsAdvanced.idVertical,
+      width: safeZones.vertical.width,
+      height: safeZones.vertical.height,
+      durationSeconds: compositions.simpleVsAdvanced.durationSeconds,
+      durationFrames: compositions.simpleVsAdvanced.durationFrames,
+      audioRelPath: compositions.simpleVsAdvanced.audioFile,
+      audioScript: "scripts/generate-captain-audio.mjs",
+      outputFile: "helix-simple-vs-advanced-9x16.mp4",
+      heroThumbSec: 14.5,
+      isVertical: true,
     },
     "promo-16x9": {
       key: "promo-16x9",

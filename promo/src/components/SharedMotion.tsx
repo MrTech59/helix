@@ -269,6 +269,8 @@ export const KineticHeadline: React.FC<KineticHeadlineProps> = ({
   return (
     <div
       style={{
+        position: "relative",
+        zIndex: 20,
         display: "flex",
         flexDirection: "column",
         alignItems:
@@ -386,6 +388,8 @@ export const WindowFrame: React.FC<WindowFrameProps> = ({
   return (
     <div
       style={{
+        position: "relative",
+        zIndex: 20,
         display: "flex",
         flexDirection: "column",
         borderRadius: 18,
@@ -720,6 +724,8 @@ export const EditorialCaption: React.FC<EditorialCaptionProps> = ({
   return (
     <div
       style={{
+        position: "relative",
+        zIndex: 20,
         display: "flex",
         flexDirection: "column",
         alignItems: align === "center" ? "center" : "flex-start",
@@ -804,6 +810,8 @@ export const CinematicStage: React.FC<CinematicStageProps> = ({
         flex: 1,
         display: "flex",
         minHeight: 0,
+        overflow: "hidden",
+        borderRadius: 20,
         perspective: 1600,
         ...style,
       }}

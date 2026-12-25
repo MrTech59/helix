@@ -3,13 +3,12 @@ import {
   AbsoluteFill,
   Audio,
   Easing,
+  Img,
   interpolate,
-  spring,
   staticFile,
   useCurrentFrame,
-  useVideoConfig,
 } from "remotion";
-import { Compass, MousePointer2, Search } from "lucide-react";
+import { ChevronLeft, ChevronRight, Compass, GitBranch, Layers } from "lucide-react";
 import { BRAND, CAPTAIN_BLISS_CUES, PromoFormat } from "./design/tokens";
 import { FONTS } from "./design/fonts";
 import {
@@ -22,13 +21,16 @@ import {
 } from "./components/SharedMotion";
 import { HelixLogo } from "./components/HelixLogo";
 import {
-  AdvancedModeSurface,
-  CAPTAIN_PROMPT_FULL,
-  ModeTogglePill,
-  SimpleCaptainSurface,
-} from "./scenes/CaptainScene";
+  getInteractFrameSrc,
+  getRealUiSrc,
+  getToggleTransformOrigin,
+  getWorkstreamsBtnRect,
+  REAL_UI_MANIFEST,
+  RealHelixFrame,
+  RealUiVariant,
+} from "./components/RealHelixFrame";
 
-export const CAPTAIN_BLISS_FRAMES = CAPTAIN_BLISS_CUES.durationFrames; // 900f / 30.0s
+export const CAPTAIN_BLISS_FRAMES = CAPTAIN_BLISS_CUES.durationFrames; // 540f / 18.0s
 
 export interface HelixCaptainBlissProps {
   format?: PromoFormat;
@@ -39,54 +41,49 @@ export const HelixCaptainBliss: React.FC<HelixCaptainBlissProps> = ({
   enableAudio = true,
 }) => {
   const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
   const layout = useLayoutMode();
   const safe = useSafeZone();
+  const variant: RealUiVariant = layout.isVertical ? "vertical" : "landscape";
 
   const { cues } = CAPTAIN_BLISS_CUES;
-  const CHAOS_END = cues.chaosEnd.frame; // 165
-  const TOGGLE_CLICK = cues.toggleClick.frame; // 176
-  const BLISS_FRAME = cues.blissBloom.frame; // 180
-  const ORCHESTRATE_START = 330; // section start from cues.json
-  const PROMPT_TYPE_START = cues.promptTypeStart.frame; // 336
-  const PROMPT_SEND = cues.promptSend.frame; // 390
-  const CAPTAIN_REPLY = cues.captainReply.frame; // 408
-  const WORKSTREAMS_SPAWN = cues.workstreamsSpawn.frame; // 435
-  const DONE_1 = cues.workstreamDone1.frame; // 495
-  const DONE_2 = cues.workstreamDone2.frame; // 540
-  const DONE_3 = cues.workstreamDone3.frame; // 585
-  const MEMORY_SAVED = cues.memorySaved.frame; // 609
-  const PEEK_START = cues.peekStart.frame; // 645
-  const PEEK_END = cues.peekEnd.frame; // 744
-  const OUTRO_START = cues.outroStart.frame; // 765
+  const CURSOR_START = cues.cursorStart.frame; // 69 (2.3s)
+  const CHAOS_END = cues.chaosEnd.frame; // 105 (3.5s)
+  const TOGGLE_CLICK = cues.toggleClick.frame; // 116 (3.87s)
+  const BLISS_FRAME = cues.blissBloom.frame; // 120 (4.0s)
+  const TYPE_START = cues.promptTypeStart.frame; // 132 (4.4s)
+  const PROMPT_SEND = cues.promptSend.frame; // 192 (6.4s)
+  const DRAWER_CLICK = cues.drawerClick.frame; // 234 (7.8s)
+  const WORKSTREAMS_SPAWN = cues.workstreamsSpawn.frame; // 240 (8.0s)
+  const BADGE_PULSE = cues.badgePulse.frame; // 282 (9.4s)
+  const SPLIT_START = cues.splitStart.frame; // 345 (11.5s)
+  const SPLIT_LOCK = cues.splitLock.frame; // 390 (13.0s)
+  const OUTRO_START = cues.outroStart.frame; // 450 (15.0s)
 
-  const isOutro = frame >= OUTRO_START;
-  const isAdvancedPeek = frame >= PEEK_START && frame < PEEK_END;
-  const isSimple = frame >= BLISS_FRAME && !isAdvancedPeek;
-  const isChaos = frame < BLISS_FRAME;
+  // Clean scale-out (100% -> 96%, opacity 1 -> 0 over 10 frames) BEFORE Outro appears
+  const APP_EXIT_FRAMES = 10;
+  const appExitProgress = interpolate(
+    frame,
+    [OUTRO_START, OUTRO_START + APP_EXIT_FRAMES],
+    [0, 1],
+    {
+      extrapolateLeft: "clamp",
+      extrapolateRight: "clamp",
+      easing: Easing.in(Easing.cubic),
+    },
+  );
+  const appOpacity = 1 - appExitProgress;
+  const appExitScale = 1 - 0.04 * appExitProgress;
+  const showOutro = frame >= OUTRO_START + APP_EXIT_FRAMES + 2;
 
-  const blissBloom = spring({
-    frame: Math.max(0, frame - BLISS_FRAME),
-    fps,
-    config: { damping: 22, stiffness: 85 },
-  });
+  // Hard snap into Simple Mode on TOGGLE_CLICK, snap drawer open on DRAWER_CLICK
+  const isChaos = frame < TOGGLE_CLICK;
+  const isWorkstreams = frame >= DRAWER_CLICK && frame < SPLIT_START;
+  const isSplitOrOutro = frame >= SPLIT_START;
 
-  const ripple = interpolate(frame, [BLISS_FRAME, BLISS_FRAME + 40], [0, 1], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-  });
-
-  // Cinematic 3D camera choreography:
-  // 1. Subtle tense push-in during Chaos hook (0..126f)
-  // 2. Smooth zoom into the top-right Simple | Advanced toggle pill on click (126..176f -> pull-back 184..220f)
-  // 3. Serene floating hero perspective in Bliss (subtle breathing drift)
-  const chaosPush = interpolate(frame, [0, cues.cursorStart.frame], [0, 0.032], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-  });
+  // Fast camera zoom onto the REAL Simple | Advanced button, crisp pull-back after click
   const toggleZoomIn = interpolate(
     frame,
-    [cues.cursorStart.frame, TOGGLE_CLICK],
+    [CURSOR_START, TOGGLE_CLICK],
     [0, 1],
     {
       extrapolateLeft: "clamp",
@@ -96,7 +93,7 @@ export const HelixCaptainBliss: React.FC<HelixCaptainBlissProps> = ({
   );
   const toggleZoomOut = interpolate(
     frame,
-    [BLISS_FRAME + 4, BLISS_FRAME + 40],
+    [TOGGLE_CLICK, TOGGLE_CLICK + 22],
     [0, 1],
     {
       extrapolateLeft: "clamp",
@@ -105,118 +102,163 @@ export const HelixCaptainBliss: React.FC<HelixCaptainBlissProps> = ({
     },
   );
   const toggleFocus = Math.max(0, toggleZoomIn - toggleZoomOut);
-  const floatDriftY =
-    !isChaos && !isOutro ? Math.sin((frame - BLISS_FRAME) * 0.035) * 3 : 0;
+
+  // Subtle live motion during Simple Mode & Workstreams
+  const blissLiveDrift = interpolate(
+    frame,
+    [BLISS_FRAME + 8, SPLIT_START],
+    [0, 1],
+    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+  );
+  const workstreamZoom = isWorkstreams
+    ? interpolate(
+        frame,
+        [WORKSTREAMS_SPAWN, WORKSTREAMS_SPAWN + 18, SPLIT_START - 10, SPLIT_START],
+        [0, 1, 1, 0],
+        { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+      ) * 0.032
+    : 0;
 
   const stageScale =
-    1 +
-    (isChaos ? chaosPush * (1 - toggleFocus) : 0) +
-    toggleFocus * (layout.isVertical ? 0.34 : 0.54);
-  const stageRotateX =
-    !isChaos && !isAdvancedPeek ? 2.0 * (1 - toggleFocus) : isAdvancedPeek ? 1.2 : 0;
-  const stageRotateY =
-    !isChaos && !isAdvancedPeek
-      ? Math.sin((frame - BLISS_FRAME) * 0.025) * 0.8 * (1 - toggleFocus)
-      : 0;
+    (1 +
+      toggleFocus * (layout.isVertical ? 0.36 : 0.5) +
+      (!isChaos && !isSplitOrOutro ? blissLiveDrift * 0.02 + workstreamZoom : 0)) *
+    appExitScale;
+  const stageRotateX = !isChaos ? 1.2 * (1 - toggleFocus) : 0;
 
-  // Tactile pill depression bounce on click (both main toggle and peek clicks)
-  const computePressScale = (clickFrame: number): number => {
-    const d = frame - clickFrame;
-    if (d < 0 || d >= 10) return 1;
-    return interpolate(d, [0, 3, 7, 10], [1, 0.91, 1.04, 1], {
+  // Chaos micro-shake on alert hits
+  const chaosAlertFrames = [cues.chaosAlert1.frame, cues.chaosAlert2.frame];
+  let shakeX = 0;
+  if (isChaos && frame < CHAOS_END) {
+    for (const af of chaosAlertFrames) {
+      const d = frame - af;
+      if (d >= 0 && d < 7) {
+        shakeX += Math.sin(d * 2.4) * (1 - d / 7) * 3.2;
+      }
+    }
+  }
+
+  // Click ripple starting right on TOGGLE_CLICK
+  const ripple = interpolate(frame, [TOGGLE_CLICK, TOGGLE_CLICK + 26], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
+
+  // Tactile pill depression bounce on TOGGLE_CLICK or DRAWER_CLICK
+  const activeClickFrame = frame >= PROMPT_SEND ? DRAWER_CLICK : TOGGLE_CLICK;
+  const clickDelta = frame - activeClickFrame;
+  const pressScale =
+    clickDelta >= 0 && clickDelta < 9
+      ? interpolate(clickDelta, [0, 2, 6, 9], [1, 0.89, 1.05, 1], {
+          extrapolateLeft: "clamp",
+          extrapolateRight: "clamp",
+        })
+      : 1;
+
+  // Phase 1 Cursor: glides to Simple toggle (CURSOR_START .. TOGGLE_CLICK)
+  // Phase 2 Cursor: glides to Workstreams 3 button (PROMPT_SEND + 10 .. DRAWER_CLICK)
+  const isDrawerCursorPhase = frame >= PROMPT_SEND + 8 && frame < WORKSTREAMS_SPAWN + 14;
+  const cursorT = isDrawerCursorPhase
+    ? interpolate(frame, [PROMPT_SEND + 10, DRAWER_CLICK - 2], [0, 1], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+        easing: Easing.inOut(Easing.cubic),
+      })
+    : interpolate(frame, [CURSOR_START, TOGGLE_CLICK - 2], [0, 1], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+        easing: Easing.inOut(Easing.cubic),
+      });
+
+  const toggleCursorOpacity = interpolate(
+    frame,
+    [CURSOR_START - 4, CURSOR_START + 5, TOGGLE_CLICK + 10, TOGGLE_CLICK + 18],
+    [0, 1, 1, 0],
+    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+  );
+  const drawerCursorOpacity = interpolate(
+    frame,
+    [PROMPT_SEND + 8, PROMPT_SEND + 16, DRAWER_CLICK + 8, DRAWER_CLICK + 16],
+    [0, 1, 1, 0],
+    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+  );
+  const cursorOpacity = isDrawerCursorPhase
+    ? drawerCursorOpacity
+    : toggleCursorOpacity;
+
+  // Real live typing frame index during TYPE_START .. PROMPT_SEND
+  let liveCustomSrc: string | undefined;
+  if (!isChaos && !isWorkstreams && !isSplitOrOutro && frame >= TYPE_START && frame < PROMPT_SEND) {
+    const typingProgress = interpolate(frame, [TYPE_START, PROMPT_SEND - 8], [0, 15], {
       extrapolateLeft: "clamp",
       extrapolateRight: "clamp",
     });
-  };
-  const pressScale =
-    computePressScale(TOGGLE_CLICK) *
-    computePressScale(PEEK_START) *
-    computePressScale(PEEK_END);
+    liveCustomSrc = getInteractFrameSrc(variant, typingProgress);
+  }
 
-  // Bezier-eased cursor gliding to the TitleBar Simple toggle
-  const cursorT = interpolate(
+  // Purposeful split-screen wipe (11.5s..15.0s): sweep left -> right once, pause, then lock at 50/50 for ~2s!
+  const splitSweepRight = interpolate(
     frame,
-    [cues.cursorStart.frame, TOGGLE_CLICK - 2],
-    [0, 1],
+    [SPLIT_START, SPLIT_START + 22],
+    [100, 22],
     {
       extrapolateLeft: "clamp",
       extrapolateRight: "clamp",
       easing: Easing.inOut(Easing.cubic),
     },
   );
-  const cursorOpacity = interpolate(
+  const splitReturnCenter = interpolate(
     frame,
-    [cues.cursorStart.frame - 6, cues.cursorStart.frame + 6, BLISS_FRAME + 8, BLISS_FRAME + 22],
-    [0, 1, 1, 0],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+    [SPLIT_START + 30, SPLIT_LOCK],
+    [22, 50],
+    {
+      extrapolateLeft: "clamp",
+      extrapolateRight: "clamp",
+      easing: Easing.out(Easing.cubic),
+    },
   );
+  const splitPercent =
+    frame < SPLIT_START + 30 ? splitSweepRight : splitReturnCenter;
 
-  // Prompt typing -> Send -> Captain reply -> Workstreams -> Completions -> Memory
-  const typedChars =
-    frame >= PROMPT_TYPE_START && frame < PROMPT_SEND
-      ? Math.floor(
-          interpolate(
-            frame,
-            [PROMPT_TYPE_START, PROMPT_SEND - 4],
-            [0, CAPTAIN_PROMPT_FULL.length],
-            { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-          ),
-        )
-      : 0;
-  const showConversation = frame >= PROMPT_SEND;
-  const showCaptainReply = frame >= CAPTAIN_REPLY;
-  const showWorkstreams = frame >= WORKSTREAMS_SPAWN;
-  const workstreamsDoneCount =
-    frame >= DONE_3 ? 3 : frame >= DONE_2 ? 2 : frame >= DONE_1 ? 1 : 0;
-  const showMemoryChip = frame >= MEMORY_SAVED;
+  // Badge highlight pulse on "1 running · 1 waiting" when Workstreams drawer is open
+  const badgePulseAlpha = isWorkstreams
+    ? 0.55 + 0.45 * Math.sin((frame - BADGE_PULSE) * 0.25)
+    : 0;
 
-  // Editorial caption keyed by section (ZERO snap-back on outro!)
-  let kicker = "TOO MANY TABS, TERMINALS & ALERTS";
-  let headline = "AI coding shouldn't feel like air traffic control.";
+  // Editorial caption keyed by section
+  let kicker = "ADVANCED MODE · 4 TILED PANES + ALERTS";
+  let headline = "Too many panes, tabs & approval popups?";
   let kickerColor: string = BRAND.amber;
   let sectionStartFrame = 0;
 
-  if (frame >= PEEK_END) {
-    // Locked cleanly through outro fade-out (fixes T1 snap-back bug)
-    kicker = "BACK TO BLISS";
-    headline = "Calm by default. Power on demand.";
-    kickerColor = BRAND.emerald;
-    sectionStartFrame = PEEK_END;
-  } else if (isAdvancedPeek) {
-    kicker = "SAME LIVE WORKSPACE";
-    headline = "Full Mission Control is always one click away.";
-    kickerColor = BRAND.violet;
-    sectionStartFrame = PEEK_START;
-  } else if (frame >= ORCHESTRATE_START) {
-    kicker = "PARALLEL POWER, ZERO CLUTTER";
-    headline = "Ask once. Captain orchestrates local & remote workstreams.";
+  if (isSplitOrOutro) {
+    kicker = "TWO MODES · ONE LIVE WORKSPACE";
+    headline = "Simple Mode vs. 4-Pane Mission Control.";
     kickerColor = BRAND.electricCyan;
-    sectionStartFrame = ORCHESTRATE_START;
-  } else if (frame >= BLISS_FRAME) {
-    kicker = "SIMPLE MODE · CAPTAIN COORDINATOR";
-    headline = "Instant calm. One thread to lead them all.";
+    sectionStartFrame = SPLIT_START;
+  } else if (isWorkstreams) {
+    kicker = "FULL VISIBILITY · ZERO CLUTTER";
+    headline = "One drawer to check every branch at a glance.";
+    kickerColor = BRAND.electricCyan;
+    sectionStartFrame = DRAWER_CLICK;
+  } else if (!isChaos) {
+    kicker = "INTRODUCING CAPTAIN MODE";
+    headline = "1 coordinator chat spawns & tracks parallel agents.";
     kickerColor = BRAND.emerald;
-    sectionStartFrame = BLISS_FRAME;
+    sectionStartFrame = TOGGLE_CLICK;
   } else if (frame >= CHAOS_END) {
-    kicker = "ONE CLICK";
+    kicker = "ONE CLICK TO SIMPLE MODE";
     headline = "Exhale.";
     kickerColor = BRAND.electricCyan;
     sectionStartFrame = CHAOS_END;
   }
 
-  const outroOpacity = interpolate(
-    frame,
-    [OUTRO_START, OUTRO_START + 20],
-    [0, 1],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-  );
-
-  const chaosAlertFrames = [
-    cues.chaosAlert1.frame,
-    cues.chaosAlert2.frame,
-    cues.chaosAlert3.frame,
-    cues.chaosAlert4.frame,
-  ] as const;
+  const spec = REAL_UI_MANIFEST[variant];
+  const aspectRatio = spec.width / spec.height;
+  const highlightButton =
+    toggleFocus > 0.05 || (frame >= TOGGLE_CLICK && frame < TOGGLE_CLICK + 24)
+      ? "simple"
+      : null;
 
   return (
     <AbsoluteFill style={{ backgroundColor: BRAND.bgDeep }}>
@@ -225,236 +267,301 @@ export const HelixCaptainBliss: React.FC<HelixCaptainBlissProps> = ({
       )}
 
       <CinematicBackdrop
-        primaryGlow={
-          isChaos ? BRAND.amber : isAdvancedPeek ? BRAND.violet : BRAND.emerald
-        }
+        primaryGlow={isChaos ? BRAND.amber : BRAND.emerald}
         secondaryGlow={isChaos ? BRAND.rose : BRAND.electricCyan}
-        gridOpacity={isChaos ? 0.14 : 0.05}
+        gridOpacity={isChaos ? 0.12 : 0.05}
         pulseOnBeat={isChaos}
         calmness={isChaos ? 0 : 1}
       />
 
-      {/* Main Showcase Layout (strictly respects cues.json safeZones; fades smoothly into Outro) */}
-      <AbsoluteFill
-        style={{
-          paddingTop: safe.top,
-          paddingBottom: safe.bottom,
-          paddingLeft: safe.left,
-          paddingRight: safe.right,
-          display: "flex",
-          flexDirection: "column",
-          gap: layout.isVertical ? 18 : 20,
-          opacity: 1 - outroOpacity,
-        }}
-      >
-        {/* Editorial Kinetic Header (NO duplicate toggle pill!) */}
-        <EditorialCaption
-          kicker={kicker}
-          headline={headline}
-          kickerColor={kickerColor}
-          sectionStartFrame={sectionStartFrame}
-          compact={layout.isVertical}
-        />
-
-        {/* 3D Perspective Camera Stage */}
-        <CinematicStage
-          scale={stageScale}
-          translateY={floatDriftY}
-          rotateX={stageRotateX}
-          rotateY={stageRotateY}
-          transformOrigin="92% 4%"
+      {appOpacity > 0.005 && (
+        <AbsoluteFill
+          style={{
+            paddingTop: safe.top,
+            paddingBottom: safe.bottom,
+            paddingLeft: safe.left,
+            paddingRight: safe.right,
+            display: "flex",
+            flexDirection: "column",
+            gap: 18,
+            opacity: appOpacity,
+          }}
         >
-          <div
-            style={{
-              flex: 1,
-              borderRadius: 20,
-              overflow: "hidden",
-              border: `1px solid ${
-                isChaos
-                  ? "rgba(245, 158, 11, 0.4)"
-                  : isAdvancedPeek
-                    ? "rgba(139, 92, 246, 0.45)"
-                    : "rgba(56, 189, 248, 0.38)"
-              }`,
-              backgroundColor: "#070b14",
-              boxShadow: isSimple
-                ? "0 34px 110px rgba(0, 217, 255, 0.18), 0 0 0 1px rgba(255, 255, 255, 0.05)"
-                : "0 26px 85px rgba(0, 0, 0, 0.65)",
-              display: "flex",
-              flexDirection: "column",
-              position: "relative",
-            }}
+          <EditorialCaption
+            kicker={kicker}
+            headline={headline}
+            kickerColor={kickerColor}
+            sectionStartFrame={sectionStartFrame}
+            compact={layout.isVertical}
+          />
+
+          <CinematicStage
+            scale={stageScale}
+            rotateX={stageRotateX}
+            translateX={shakeX}
+            transformOrigin={
+              isSplitOrOutro
+                ? "50% 50%"
+                : getToggleTransformOrigin(variant, "simple", !isChaos)
+            }
           >
-            {/* App TitleBar — Single Unmistakable Hero Toggle Pill */}
-            <div
-              style={{
-                height: 46,
-                padding: "0 16px",
-                backgroundColor: "rgba(10, 15, 28, 0.96)",
-                borderBottom: "1px solid rgba(148, 163, 184, 0.14)",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                flexShrink: 0,
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <HelixLogo size={22} />
-                <span
-                  style={{
-                    fontFamily: FONTS.display,
-                    fontSize: 13.5,
-                    fontWeight: 700,
-                    color: BRAND.textPrimary,
-                  }}
-                >
-                  Helix
-                </span>
-              </div>
-              {!layout.isVertical && (
-                <div
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 8,
-                    padding: "4px 14px",
-                    borderRadius: 8,
-                    backgroundColor: "rgba(15, 23, 42, 0.85)",
-                    border: "1px solid rgba(148, 163, 184, 0.16)",
-                    fontSize: 12,
-                    fontFamily: FONTS.sans,
-                    color: BRAND.textMuted,
-                  }}
-                >
-                  <Search size={12} />
-                  <span>Search projects, chats, or commands…</span>
-                </div>
-              )}
-              <ModeTogglePill
-                mode={isSimple ? "simple" : "advanced"}
-                highlightPulse={
-                  isSimple
-                    ? 1 - ripple * 0.55
-                    : 0.35 + toggleFocus * 0.65
+            {!isSplitOrOutro ? (
+              <RealHelixFrame
+                variant={variant}
+                isSimpleMode={!isChaos}
+                customSrc={liveCustomSrc}
+                cursorOverrideRect={
+                  isDrawerCursorPhase ? getWorkstreamsBtnRect(variant) : null
                 }
-                scale={0.92}
-                pressScale={pressScale}
-              />
-            </div>
-
-            {/* Window Content */}
-            <div style={{ flex: 1, display: "flex", position: "relative", minHeight: 0 }}>
-              {!isSimple ? (
-                <AdvancedModeSurface
-                  frame={frame}
-                  chaosIntensity={isChaos ? 1 : 0}
-                  compact={layout.isVertical}
-                  alertFrames={chaosAlertFrames}
-                  liveMode={isAdvancedPeek ? "synced" : "chaos"}
-                  workstreamsDoneCount={workstreamsDoneCount}
-                />
-              ) : (
-                <div
-                  style={{
-                    flex: 1,
-                    display: "flex",
-                    opacity: 0.45 + 0.55 * blissBloom,
-                    transform: `scale(${0.985 + 0.015 * blissBloom})`,
-                  }}
-                >
-                  <SimpleCaptainSurface
-                    frame={frame}
-                    showConversation={showConversation}
-                    conversationStartFrame={PROMPT_SEND}
-                    typedPromptChars={typedChars}
-                    showCaptainReply={showCaptainReply}
-                    captainReplyFrame={CAPTAIN_REPLY}
-                    showWorkstreams={showWorkstreams}
-                    workstreamsStartFrame={WORKSTREAMS_SPAWN}
-                    workstreamsDoneCount={workstreamsDoneCount}
-                    workstreamDoneFrames={[DONE_1, DONE_2, DONE_3]}
-                    showMemoryChip={showMemoryChip}
-                    memorySavedFrame={MEMORY_SAVED}
-                    compact={layout.isVertical}
-                  />
-                </div>
-              )}
-
-              {/* Luminous Bliss Ripple */}
-              {ripple > 0 && ripple < 1 && (
-                <div
-                  style={{
-                    position: "absolute",
-                    top: -36,
-                    right: 76,
-                    width: 120 + ripple * 2400,
-                    height: 120 + ripple * 2400,
-                    borderRadius: "50%",
-                    transform: "translate(50%, -50%)",
-                    border: "2px solid rgba(0, 217, 255, 0.72)",
-                    background:
-                      "radial-gradient(circle, rgba(0, 217, 255, 0.32) 0%, rgba(16, 185, 129, 0.14) 45%, transparent 72%)",
-                    opacity: 1 - ripple,
-                    pointerEvents: "none",
-                  }}
-                />
-              )}
-            </div>
-
-            {/* Bezier Cursor clicking Simple */}
-            {cursorOpacity > 0.01 && (
-              <div
-                style={{
-                  position: "absolute",
-                  right: interpolate(cursorT, [0, 1], [380, 108]),
-                  top: interpolate(cursorT, [0, 1], [290, 20]),
-                  opacity: cursorOpacity,
-                  transform: `scale(${pressScale})`,
-                  pointerEvents: "none",
-                  filter: "drop-shadow(0 6px 14px rgba(0,0,0,0.7))",
-                  zIndex: 12,
-                }}
+                view={
+                  isChaos
+                    ? "advancedTiled"
+                    : isWorkstreams
+                      ? "simpleCaptainWorkstreams"
+                      : "simpleCaptainActive"
+                }
+                mood={isChaos ? "chaos" : "bliss"}
+                highlightButton={highlightButton}
+                highlightIntensity={Math.max(toggleFocus, 1 - ripple)}
+                cursorOpacity={cursorOpacity}
+                cursorProgress={cursorT}
+                cursorTarget="simple"
+                cursorPressScale={pressScale}
+                rippleProgress={ripple}
+                rippleOrigin="simple"
               >
-                <MousePointer2
-                  size={28}
-                  fill="#ffffff"
-                  color="#0f172a"
-                  strokeWidth={1.75}
-                />
-              </div>
-            )}
-          </div>
-        </CinematicStage>
-      </AbsoluteFill>
+                {/* Live pulsing indicator on Simple Mode Captain chat */}
+                {!isChaos && !isWorkstreams && (
+                  <div
+                    style={{
+                      position: "absolute",
+                      bottom: layout.isVertical ? 18 : 22,
+                      left: layout.isVertical ? 16 : 22,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 8,
+                      padding: "7px 14px",
+                      borderRadius: 999,
+                      backgroundColor: "rgba(6, 18, 28, 0.92)",
+                      border: "1px solid rgba(52, 211, 153, 0.52)",
+                      boxShadow: "0 12px 32px rgba(0, 0, 0, 0.6)",
+                      zIndex: 12,
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: "50%",
+                        backgroundColor: BRAND.emerald,
+                        boxShadow: `0 0 ${6 + 6 * Math.sin(frame * 0.25)}px ${BRAND.emerald}`,
+                      }}
+                    />
+                    <span
+                      style={{
+                        fontFamily: FONTS.sans,
+                        fontSize: 12,
+                        fontWeight: 600,
+                        color: "#d1fae5",
+                      }}
+                    >
+                      1 coordinator chat → 3 agents on isolated branches
+                    </span>
+                  </div>
+                )}
 
-      {/* Hero Outro CTA */}
-      {isOutro && (
-        <SocialOutroCard
-          outroStartFrame={OUTRO_START}
-          badgeText="Helix ACP Harness · Simple & Advanced Mode"
-          headline="Meet Captain Mode."
-          subheadline="One calm thread. A fleet of local & remote agents behind it."
-          heroVisual={
-            <div style={{ display: "flex", alignItems: "center", gap: 18 }}>
-              <HelixLogo size={layout.isVertical ? 64 : 72} />
+                {/* Highlight & pulse callout on "1 running · 1 waiting" Workstreams badges */}
+                {isWorkstreams && (
+                  <div
+                    style={{
+                      position: "absolute",
+                      top: layout.isVertical ? "14.2%" : "13.2%",
+                      left: layout.isVertical ? "26%" : "12.5%",
+                      padding: "5px 12px",
+                      borderRadius: 999,
+                      border: `1.5px solid rgba(56, 189, 248, ${0.45 + 0.5 * badgePulseAlpha})`,
+                      backgroundColor: "rgba(6, 20, 32, 0.88)",
+                      boxShadow: `0 0 ${14 + 14 * badgePulseAlpha}px rgba(0, 217, 255, ${0.35 * badgePulseAlpha})`,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 8,
+                      zIndex: 12,
+                    }}
+                  >
+                    <GitBranch size={12} color={BRAND.electricCyan} />
+                    <span
+                      style={{
+                        fontFamily: FONTS.mono,
+                        fontSize: 11,
+                        fontWeight: 700,
+                        color: "#e0f2fe",
+                      }}
+                    >
+                      1 running · 1 waiting — zero lost visibility
+                    </span>
+                  </div>
+                )}
+              </RealHelixFrame>
+            ) : (
+              /* Purposeful Split-Screen Wipe: Simple Mode (Left) vs 4-Pane Advanced Mode (Right) */
               <div
                 style={{
-                  width: layout.isVertical ? 54 : 60,
-                  height: layout.isVertical ? 54 : 60,
-                  borderRadius: 16,
-                  background:
-                    "linear-gradient(135deg, rgba(0, 217, 255, 0.2) 0%, rgba(16, 185, 129, 0.16) 100%)",
-                  border: "1px solid rgba(0, 217, 255, 0.48)",
+                  flex: 1,
+                  width: "100%",
+                  height: "100%",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  boxShadow: "0 0 42px rgba(0, 217, 255, 0.3)",
+                  minHeight: 0,
                 }}
               >
-                <Compass size={32} color={BRAND.electricCyan} />
+                <div
+                  style={{
+                    position: "relative",
+                    aspectRatio: `${aspectRatio}`,
+                    height: "100%",
+                    width: "auto",
+                    maxWidth: "100%",
+                    maxHeight: "100%",
+                    borderRadius: layout.isVertical ? 22 : 18,
+                    overflow: "hidden",
+                    border: "1.5px solid rgba(56, 189, 248, 0.36)",
+                    backgroundColor: "#060a13",
+                    boxShadow:
+                      "0 36px 115px rgba(0, 217, 255, 0.18), 0 0 0 1px rgba(255,255,255,0.05)",
+                  }}
+                >
+                  <Img
+                    src={getRealUiSrc(variant, "advancedTiled")}
+                    style={{
+                      position: "absolute",
+                      inset: 0,
+                      width: "100%",
+                      height: "100%",
+                      objectFit: "cover",
+                      display: "block",
+                    }}
+                  />
+
+                  <div
+                    style={{
+                      position: "absolute",
+                      inset: 0,
+                      clipPath: `inset(0 ${Math.max(0, 100 - splitPercent)}% 0 0)`,
+                      backgroundColor: "#060a13",
+                    }}
+                  >
+                    <Img
+                      src={getRealUiSrc(variant, "simpleCaptainWorkstreams")}
+                      style={{
+                        position: "absolute",
+                        inset: 0,
+                        width: "100%",
+                        height: "100%",
+                        objectFit: "cover",
+                        display: "block",
+                      }}
+                    />
+                  </div>
+
+                  <div
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      bottom: 0,
+                      left: `${splitPercent}%`,
+                      width: 2.5,
+                      background:
+                        "linear-gradient(180deg, #00D9FF 0%, #34D399 50%, #00D9FF 100%)",
+                      boxShadow:
+                        "0 0 22px rgba(0, 217, 255, 0.9), 0 0 44px rgba(16, 185, 129, 0.45)",
+                      zIndex: 10,
+                    }}
+                  >
+                    <div
+                      style={{
+                        position: "absolute",
+                        top: "50%",
+                        left: "50%",
+                        transform: "translate(-50%, -50%)",
+                        width: 42,
+                        height: 42,
+                        borderRadius: "50%",
+                        backgroundColor: "rgba(7, 11, 20, 0.94)",
+                        border: "1.5px solid rgba(0, 217, 255, 0.78)",
+                        boxShadow:
+                          "0 0 24px rgba(0, 217, 255, 0.48), 0 8px 24px rgba(0,0,0,0.65)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: 1,
+                      }}
+                    >
+                      <ChevronLeft size={14} color={BRAND.electricCyan} />
+                      <ChevronRight size={14} color={BRAND.electricCyan} />
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      position: "absolute",
+                      bottom: 16,
+                      left: 16,
+                      padding: "6px 13px",
+                      borderRadius: 999,
+                      backgroundColor: "rgba(6, 12, 24, 0.92)",
+                      border: "1px solid rgba(56, 189, 248, 0.48)",
+                      fontFamily: FONTS.sans,
+                      fontSize: 12,
+                      fontWeight: 700,
+                      color: "#e0f2fe",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 6,
+                      zIndex: 12,
+                    }}
+                  >
+                    <Compass size={13} color={BRAND.electricCyan} />
+                    <span>Simple · 1 thread</span>
+                  </div>
+                  <div
+                    style={{
+                      position: "absolute",
+                      bottom: 16,
+                      right: 16,
+                      padding: "6px 13px",
+                      borderRadius: 999,
+                      backgroundColor: "rgba(12, 10, 28, 0.92)",
+                      border: "1px solid rgba(139, 92, 246, 0.48)",
+                      fontFamily: FONTS.sans,
+                      fontSize: 12,
+                      fontWeight: 700,
+                      color: "#ede9fe",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 6,
+                      zIndex: 12,
+                    }}
+                  >
+                    <Layers size={13} color={BRAND.violet} />
+                    <span>
+                      {layout.isVertical ? "Advanced · Mission Control" : "Advanced · 4 panes"}
+                    </span>
+                  </div>
+                </div>
               </div>
-            </div>
-          }
+            )}
+          </CinematicStage>
+        </AbsoluteFill>
+      )}
+
+      {showOutro && (
+        <SocialOutroCard
+          outroStartFrame={OUTRO_START + APP_EXIT_FRAMES + 2}
+          badgeText="CAPTAIN MODE · SIMPLE VIEW"
+          heroVisual={<HelixLogo size={layout.isVertical ? 88 : 104} />}
+          headline="Less juggling. More shipping."
+          subheadline="1 coordinator chat spawns & tracks parallel branches — saving time and cognitive load."
         />
       )}
     </AbsoluteFill>
