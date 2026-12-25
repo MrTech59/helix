@@ -217,7 +217,8 @@ async fn handle_jsonrpc(
                                     "properties": {
                                         "role": { "type": "string", "description": "Lowercase snake_case role key (e.g. backend_engineer, qa_tester)" },
                                         "label": { "type": "string", "description": "Short human-readable role title" },
-                                        "instructions": { "type": "string", "description": "Actionable instructions for workers assigned this role" }
+                                        "instructions": { "type": "string", "description": "Actionable instructions for workers assigned this role" },
+                                        "targetNodeId": { "type": "string", "description": "Optional remote worker node ID or name (from Available remote worker nodes) to run all tasks for this role remotely. Omit or null to run locally." }
                                     },
                                     "required": ["role", "label"]
                                 }
@@ -233,7 +234,8 @@ async fn handle_jsonrpc(
                                         "acceptanceCriteria": { "type": "string" },
                                         "assignedRole": { "type": "string", "description": "implementer, tester, reviewer, or custom role" },
                                         "dependsOn": { "type": "array", "items": { "type": "string" }, "description": "Upstream taskKeys that must complete before this task starts (use [] only for Stage 1 tasks)" },
-                                        "useWorktree": { "type": "boolean", "description": "True if this task should run in an isolated git worktree" }
+                                        "useWorktree": { "type": "boolean", "description": "True if this task should run in an isolated git worktree" },
+                                        "targetNodeId": { "type": "string", "description": "Optional remote worker node ID or name override for this specific task (overrides the role's targetNodeId)." }
                                     },
                                     "required": ["taskKey", "title", "assignedRole", "dependsOn"]
                                 }
@@ -439,7 +441,8 @@ async fn handle_tool_call(
                 .cloned()
                 .ok_or_else(|| "Missing 'tasks' array".to_string())?;
             let inputs: Vec<UpsertTeamworkTaskInput> =
-                serde_json::from_value(tasks_val).map_err(|e| format!("Invalid tasks: {}", e))?;
+                serde_json::from_value(tasks_val.clone())
+                    .map_err(|e| format!("Invalid tasks: {}", e))?;
             let incoming_roles: Vec<Value> = args
                 .get("roles")
                 .and_then(|v| v.as_array())
@@ -447,7 +450,9 @@ async fn handle_tool_call(
                 .unwrap_or_default();
             let task_roles: Vec<String> = inputs.iter().map(|t| t.assigned_role.clone()).collect();
             let _ = apply_auto_generated_roles(db, sink, run_id, &incoming_roles, &task_roles).await;
-            let saved = upsert_teamwork_tasks(db, sink, run_id.to_string(), inputs).await?;
+            let _ = upsert_teamwork_tasks(db, sink, run_id.to_string(), inputs).await?;
+            let _ = super::apply_task_target_nodes_from_json(db, sink, run_id, &tasks_val).await;
+            let saved = list_teamwork_tasks(db, run_id).await?;
             if let Some(mgr) = acp_manager {
                 if let Ok(run) = get_teamwork_run(db, run_id).await {
                     if run.status == "running" {
@@ -485,6 +490,7 @@ async fn handle_tool_call(
                     "title": t.title,
                     "assignedRole": t.assigned_role,
                     "useWorktree": t.use_worktree,
+                    "targetNodeId": t.target_node_id,
                     "status": t.status,
                 })).collect::<Vec<_>>(),
             }))

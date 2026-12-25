@@ -675,6 +675,18 @@ pub fn merge_auto_generated_roles(
                 raw_label.to_string()
             };
             let existing = cfg.roles.iter().find(|r| r.role == key);
+            let explicit_target_node = value_str(
+                item,
+                &[
+                    "targetNodeId",
+                    "target_node_id",
+                    "workerNodeId",
+                    "worker_node_id",
+                ],
+            )
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("local"))
+            .map(String::from);
             next_roles.push(TeamRoleConfig {
                 role: key,
                 label,
@@ -687,7 +699,8 @@ pub fn merge_auto_generated_roles(
                     .unwrap_or_else(|| inherited_opts.clone()),
                 instructions,
                 enabled: true,
-                target_node_id: existing.and_then(|r| r.target_node_id.clone()),
+                target_node_id: explicit_target_node
+                    .or_else(|| existing.and_then(|r| r.target_node_id.clone())),
             });
         }
     } else {
@@ -738,6 +751,91 @@ pub fn merge_auto_generated_roles(
     }
 }
 
+pub async fn resolve_worker_node_id_by_ref(db: &Db, raw_ref: &str) -> Option<String> {
+    let trimmed = raw_ref.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("local") {
+        return None;
+    }
+    let nodes = crate::worker_nodes::list_worker_nodes(db).await.ok()?;
+    let enabled_nodes: Vec<_> = nodes.into_iter().filter(|n| n.enabled).collect();
+    if let Some(exact_id) = enabled_nodes.iter().find(|n| n.id == trimmed) {
+        return Some(exact_id.id.clone());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(exact_name) = enabled_nodes
+        .iter()
+        .find(|n| n.name.trim().to_ascii_lowercase() == lower)
+    {
+        return Some(exact_name.id.clone());
+    }
+    let partial: Vec<_> = enabled_nodes
+        .iter()
+        .filter(|n| {
+            n.name.to_ascii_lowercase().contains(&lower)
+                || n.os
+                    .as_deref()
+                    .map(|o| o.to_ascii_lowercase().contains(&lower))
+                    .unwrap_or(false)
+        })
+        .collect();
+    if partial.len() == 1 {
+        return Some(partial[0].id.clone());
+    }
+    None
+}
+
+pub async fn apply_task_target_nodes_from_json(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    run_id: &str,
+    tasks_val: &Value,
+) -> Result<(), String> {
+    let Some(arr) = tasks_val.as_array() else {
+        return Ok(());
+    };
+    let existing = list_teamwork_tasks(db, run_id).await?;
+    let by_key: HashMap<String, TeamworkTask> = existing
+        .into_iter()
+        .map(|t| (t.task_key.clone(), t))
+        .collect();
+
+    for item in arr {
+        let Some(key) = value_str(item, &["taskKey", "task_key"])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(raw_node) = value_str(
+            item,
+            &[
+                "targetNodeId",
+                "target_node_id",
+                "workerNodeId",
+                "worker_node_id",
+            ],
+        ) else {
+            continue;
+        };
+        let Some(task) = by_key.get(key) else {
+            continue;
+        };
+        let resolved = resolve_worker_node_id_by_ref(db, raw_node).await;
+        let now = Utc::now();
+        query("UPDATE teamwork_tasks SET target_node_id = ?, updated_at = ? WHERE id = ?")
+            .bind(&resolved)
+            .bind(&now)
+            .bind(&task.id)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Ok(updated) = get_teamwork_task(db, &task.id).await {
+            emit_task_updated(sink, &updated);
+        }
+    }
+    Ok(())
+}
+
 pub async fn apply_auto_generated_roles(
     db: &Db,
     sink: Option<&Arc<dyn EventSink>>,
@@ -770,6 +868,17 @@ pub async fn apply_auto_generated_roles(
         task_assigned_roles,
         session_agent_id,
     );
+
+    // Resolve any Planner-supplied role target_node_id references (by node ID, name, or OS)
+    for role in &mut cfg.roles {
+        if let Some(raw_ref) = role.target_node_id.clone() {
+            let resolved = resolve_worker_node_id_by_ref(db, &raw_ref).await;
+            if resolved != role.target_node_id {
+                role.target_node_id = resolved;
+                changed = true;
+            }
+        }
+    }
 
     // If this local run is a container_profile fallback for a remote-bound session,
     // default any newly auto-generated non-planner roles to target that container worker node.

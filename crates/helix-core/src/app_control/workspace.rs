@@ -1067,6 +1067,35 @@ pub async fn handle_get_session_status(
         .map(|ls| truncate_chars(&ls.streaming_thought, STREAMING_PREVIEW_MAX_CHARS))
         .unwrap_or_default();
 
+    let teamwork_summary: Option<Value> = match crate::teamwork::list_teamwork_runs_for_session(
+        ctx.db,
+        session.id.clone(),
+    )
+    .await
+    {
+        Ok(runs) if !runs.is_empty() => {
+            let latest = &runs[0];
+            let tasks = crate::teamwork::list_teamwork_tasks(ctx.db, &latest.id)
+                .await
+                .unwrap_or_default();
+            let completed = tasks.iter().filter(|t| t.status == "completed").count();
+            let in_progress = tasks.iter().filter(|t| t.status == "in_progress").count();
+            let failed = tasks.iter().filter(|t| t.status == "failed").count();
+            let pending = tasks.iter().filter(|t| t.status == "pending").count();
+            Some(json!({
+                "runId": latest.id,
+                "status": latest.status,
+                "goalPrompt": truncate_chars(&latest.goal_prompt, 200),
+                "totalTasks": tasks.len(),
+                "completedTasks": completed,
+                "inProgressTasks": in_progress,
+                "pendingTasks": pending,
+                "failedTasks": failed,
+            }))
+        }
+        _ => None,
+    };
+
     Ok(json!({
         "session": serialize_session_summary(
             &session,
@@ -1082,6 +1111,7 @@ pub async fn handle_get_session_status(
         "streamingThoughtPreview": streaming_thought_preview,
         "totalMessageCount": all_messages.len(),
         "recentMessages": recent_messages,
+        "teamwork": teamwork_summary,
     }))
 }
 
@@ -1098,6 +1128,7 @@ pub async fn handle_create_session(
     let model_arg = opt_str(args, "model");
     let use_worktree_arg = opt_bool_val(args, "useWorktree");
     let branch_name_arg = opt_str(args, "branchName");
+    let worker_node_ref = opt_str(args, "workerNodeId").or_else(|| opt_str(args, "workerNodeName"));
     let parent_session_id_arg = opt_str(args, "parentSessionId");
     let prompt_arg = opt_str(args, "prompt");
     let focus = opt_bool_val(args, "focus").unwrap_or(false);
@@ -1173,11 +1204,31 @@ pub async fn handle_create_session(
         None
     };
 
-    let mut session = service::create_session(
+    let worker_opts = if let Some(raw_node) = worker_node_ref {
+        let resolved_node_id = crate::teamwork::resolve_worker_node_id_by_ref(ctx.db, raw_node)
+            .await
+            .ok_or_else(|| {
+                AppControlError::not_found(format!(
+                    "Remote worker node '{}' not found or disabled.",
+                    raw_node
+                ))
+            })?;
+        Some(crate::worker::CreateSessionWorkerOptions {
+            worker_node_id: Some(resolved_node_id),
+            remote_working_dir: None,
+            remote_sync_mode: None,
+            save_project_mapping: Some(false),
+        })
+    } else {
+        None
+    };
+
+    let mut session = service::create_session_with_worker(
         ctx.db,
         resolved_project.as_ref().map(|p| p.id.clone()),
         title,
         resolved_agent_id,
+        worker_opts,
     )
     .await
     .map_err(AppControlError::action_failed)?;
@@ -3942,6 +3993,770 @@ async fn handle_cancel_task(
 }
 
 // ---------------------------------------------------------------------------
+// Teamwork Orchestration Tools (app_start_teamwork, app_get_teamwork_status, app_manage_teamwork)
+// ---------------------------------------------------------------------------
+
+async fn resolve_teamwork_run_for_tool(
+    db: &Db,
+    args: &Map<String, Value>,
+) -> Result<crate::teamwork::TeamworkRun, AppControlError> {
+    if let Some(run_id) = opt_str(args, "runId") {
+        return crate::teamwork::get_teamwork_run(db, run_id)
+            .await
+            .map_err(|e| AppControlError::not_found(format!("Teamwork run not found: {}", e)));
+    }
+    if let Some(session_id) = opt_str(args, "sessionId") {
+        let runs = crate::teamwork::list_teamwork_runs_for_session(db, session_id.to_string())
+            .await
+            .map_err(AppControlError::action_failed)?;
+        return runs.into_iter().next().ok_or_else(|| {
+            AppControlError::not_found(format!(
+                "No Teamwork runs found for session '{}'.",
+                session_id
+            ))
+        });
+    }
+    Err(AppControlError::invalid_params(
+        "Provide either 'runId' or 'sessionId'.",
+    ))
+}
+
+fn compute_teamwork_stages(
+    tasks: &[crate::teamwork::TeamworkTask],
+) -> Vec<(usize, Vec<&crate::teamwork::TeamworkTask>)> {
+    let mut depth_by_key: HashMap<String, usize> = HashMap::new();
+    let deps_by_key: HashMap<String, Vec<String>> = tasks
+        .iter()
+        .map(|t| {
+            let deps: Vec<String> = serde_json::from_str(&t.depends_on_json).unwrap_or_default();
+            (t.task_key.clone(), deps)
+        })
+        .collect();
+
+    for _ in 0..=tasks.len() {
+        let mut changed = false;
+        for t in tasks {
+            let deps = deps_by_key.get(&t.task_key);
+            let max_dep = deps
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|d| depth_by_key.get(d).copied())
+                        .max()
+                        .unwrap_or(0)
+                })
+                .unwrap_or(0);
+            let next_depth = if deps.map(|d| d.is_empty()).unwrap_or(true) {
+                1
+            } else {
+                max_dep + 1
+            };
+            if depth_by_key.get(&t.task_key).copied() != Some(next_depth) {
+                depth_by_key.insert(t.task_key.clone(), next_depth);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let max_stage = depth_by_key.values().copied().max().unwrap_or(0);
+    let mut stages = Vec::new();
+    for s in 1..=max_stage {
+        let stage_tasks: Vec<&crate::teamwork::TeamworkTask> = tasks
+            .iter()
+            .filter(|t| depth_by_key.get(&t.task_key).copied().unwrap_or(1) == s)
+            .collect();
+        if !stage_tasks.is_empty() {
+            stages.push((s, stage_tasks));
+        }
+    }
+    stages
+}
+
+pub async fn handle_start_teamwork(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let goal = opt_str(args, "goal")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'goal'."))?
+        .to_string();
+    let existing_session_id = opt_str(args, "sessionId");
+    let project_id_arg = opt_str(args, "projectId");
+    let project_name_arg = opt_str(args, "projectName");
+    let title_arg = opt_str(args, "title");
+    let agent_id_arg = opt_str(args, "agentId");
+    let agent_name_arg = opt_str(args, "agentName");
+    let model_arg = opt_str(args, "model");
+    let worker_node_ref = opt_str(args, "workerNodeId").or_else(|| opt_str(args, "workerNodeName"));
+    let parent_session_id_arg = opt_str(args, "parentSessionId");
+    let auto_team = opt_bool_val(args, "autoTeam").unwrap_or(true);
+    let auto_run_plan = opt_bool_val(args, "autoRunPlan").unwrap_or(true);
+    let preset_id = opt_str(args, "presetId").map(String::from);
+    let max_parallel_workers = args.get("maxParallelWorkers").and_then(|v| v.as_i64());
+    let max_retries = args.get("maxRetries").and_then(|v| v.as_i64());
+    let auto_approve_workers = opt_bool_val(args, "autoApproveWorkers").or(Some(true));
+    let auto_merge_worktrees = opt_bool_val(args, "autoMergeWorktrees").or(Some(true));
+    let focus = opt_bool_val(args, "focus").unwrap_or(false);
+
+    let calling_session: Option<Session> = match ctx
+        .calling_session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(cid) => service::get_session(ctx.db, cid.to_string()).await.ok(),
+        None => None,
+    };
+    let caller_is_captain = calling_session
+        .as_ref()
+        .map(|s| {
+            s.session_kind
+                .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN)
+        })
+        .unwrap_or(false);
+
+    let session = if let Some(sid) = existing_session_id {
+        service::get_session(ctx.db, sid.to_string())
+            .await
+            .map_err(|e| AppControlError::not_found(format!("Session not found: {}", e)))?
+    } else {
+        let resolved_project: Option<Project> = if let Some(pid) = project_id_arg {
+            Some(resolve_project(ctx.db, pid).await?)
+        } else if let Some(pname) = project_name_arg {
+            match resolve_project_or_standalone(ctx.db, pname).await? {
+                ProjectTarget::Standalone => None,
+                ProjectTarget::Project(p) => Some(p),
+            }
+        } else if caller_is_captain {
+            if let Some(ref captain_pid) =
+                calling_session.as_ref().and_then(|s| s.project_id.clone())
+            {
+                resolve_project(ctx.db, captain_pid).await.ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let resolved_agent_id: Option<String> = if let Some(aid) = agent_id_arg {
+            Some(resolve_agent_connection(ctx.db, aid).await?.id)
+        } else if let Some(aname) = agent_name_arg {
+            Some(resolve_agent_connection(ctx.db, aname).await?.id)
+        } else if caller_is_captain
+            && resolved_project
+                .as_ref()
+                .and_then(|p| p.default_agent_connection_id.as_ref())
+                .is_none()
+        {
+            calling_session
+                .as_ref()
+                .and_then(|s| s.agent_connection_id.clone())
+        } else {
+            None
+        };
+
+        let worker_opts = if let Some(raw_node) = worker_node_ref {
+            let resolved_node_id =
+                crate::teamwork::resolve_worker_node_id_by_ref(ctx.db, raw_node)
+                    .await
+                    .ok_or_else(|| {
+                        AppControlError::not_found(format!(
+                            "Remote worker node '{}' not found or disabled.",
+                            raw_node
+                        ))
+                    })?;
+            Some(crate::worker::CreateSessionWorkerOptions {
+                worker_node_id: Some(resolved_node_id),
+                remote_working_dir: None,
+                remote_sync_mode: None,
+                save_project_mapping: Some(false),
+            })
+        } else {
+            None
+        };
+
+        let title = title_arg
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Teamwork: {}", truncate_chars(&goal, 60)));
+
+        let mut created = service::create_session_with_worker(
+            ctx.db,
+            resolved_project.as_ref().map(|p| p.id.clone()),
+            title,
+            resolved_agent_id,
+            worker_opts,
+        )
+        .await
+        .map_err(AppControlError::action_failed)?;
+
+        let effective_parent = if let Some(pid) = parent_session_id_arg {
+            Some(pid.to_string())
+        } else if caller_is_captain {
+            calling_session.as_ref().map(|s| s.id.clone())
+        } else {
+            None
+        };
+        if let Some(ref parent_id) = effective_parent {
+            sqlx::query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
+                .bind(parent_id)
+                .bind(&created.id)
+                .execute(ctx.db)
+                .await
+                .map_err(|e| AppControlError::internal(e.to_string()))?;
+            created.parent_session_id = Some(parent_id.clone());
+        }
+        emit_app_control_changed(ctx.sink, "sessions");
+        created
+    };
+
+    // Parse optional explicit roles (resolving targetNodeId by ID/name/OS)
+    let parsed_roles: Option<Vec<crate::teamwork::TeamRoleConfig>> =
+        if let Some(arr) = args.get("roles").and_then(|v| v.as_array()) {
+            let mut out = Vec::new();
+            for item in arr {
+                let role_key = item
+                    .get("role")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("implementer")
+                    .to_lowercase();
+                let label = item
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&role_key)
+                    .to_string();
+                let instructions = item
+                    .get("instructions")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let role_agent_id = match item.get("agentId").and_then(|v| v.as_str()) {
+                    Some(a) if !a.trim().is_empty() => Some(resolve_agent_connection(ctx.db, a).await?.id),
+                    _ => session.agent_connection_id.clone(),
+                };
+                let mut config_options = HashMap::new();
+                if let Some(m) = item
+                    .get("model")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    config_options.insert("model".to_string(), m.to_string());
+                }
+                let target_node_id = match item
+                    .get("targetNodeId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw_node) => {
+                        crate::teamwork::resolve_worker_node_id_by_ref(ctx.db, raw_node).await
+                    }
+                    None => None,
+                };
+                out.push(crate::teamwork::TeamRoleConfig {
+                    role: role_key,
+                    label,
+                    agent_connection_id: role_agent_id,
+                    config_options,
+                    instructions,
+                    enabled: true,
+                    target_node_id,
+                });
+            }
+            if out.is_empty() {
+                None
+            } else {
+                Some(out)
+            }
+        } else {
+            None
+        };
+
+    let mut inherited_config_options = HashMap::new();
+    if let Some(m) = model_arg {
+        inherited_config_options.insert("model".to_string(), m.to_string());
+    }
+
+    let input = crate::teamwork::StartTeamworkRunInput {
+        session_id: session.id.clone(),
+        goal_prompt: goal,
+        preset_id,
+        roles: parsed_roles,
+        max_parallel_workers,
+        max_retries,
+        auto_run_plan: Some(auto_run_plan),
+        auto_approve_workers,
+        auto_merge_worktrees,
+        auto_roles: auto_team,
+        inherited_config_options: if inherited_config_options.is_empty() {
+            None
+        } else {
+            Some(inherited_config_options)
+        },
+    };
+
+    let run = crate::teamwork::engine::start_teamwork_run(
+        ctx.sink.cloned(),
+        ctx.db.clone(),
+        Arc::clone(&ctx.acp_manager),
+        input,
+    )
+    .await
+    .map_err(AppControlError::action_failed)?;
+
+    if focus {
+        if let Some(sink) = ctx.sink {
+            let _ = ctx
+                .app_control
+                .dispatch(
+                    sink,
+                    ctx.calling_session_id.map(str::to_string),
+                    "app_navigate",
+                    json!({ "action": "focus_session", "sessionId": session.id }),
+                )
+                .await;
+        }
+    }
+
+    let cfg: crate::teamwork::TeamworkRunConfig =
+        serde_json::from_str(&run.config_json).unwrap_or_default();
+
+    Ok(json!({
+        "ok": true,
+        "runId": run.id,
+        "sessionId": run.session_id,
+        "title": session.title,
+        "status": run.status,
+        "autoTeam": cfg.auto_roles,
+        "autoRunPlan": cfg.auto_run_plan,
+        "workerNodeId": run.worker_node_id,
+        "roles": cfg.roles.iter().map(|r| json!({
+            "role": r.role,
+            "label": r.label,
+            "targetNodeId": r.target_node_id,
+            "enabled": r.enabled,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+pub async fn handle_get_teamwork_status(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let run = resolve_teamwork_run_for_tool(ctx.db, args).await?;
+    let tasks = crate::teamwork::list_teamwork_tasks(ctx.db, &run.id)
+        .await
+        .map_err(AppControlError::action_failed)?;
+    let include_notes = opt_bool_val(args, "includeNotes").unwrap_or(true);
+    let notes = if include_notes {
+        crate::teamwork::list_teamwork_notes(ctx.db, &run.id)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let cfg: crate::teamwork::TeamworkRunConfig =
+        serde_json::from_str(&run.config_json).unwrap_or_default();
+
+    let node_names: HashMap<String, String> = crate::worker_nodes::list_worker_nodes(ctx.db)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|n| (n.id, n.name))
+        .collect();
+
+    let stages_raw = compute_teamwork_stages(&tasks);
+    let active_stage = stages_raw
+        .iter()
+        .find(|(_, st)| {
+            st.iter()
+                .any(|t| t.status == "in_progress" || t.status == "pending")
+        })
+        .map(|(idx, _)| *idx);
+
+    let stages_json: Vec<Value> = stages_raw
+        .into_iter()
+        .map(|(stage_num, st_tasks)| {
+            json!({
+                "stage": stage_num,
+                "tasks": st_tasks.into_iter().map(|t| {
+                    let deps: Vec<String> = serde_json::from_str(&t.depends_on_json).unwrap_or_default();
+                    let effective_node = crate::teamwork::executor::resolve_effective_target_node_id(t, &cfg);
+                    let target_node_name = effective_node
+                        .as_deref()
+                        .and_then(|id| node_names.get(id).cloned());
+                    json!({
+                        "id": t.id,
+                        "taskKey": t.task_key,
+                        "title": t.title,
+                        "assignedRole": t.assigned_role,
+                        "status": t.status,
+                        "dependsOn": deps,
+                        "targetNodeId": effective_node,
+                        "targetNodeName": target_node_name,
+                        "useWorktree": t.use_worktree,
+                        "worktreeBranch": t.worktree_branch,
+                        "workerSessionId": t.worker_session_id,
+                        "retryCount": t.retry_count,
+                        "resultSummary": t.result_summary.as_deref().map(|s| truncate_chars(s, 400)),
+                        "reworkFeedback": t.rework_feedback.as_deref().map(|s| truncate_chars(s, 300)),
+                    })
+                }).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+
+    let completed = tasks.iter().filter(|t| t.status == "completed").count();
+    let in_progress = tasks.iter().filter(|t| t.status == "in_progress").count();
+    let pending = tasks.iter().filter(|t| t.status == "pending").count();
+    let failed = tasks.iter().filter(|t| t.status == "failed").count();
+    let blocked = tasks.iter().filter(|t| t.status == "blocked").count();
+    let skipped = tasks.iter().filter(|t| t.status == "skipped").count();
+
+    let worker_messages: Option<Value> = if let Some(key_or_id) =
+        opt_str(args, "includeWorkerMessages")
+    {
+        let matched_task = tasks.iter().find(|t| {
+            t.task_key.eq_ignore_ascii_case(key_or_id) || t.id == key_or_id
+        });
+        if let Some(wsid) = matched_task.and_then(|t| t.worker_session_id.as_ref()) {
+            let msgs = service::list_messages_for_session(ctx.db, wsid.clone())
+                .await
+                .unwrap_or_default();
+            let recent: Vec<Value> = msgs
+                .into_iter()
+                .rev()
+                .take(10)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .map(|m| {
+                    json!({
+                        "role": m.role,
+                        "content": truncate_chars(&m.content, 500),
+                        "createdAt": m.created_at.to_rfc3339(),
+                    })
+                })
+                .collect();
+            Some(json!({
+                "taskKey": matched_task.map(|t| t.task_key.as_str()),
+                "workerSessionId": wsid,
+                "messages": recent,
+            }))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    Ok(json!({
+        "run": {
+            "id": run.id,
+            "sessionId": run.session_id,
+            "status": run.status,
+            "goalPrompt": run.goal_prompt,
+            "error": run.error,
+            "workerNodeId": run.worker_node_id,
+            "autoTeam": cfg.auto_roles,
+            "autoRunPlan": cfg.auto_run_plan,
+            "maxParallelWorkers": cfg.max_parallel_workers,
+            "maxRetries": cfg.max_retries,
+            "createdAt": run.created_at.to_rfc3339(),
+            "updatedAt": run.updated_at.to_rfc3339(),
+        },
+        "summary": {
+            "totalTasks": tasks.len(),
+            "completed": completed,
+            "inProgress": in_progress,
+            "pending": pending,
+            "failed": failed,
+            "blocked": blocked,
+            "skipped": skipped,
+            "activeStage": active_stage,
+        },
+        "roles": cfg.roles.iter().map(|r| json!({
+            "role": r.role,
+            "label": r.label,
+            "targetNodeId": r.target_node_id,
+            "targetNodeName": r.target_node_id.as_deref().and_then(|id| node_names.get(id).cloned()),
+            "agentConnectionId": r.agent_connection_id,
+            "enabled": r.enabled,
+        })).collect::<Vec<_>>(),
+        "stages": stages_json,
+        "notes": notes.iter().rev().take(20).rev().map(|n| json!({
+            "authorRole": n.author_role,
+            "content": truncate_chars(&n.content, 400),
+            "createdAt": n.created_at.to_rfc3339(),
+        })).collect::<Vec<_>>(),
+        "workerMessages": worker_messages,
+    }))
+}
+
+pub async fn handle_manage_teamwork(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let run = resolve_teamwork_run_for_tool(ctx.db, args).await?;
+    let action = opt_str(args, "action")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+
+    match action {
+        "approve_plan" => {
+            let updated = crate::teamwork::engine::approve_teamwork_run(
+                ctx.sink.cloned(),
+                ctx.db.clone(),
+                Arc::clone(&ctx.acp_manager),
+                run.id.clone(),
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            Ok(json!({ "ok": true, "runId": updated.id, "status": updated.status }))
+        }
+        "cancel" => {
+            if let Some(reason) = opt_str(args, "reason") {
+                let _ = crate::teamwork::add_teamwork_note(
+                    ctx.db,
+                    ctx.sink,
+                    run.id.clone(),
+                    None,
+                    "captain".to_string(),
+                    "Captain".to_string(),
+                    "note".to_string(),
+                    format!("Cancelled by Captain: {}", reason),
+                )
+                .await;
+            }
+            let updated = crate::teamwork::engine::cancel_teamwork_run(
+                ctx.sink.cloned(),
+                ctx.db.clone(),
+                Arc::clone(&ctx.acp_manager),
+                run.id.clone(),
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            Ok(json!({ "ok": true, "runId": updated.id, "status": updated.status }))
+        }
+        "retry_task" => {
+            let key_or_id = opt_str(args, "taskKey").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'taskKey' for retry_task.")
+            })?;
+            let tasks = crate::teamwork::list_teamwork_tasks(ctx.db, &run.id)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            let task = tasks
+                .into_iter()
+                .find(|t| t.task_key.eq_ignore_ascii_case(key_or_id) || t.id == key_or_id)
+                .ok_or_else(|| {
+                    AppControlError::not_found(format!(
+                        "Task '{}' not found in Teamwork run '{}'.",
+                        key_or_id, run.id
+                    ))
+                })?;
+
+            // Optional targetNodeId reassignment before retrying
+            if let Some(raw_node) = opt_str(args, "targetNodeId") {
+                let resolved_node = if raw_node.eq_ignore_ascii_case("local") {
+                    None
+                } else {
+                    Some(
+                        crate::teamwork::resolve_worker_node_id_by_ref(ctx.db, raw_node)
+                            .await
+                            .ok_or_else(|| {
+                                AppControlError::not_found(format!(
+                                    "Remote worker node '{}' not found or disabled.",
+                                    raw_node
+                                ))
+                            })?,
+                    )
+                };
+                let _ = crate::teamwork::update_teamwork_task(
+                    ctx.db,
+                    ctx.sink,
+                    task.id.clone(),
+                    crate::teamwork::UpdateTeamworkTaskPatch {
+                        target_node_id: Some(resolved_node),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(AppControlError::action_failed)?;
+            }
+
+            if let Some(feedback) = opt_str(args, "feedback") {
+                let _ = sqlx::query(
+                    "UPDATE teamwork_tasks SET rework_feedback = ?, updated_at = ? WHERE id = ?",
+                )
+                .bind(feedback)
+                .bind(Utc::now())
+                .bind(&task.id)
+                .execute(ctx.db)
+                .await;
+            }
+
+            let assigned_role = opt_str(args, "assignedRole").map(String::from);
+            let agent_id = match opt_str(args, "agentId") {
+                Some(a) => Some(resolve_agent_connection(ctx.db, a).await?.id),
+                None => None,
+            };
+            let config_options = opt_str(args, "model").map(|m| {
+                let mut map = HashMap::new();
+                map.insert("model".to_string(), m.to_string());
+                map
+            });
+
+            let retried = crate::teamwork::engine::retry_teamwork_task(
+                ctx.sink.cloned(),
+                ctx.db.clone(),
+                Arc::clone(&ctx.acp_manager),
+                task.id.clone(),
+                assigned_role,
+                agent_id,
+                config_options,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+
+            Ok(json!({
+                "ok": true,
+                "runId": run.id,
+                "taskKey": retried.task_key,
+                "status": retried.status,
+                "targetNodeId": retried.target_node_id,
+            }))
+        }
+        "skip_task" => {
+            let key_or_id = opt_str(args, "taskKey").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'taskKey' for skip_task.")
+            })?;
+            let tasks = crate::teamwork::list_teamwork_tasks(ctx.db, &run.id)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            let task = tasks
+                .into_iter()
+                .find(|t| t.task_key.eq_ignore_ascii_case(key_or_id) || t.id == key_or_id)
+                .ok_or_else(|| {
+                    AppControlError::not_found(format!(
+                        "Task '{}' not found in Teamwork run '{}'.",
+                        key_or_id, run.id
+                    ))
+                })?;
+            if let Some(reason) = opt_str(args, "reason") {
+                let _ = crate::teamwork::add_teamwork_note(
+                    ctx.db,
+                    ctx.sink,
+                    run.id.clone(),
+                    Some(task.id.clone()),
+                    "captain".to_string(),
+                    "Captain".to_string(),
+                    "note".to_string(),
+                    format!("Skipped {}: {}", task.task_key, reason),
+                )
+                .await;
+            }
+            let skipped = crate::teamwork::engine::skip_teamwork_task(
+                ctx.sink.cloned(),
+                ctx.db.clone(),
+                Arc::clone(&ctx.acp_manager),
+                task.id.clone(),
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            Ok(json!({
+                "ok": true,
+                "runId": run.id,
+                "taskKey": skipped.task_key,
+                "status": skipped.status,
+            }))
+        }
+        "post_note" => {
+            let content = opt_str(args, "content").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'content' for post_note.")
+            })?;
+            let note = crate::teamwork::add_teamwork_note(
+                ctx.db,
+                ctx.sink,
+                run.id.clone(),
+                None,
+                "captain".to_string(),
+                "Captain".to_string(),
+                "note".to_string(),
+                content.to_string(),
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            Ok(json!({
+                "ok": true,
+                "runId": run.id,
+                "noteId": note.id,
+            }))
+        }
+        "update_config" => {
+            let max_parallel = args.get("maxParallelWorkers").and_then(|v| v.as_i64());
+            let max_retries = args.get("maxRetries").and_then(|v| v.as_i64());
+            let auto_merge = opt_bool_val(args, "autoMergeWorktrees");
+            let updated = crate::teamwork::engine::update_teamwork_run_config(
+                ctx.sink.cloned(),
+                ctx.db.clone(),
+                Arc::clone(&ctx.acp_manager),
+                run.id.clone(),
+                max_retries,
+                max_parallel,
+                None,
+                auto_merge,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            Ok(json!({
+                "ok": true,
+                "runId": updated.id,
+                "status": updated.status,
+            }))
+        }
+        "steer_orchestrator" => {
+            let prompt = opt_str(args, "prompt").ok_or_else(|| {
+                AppControlError::invalid_params(
+                    "Missing required 'prompt' for steer_orchestrator.",
+                )
+            })?;
+            let db_bg = ctx.db.clone();
+            let acp_bg = Arc::clone(&ctx.acp_manager);
+            let sink_bg = ctx.sink.cloned();
+            let sess_id = run.session_id.clone();
+            let prompt_owned = prompt.to_string();
+            tokio::spawn(async move {
+                let _ = service::send_prompt(
+                    sink_bg,
+                    &db_bg,
+                    &acp_bg,
+                    sess_id,
+                    prompt_owned,
+                    None,
+                )
+                .await;
+            });
+            Ok(json!({
+                "ok": true,
+                "runId": run.id,
+                "sessionId": run.session_id,
+                "dispatched": true,
+            }))
+        }
+        other => Err(AppControlError::invalid_params(format!(
+            "Unsupported action '{}'.",
+            other
+        ))),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Workspace Tool Dispatcher
 // ---------------------------------------------------------------------------
 
@@ -3975,6 +4790,9 @@ pub fn call_workspace_tool<'a>(
             "app_enqueue_task" => handle_enqueue_task(ctx, args).await,
             "app_list_tasks" => handle_list_tasks(ctx, args).await,
             "app_cancel_task" => handle_cancel_task(ctx, args).await,
+            "app_start_teamwork" => handle_start_teamwork(ctx, args).await,
+            "app_get_teamwork_status" => handle_get_teamwork_status(ctx, args).await,
+            "app_manage_teamwork" => handle_manage_teamwork(ctx, args).await,
             _ => Err(AppControlError::unknown_tool(name)),
         }
     })

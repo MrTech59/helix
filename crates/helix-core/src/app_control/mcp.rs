@@ -35,6 +35,9 @@ pub const WORKSPACE_TOOL_NAMES: &[&str] = &[
     "app_enqueue_task",
     "app_list_tasks",
     "app_cancel_task",
+    "app_start_teamwork",
+    "app_get_teamwork_status",
+    "app_manage_teamwork",
 ];
 
 pub fn is_workspace_tool(name: &str) -> bool {
@@ -432,6 +435,8 @@ pub fn app_control_workspace_tool_definitions() -> Value {
                     "model": { "type": "string", "description": "Optional ACP model override for the new session." },
                     "useWorktree": { "type": "boolean", "description": "When true, create an isolated git worktree for the new session before dispatching the prompt." },
                     "branchName": { "type": "string", "description": "Optional git branch name when useWorktree is true." },
+                    "workerNodeId": { "type": "string", "description": "Optional remote worker node ID or name to run this session on a remote worker." },
+                    "workerNodeName": { "type": "string", "description": "Optional remote worker node name (alias for workerNodeId)." },
                     "parentSessionId": { "type": "string", "description": "Optional parent session ID. Automatically set to the calling Captain session when omitted." },
                     "prompt": { "type": "string" },
                     "focus": { "type": "boolean" }
@@ -782,6 +787,93 @@ pub fn app_control_task_queue_tool_definitions() -> Value {
                     "taskId": { "type": "string", "description": "ID of the task to cancel." }
                 },
                 "required": ["taskId"]
+            }
+        },
+        {
+            "name": "app_start_teamwork",
+            "description": "Start a multi-agent Agent Teamwork run on a new or existing child session (automatically linked to the calling Captain session). Supports Auto Team mode (where the Planner designs tailored roles and DAG and can assign specific roles/tasks to remote worker nodes like a Linux worker) or explicit role definitions with per-role targetNodeId.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "goal": { "type": "string", "description": "Detailed goal prompt for the Teamwork orchestrator/planner." },
+                    "sessionId": { "type": "string", "description": "Optional existing session ID to start Teamwork on. Omit to create a new child session." },
+                    "projectId": { "type": "string", "description": "Target project ID when creating a new session." },
+                    "projectName": { "type": "string", "description": "Target project name when creating a new session." },
+                    "title": { "type": "string", "description": "Optional title for the new Teamwork session." },
+                    "agentId": { "type": "string", "description": "Optional agent connection ID for the planner/default roles." },
+                    "agentName": { "type": "string", "description": "Optional agent connection name." },
+                    "model": { "type": "string", "description": "Optional model override." },
+                    "workerNodeId": { "type": "string", "description": "Optional remote worker node ID or name to run the entire Teamwork session remotely. Omit when only specific roles/tasks should run on a remote worker." },
+                    "workerNodeName": { "type": "string", "description": "Optional remote worker node name (alias for workerNodeId)." },
+                    "autoTeam": { "type": "boolean", "description": "When true (default), Auto Team designs tailored worker roles and DAG automatically (including assigning remote worker nodes when requested in the goal)." },
+                    "autoRunPlan": { "type": "boolean", "description": "When true (default), automatically begin executing the DAG once planning completes; set false to pause in awaiting_approval." },
+                    "presetId": { "type": "string", "description": "Optional team preset ID when autoTeam is false." },
+                    "roles": {
+                        "type": "array",
+                        "description": "Optional explicit worker roles (or overrides) with optional targetNodeId per role.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "role": { "type": "string" },
+                                "label": { "type": "string" },
+                                "instructions": { "type": "string" },
+                                "targetNodeId": { "type": "string", "description": "Remote worker node ID or name for this role." },
+                                "agentId": { "type": "string" },
+                                "model": { "type": "string" }
+                            },
+                            "required": ["role", "label"]
+                        }
+                    },
+                    "maxParallelWorkers": { "type": "integer", "minimum": 1, "maximum": 8 },
+                    "maxRetries": { "type": "integer", "minimum": -1, "maximum": 50 },
+                    "autoApproveWorkers": { "type": "boolean" },
+                    "autoMergeWorktrees": { "type": "boolean" },
+                    "parentSessionId": { "type": "string" },
+                    "focus": { "type": "boolean" }
+                },
+                "required": ["goal"]
+            }
+        },
+        {
+            "name": "app_get_teamwork_status",
+            "description": "Inspect a Teamwork run's orchestrator status, roles (including remote worker node assignments), topological DAG stages, per-task status/summaries, board notes, and optionally a specific worker's recent messages.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "runId": { "type": "string", "description": "Teamwork run ID." },
+                    "sessionId": { "type": "string", "description": "Session ID hosting the Teamwork run (resolves latest run when runId is omitted)." },
+                    "includeNotes": { "type": "boolean", "description": "Include recent shared board notes (default true)." },
+                    "includeWorkerMessages": { "type": "string", "description": "Optional taskKey (e.g. 'T2') or task ID to also fetch recent messages from that worker session." }
+                }
+            }
+        },
+        {
+            "name": "app_manage_teamwork",
+            "description": "Manage a live Teamwork run: approve an awaiting_approval plan, cancel the run, retry/reassign a task (including changing its targetNodeId), skip a task, post a shared board note, update run config, or steer/query the main Teamwork orchestrator.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "runId": { "type": "string", "description": "Teamwork run ID." },
+                    "sessionId": { "type": "string", "description": "Session ID hosting the Teamwork run (resolves latest run when runId is omitted)." },
+                    "action": {
+                        "type": "string",
+                        "enum": ["approve_plan", "cancel", "retry_task", "skip_task", "post_note", "update_config", "steer_orchestrator"]
+                    },
+                    "taskKey": { "type": "string", "description": "Task key (e.g. 'T2') or task ID for retry_task / skip_task." },
+                    "feedback": { "type": "string", "description": "Steering feedback/instructions for retry_task." },
+                    "reason": { "type": "string", "description": "Optional reason for skip_task / cancel." },
+                    "resetDownstream": { "type": "boolean", "description": "For retry_task: also reset downstream dependent tasks." },
+                    "assignedRole": { "type": "string", "description": "For retry_task: optional role override." },
+                    "targetNodeId": { "type": "string", "description": "For retry_task: optional remote worker node ID or name override (use 'local' to clear)." },
+                    "agentId": { "type": "string", "description": "For retry_task: optional agent override." },
+                    "model": { "type": "string", "description": "For retry_task: optional model override." },
+                    "content": { "type": "string", "description": "Note body for post_note." },
+                    "prompt": { "type": "string", "description": "Prompt/question to send to the main Teamwork orchestrator for steer_orchestrator." },
+                    "maxParallelWorkers": { "type": "integer", "minimum": 1, "maximum": 8 },
+                    "maxRetries": { "type": "integer", "minimum": -1, "maximum": 50 },
+                    "autoMergeWorktrees": { "type": "boolean" }
+                },
+                "required": ["action"]
             }
         }
     ])
@@ -1747,6 +1839,8 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     "model",
                     "useWorktree",
                     "branchName",
+                    "workerNodeId",
+                    "workerNodeName",
                     "parentSessionId",
                     "prompt",
                     "focus",
@@ -2147,6 +2241,134 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             reject_unknown_keys(obj, &["taskId"])?;
             let _ = opt_non_empty_str(obj, "taskId")?
                 .ok_or_else(|| AppControlError::invalid_params("Missing required 'taskId'."))?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_start_teamwork" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "goal",
+                    "sessionId",
+                    "projectId",
+                    "projectName",
+                    "title",
+                    "agentId",
+                    "agentName",
+                    "model",
+                    "workerNodeId",
+                    "workerNodeName",
+                    "autoTeam",
+                    "autoRunPlan",
+                    "presetId",
+                    "roles",
+                    "maxParallelWorkers",
+                    "maxRetries",
+                    "autoApproveWorkers",
+                    "autoMergeWorktrees",
+                    "parentSessionId",
+                    "focus",
+                ],
+            )?;
+            let _ = opt_non_empty_str(obj, "goal")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'goal'."))?;
+            let _ = opt_non_empty_str(obj, "sessionId")?;
+            let _ = opt_non_empty_str(obj, "projectId")?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            let _ = opt_non_empty_str(obj, "title")?;
+            let _ = opt_non_empty_str(obj, "agentId")?;
+            let _ = opt_non_empty_str(obj, "agentName")?;
+            let _ = opt_non_empty_str(obj, "model")?;
+            let _ = opt_non_empty_str(obj, "workerNodeId")?;
+            let _ = opt_non_empty_str(obj, "workerNodeName")?;
+            let _ = opt_bool(obj, "autoTeam")?;
+            let _ = opt_bool(obj, "autoRunPlan")?;
+            let _ = opt_non_empty_str(obj, "presetId")?;
+            let _ = opt_int_in_range(obj, "maxParallelWorkers", 1, 8)?;
+            let _ = opt_int_in_range(obj, "maxRetries", -1, 50)?;
+            let _ = opt_bool(obj, "autoApproveWorkers")?;
+            let _ = opt_bool(obj, "autoMergeWorktrees")?;
+            let _ = opt_non_empty_str(obj, "parentSessionId")?;
+            let _ = opt_bool(obj, "focus")?;
+            if let Some(roles_val) = obj.get("roles") {
+                if !roles_val.is_null() && !roles_val.is_array() {
+                    return Err(AppControlError::invalid_params("'roles' must be an array."));
+                }
+            }
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_get_teamwork_status" => {
+            reject_unknown_keys(
+                obj,
+                &["runId", "sessionId", "includeNotes", "includeWorkerMessages"],
+            )?;
+            let run_id = opt_non_empty_str(obj, "runId")?;
+            let session_id = opt_non_empty_str(obj, "sessionId")?;
+            if run_id.is_none() && session_id.is_none() {
+                return Err(AppControlError::invalid_params(
+                    "Provide either 'runId' or 'sessionId'.",
+                ));
+            }
+            let _ = opt_bool(obj, "includeNotes")?;
+            let _ = opt_non_empty_str(obj, "includeWorkerMessages")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_manage_teamwork" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "runId",
+                    "sessionId",
+                    "action",
+                    "taskKey",
+                    "feedback",
+                    "reason",
+                    "resetDownstream",
+                    "assignedRole",
+                    "targetNodeId",
+                    "agentId",
+                    "model",
+                    "content",
+                    "prompt",
+                    "maxParallelWorkers",
+                    "maxRetries",
+                    "autoMergeWorktrees",
+                ],
+            )?;
+            let run_id = opt_non_empty_str(obj, "runId")?;
+            let session_id = opt_non_empty_str(obj, "sessionId")?;
+            if run_id.is_none() && session_id.is_none() {
+                return Err(AppControlError::invalid_params(
+                    "Provide either 'runId' or 'sessionId'.",
+                ));
+            }
+            let action = opt_non_empty_str(obj, "action")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+            validate_enum(
+                &action,
+                "action",
+                &[
+                    "approve_plan",
+                    "cancel",
+                    "retry_task",
+                    "skip_task",
+                    "post_note",
+                    "update_config",
+                    "steer_orchestrator",
+                ],
+            )?;
+            let _ = opt_non_empty_str(obj, "taskKey")?;
+            let _ = opt_non_empty_str(obj, "feedback")?;
+            let _ = opt_non_empty_str(obj, "reason")?;
+            let _ = opt_bool(obj, "resetDownstream")?;
+            let _ = opt_non_empty_str(obj, "assignedRole")?;
+            let _ = opt_non_empty_str(obj, "targetNodeId")?;
+            let _ = opt_non_empty_str(obj, "agentId")?;
+            let _ = opt_non_empty_str(obj, "model")?;
+            let _ = opt_non_empty_str(obj, "content")?;
+            let _ = opt_non_empty_str(obj, "prompt")?;
+            let _ = opt_int_in_range(obj, "maxParallelWorkers", 1, 8)?;
+            let _ = opt_int_in_range(obj, "maxRetries", -1, 50)?;
+            let _ = opt_bool(obj, "autoMergeWorktrees")?;
             Ok(Value::Object(obj.clone()))
         }
         "captain_post_message" => {

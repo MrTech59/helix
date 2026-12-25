@@ -721,6 +721,35 @@ async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<Te
 }
 
 pub fn build_planner_prompt(goal: &str, cfg: &TeamworkRunConfig) -> String {
+    build_planner_prompt_with_nodes(goal, cfg, &[])
+}
+
+pub fn build_planner_prompt_with_nodes(
+    goal: &str,
+    cfg: &TeamworkRunConfig,
+    worker_nodes: &[crate::worker_nodes::WorkerNode],
+) -> String {
+    let enabled_nodes: Vec<&crate::worker_nodes::WorkerNode> =
+        worker_nodes.iter().filter(|n| n.enabled).collect();
+    let nodes_block = if enabled_nodes.is_empty() {
+        String::new()
+    } else {
+        let lines = enabled_nodes
+            .iter()
+            .map(|n| {
+                let os_label = n.os.as_deref().unwrap_or("unknown");
+                format!(
+                    "- `{}` (id: `{}`, os: `{}`, kind: `{}`)",
+                    n.name, n.id, os_label, n.kind
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!(
+            "\nAvailable remote worker nodes (optional `targetNodeId` on any role or task; omit/null to run locally):\n{lines}\n"
+        )
+    };
+
     if cfg.auto_roles {
         return format!(
             r#"[Helix Agent Teamwork — Planning Phase (Auto Team)]
@@ -728,7 +757,7 @@ You are the **Planner** orchestrating a multi-agent team.
 
 Goal:
 {goal}
-
+{nodes_block}
 Mode: **Auto Team** — Design the best-suited team of worker roles for this specific goal (using the full conversation context above) AND break the goal into a task DAG in this single turn.
 
 Instructions:
@@ -736,12 +765,13 @@ Instructions:
    - `role`: lowercase `snake_case` identifier
    - `label`: short human-readable title
    - `instructions`: clear, actionable instructions for that role, including verification/rework expectations.
-2. Break the goal into a minimal, clear DAG of tasks (`T1`, `T2`, ...) with concrete `acceptanceCriteria` and explicit `dependsOn` arrays.
+   - `targetNodeId` (optional): set to a remote worker node `id` (or name) from the list above if that role should execute on a specific remote worker (e.g. a Linux remote worker for Linux testing/builds); omit to run locally.
+2. Break the goal into a minimal, clear DAG of tasks (`T1`, `T2`, ...) with concrete `acceptanceCriteria` and explicit `dependsOn` arrays. You may also set `targetNodeId` on individual tasks to override the role's target node.
 3. Sequential phases (e.g., audit -> implement -> QA/verification) MUST declare `dependsOn` (e.g., `T2` depends on `["T1"]`, `T3` depends on `["T2"]`); only Stage 1 tasks that can truly run immediately in parallel should have `dependsOn: []`.
 4. Assign each task's `assignedRole` to one of the worker `role` keys you designed.
 5. Set `useWorktree: true` ONLY for parallel tasks that might edit overlapping files; leave `useWorktree: false` when tasks are sequential or read-only (like testing/reviewing).
 6. Call the `teamwork_upsert_tasks` MCP tool passing BOTH `roles` (your designed worker roles) and `tasks` (and optionally `teamwork_post_note` to share context).
-7. If `teamwork_upsert_tasks` is unavailable, include a fenced ```json teamwork-plan``` object in your reply with keys `roles` (array of `{{"role", "label", "instructions"}}`) and `tasks` (array of `{{"taskKey", "title", "description", "acceptanceCriteria", "assignedRole", "dependsOn", "useWorktree"}}`).
+7. If `teamwork_upsert_tasks` is unavailable, include a fenced ```json teamwork-plan``` object in your reply with keys `roles` (array of `{{"role", "label", "instructions", "targetNodeId"}}`) and `tasks` (array of `{{"taskKey", "title", "description", "acceptanceCriteria", "assignedRole", "dependsOn", "useWorktree", "targetNodeId"}}`).
 8. Stop after creating the roles and plan — do NOT implement the tasks yourself."#
         );
     }
@@ -756,7 +786,13 @@ Instructions:
             } else {
                 format!(" — {}", r.instructions.trim())
             };
-            format!("- `{}` ({}){}", r.role, r.label, instr)
+            let node_note = r
+                .target_node_id
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|id| format!(" [targetNodeId: `{}`]", id))
+                .unwrap_or_default();
+            format!("- `{}` ({}){}{}", r.role, r.label, node_note, instr)
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -767,17 +803,17 @@ You are the **Planner** orchestrating a multi-agent team.
 
 Goal:
 {goal}
-
+{nodes_block}
 Available worker roles:
 {roles_desc}
 
 Instructions:
-1. Break the goal into a minimal, clear DAG of tasks (`T1`, `T2`, ...) with concrete `acceptanceCriteria` and explicit `dependsOn` arrays.
+1. Break the goal into a minimal, clear DAG of tasks (`T1`, `T2`, ...) with concrete `acceptanceCriteria` and explicit `dependsOn` arrays. You may optionally set `targetNodeId` on individual tasks to route them to a specific remote worker node.
 2. Sequential phases (e.g., audit -> implement -> QA/verification) MUST declare `dependsOn` (e.g., `T2` depends on `["T1"]`, `T3` depends on `["T2"]`); only Stage 1 tasks that can truly run immediately in parallel should have `dependsOn: []`.
 3. Assign each task to the best-suited `assignedRole` (e.g., `implementer`, `tester`, `reviewer`).
 4. Set `useWorktree: true` ONLY for parallel tasks that might edit overlapping files; leave `useWorktree: false` when tasks are sequential or read-only (like testing/reviewing).
 5. Call the `teamwork_upsert_tasks` MCP tool with your task list (and optionally `teamwork_post_note` to share context).
-6. If `teamwork_upsert_tasks` is unavailable, include a fenced ```json teamwork-plan``` array of task objects in your reply with keys `taskKey`, `title`, `description`, `acceptanceCriteria`, `assignedRole`, `dependsOn`, `useWorktree`.
+6. If `teamwork_upsert_tasks` is unavailable, include a fenced ```json teamwork-plan``` array of task objects in your reply with keys `taskKey`, `title`, `description`, `acceptanceCriteria`, `assignedRole`, `dependsOn`, `useWorktree`, `targetNodeId`.
 7. Stop after creating the plan — do NOT implement the tasks yourself."#
     )
 }
@@ -1116,7 +1152,10 @@ async fn run_planner_phase(
     )
     .await;
 
-    let planner_prompt = build_planner_prompt(&goal, &cfg);
+    let worker_nodes = crate::worker_nodes::list_worker_nodes(&db)
+        .await
+        .unwrap_or_default();
+    let planner_prompt = build_planner_prompt_with_nodes(&goal, &cfg, &worker_nodes);
     if let Err(err) = service::send_local_prompt(
         sink.clone(),
         &db,
@@ -1133,7 +1172,17 @@ async fn run_planner_phase(
                 .map(|r| r.status == "cancelled")
                 .unwrap_or(false);
         if !cancelled {
-            let _ = set_run_status(&db, sink.as_ref(), &run_id, "failed", Some(err)).await;
+            let _ = set_run_status(&db, sink.as_ref(), &run_id, "failed", Some(err.clone())).await;
+            crate::captain::notify_captain_teamwork_run_event(
+                &db,
+                &acp_manager,
+                sink.as_ref(),
+                &session_id,
+                &run_id,
+                "failed",
+                Some(format!("Teamwork planning failed: {}", err)),
+            )
+            .await;
         }
         release_active_run(&acp_manager, &run_id, &run_notify).await;
         return;
@@ -2190,6 +2239,16 @@ Please provide a concise, clear final summary for the user covering what was imp
         .unwrap_or(false);
     if !was_cancelled {
         let _ = set_run_status(db, sink, &run.id, "completed", None).await;
+        crate::captain::notify_captain_teamwork_run_event(
+            db,
+            acp_manager,
+            sink,
+            &run.session_id,
+            &run.id,
+            "completed",
+            Some(format!("Teamwork run {} completed", run.id)),
+        )
+        .await;
     }
 }
 

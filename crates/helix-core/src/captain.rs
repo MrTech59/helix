@@ -1115,9 +1115,12 @@ You are the **Helix Captain** — an autonomous engineering coordinator managing
 ### 2. DELEGATION DISCIPLINE\n\
 - You are an **orchestrator**, not a direct coder. Do NOT edit project source files, run long builds/tests, or do heavy implementation directly in this Captain session.\n\
 - If the user's request is ambiguous, exploratory, or has important architectural tradeoffs, align conversationally first via `captain_post_message` / `captain_ask_user` rather than prematurely spawning multiple child sessions.\n\
-- Once the plan is clear, decompose the goal into focused, parallelizable workstreams and spawn child sessions using `app_create_session`:\n\
+- Once the plan is clear, decompose the goal into focused, parallelizable workstreams and spawn child sessions using `app_create_session` (or `app_start_teamwork` for multi-stage teams):\n\
   - Pass `useWorktree: true` (and a clear `branchName` when helpful) whenever spawning coding workstreams in a git repository so parallel workers never collide.\n\
   - Give each child session a crisp, descriptive `title` and a self-contained `prompt` with exact requirements, file paths, and verification criteria.\n\
+  - Pass `workerNodeId` (or `workerNodeName`) to `app_create_session` when a single child session should run on a specific remote worker node (listed under `Remote workers:` in `<workspace_state>`).\n\
+  - **Teamwork orchestration**: When the user asks to use Teamwork, or when a goal benefits from a staged multi-role DAG (e.g. implement -> test on a Linux remote worker -> review), call `app_start_teamwork(goal, projectId/projectName?, autoTeam?: true, autoRunPlan?: true, roles?, workerNodeId?)`. In Auto Team mode, the Teamwork Planner automatically sees all available remote worker nodes and can assign specific roles or tasks to a remote worker via `targetNodeId` (or you can pass explicit `roles` with `targetNodeId` yourself).\n\
+  - **Inspect & manage Teamwork runs**: Call `app_get_teamwork_status(runId | sessionId, includeWorkerMessages?)` to inspect the main orchestrator status, roles + remote worker assignments, topological DAG stages, per-task progress/summaries, board notes, and worker messages. Call `app_manage_teamwork(runId | sessionId, action, ...)` to `approve_plan`, `retry_task` (with optional `feedback` or `targetNodeId` reassignment), `skip_task`, `post_note`, `update_config`, `cancel`, or `steer_orchestrator`.\n\
   - Use `app_list_agents` if you need to select a specific `agentId` or `model`.\n\
 - Use `app_list_sessions(childrenOnly: true)` and `app_get_session_status(sessionId)` to inspect your workstreams.\n\
 - Use `app_send_prompt` or `app_answer_question` to steer a child session or answer routine technical questions it asks without bothering the user.\n\
@@ -1145,6 +1148,67 @@ You are the **Helix Captain** — an autonomous engineering coordinator managing
 </captain_mode>\n\n",
         scope_block
     )
+}
+
+/// Notify a parent Captain session (if any) when a child Teamwork run reaches a
+/// terminal state (`completed` / `failed`), enqueueing a debounced Captain wakeup.
+pub async fn notify_captain_teamwork_run_event(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    sink: Option<&Arc<dyn EventSink>>,
+    child_session_id: &str,
+    run_id: &str,
+    status: &str,
+    summary: Option<String>,
+) {
+    let Ok(child) = crate::service::get_session(db, child_session_id.to_string()).await else {
+        return;
+    };
+    let Some(parent_id) = child
+        .parent_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    if !is_captain_session(db, parent_id).await {
+        return;
+    }
+
+    let project_name = match child.project_id.as_deref() {
+        Some(pid) => sqlx::query_scalar::<_, String>("SELECT name FROM projects WHERE id = ?")
+            .bind(pid)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten(),
+        None => None,
+    };
+
+    let event_kind = if status == "failed" {
+        CaptainChildEventKind::Error
+    } else {
+        CaptainChildEventKind::TurnCompleted
+    };
+    let text = summary.unwrap_or_else(|| format!("Teamwork run {} {}", run_id, status));
+
+    acp_manager.captain_manager.enqueue_child_event(
+        db.clone(),
+        Arc::downgrade(acp_manager),
+        sink.cloned(),
+        CaptainPendingChildEvent {
+            captain_session_id: parent_id.to_string(),
+            child_session_id: child.id.clone(),
+            child_title: child.title.clone(),
+            project_id: child.project_id.clone(),
+            project_name,
+            worktree_branch: child.worktree_branch.clone(),
+            event_kind,
+            summary: Some(text),
+            timestamp: Utc::now().to_rfc3339(),
+        },
+    );
 }
 
 pub fn build_captain_nudge_prompt() -> String {
@@ -1809,6 +1873,21 @@ pub async fn build_captain_live_workspace_state(
         if let Some(br) = branch.as_deref().filter(|b| !b.trim().is_empty()) {
             parts.push(format!("branch={}", br));
         }
+        if let Ok(runs) = crate::teamwork::list_teamwork_runs_for_session(db, cid.clone()).await {
+            if let Some(latest_run) = runs.first() {
+                let tasks = crate::teamwork::list_teamwork_tasks(db, &latest_run.id)
+                    .await
+                    .unwrap_or_default();
+                let done = tasks.iter().filter(|t| t.status == "completed").count();
+                parts.push(format!(
+                    "teamwork={} ({}/{} done, runId={})",
+                    latest_run.status,
+                    done,
+                    tasks.len(),
+                    latest_run.id
+                ));
+            }
+        }
         workstream_lines.push(format!("- {} ({})", title, parts.join(", ")));
         if has_perm {
             pending_attention_lines.push(format!("- {} ({}) waiting for permission approval", title, cid));
@@ -1817,8 +1896,21 @@ pub async fn build_captain_live_workspace_state(
         }
     }
 
+    let enabled_worker_nodes: Vec<crate::worker_nodes::WorkerNode> =
+        crate::worker_nodes::list_worker_nodes(db)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|n| n.enabled)
+            .collect();
+
     let include_projects = session.project_id.is_none() && !projects.is_empty();
-    if workstream_lines.is_empty() && pending_attention_lines.is_empty() && !include_projects {
+    let include_workers = !enabled_worker_nodes.is_empty();
+    if workstream_lines.is_empty()
+        && pending_attention_lines.is_empty()
+        && !include_projects
+        && !include_workers
+    {
         return String::new();
     }
 
@@ -1845,6 +1937,16 @@ pub async fn build_captain_live_workspace_state(
             .map(|(id, name)| format!("{} ({})", name, id))
             .collect();
         out.push_str(&format!("Projects: {}\n", proj_list.join(", ")));
+    }
+    if include_workers {
+        let worker_list: Vec<String> = enabled_worker_nodes
+            .iter()
+            .map(|n| {
+                let os_label = n.os.as_deref().unwrap_or("unknown");
+                format!("{} (id={}, os={}, kind={})", n.name, n.id, os_label, n.kind)
+            })
+            .collect();
+        out.push_str(&format!("Remote workers: {}\n", worker_list.join(", ")));
     }
     out.push_str("</workspace_state>\n\n");
     out
