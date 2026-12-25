@@ -119,6 +119,7 @@ import VoiceInputButton, {
 import VoiceWaveform from "./VoiceWaveform";
 import ProviderQuotaBadge from "./ProviderQuotaBadge";
 import { getCaptainHeaderDisplay } from "../utils/captainTitle";
+import { getCaptainWorkingPhrase } from "../utils/captainStatusPhrase";
 import TeamworkDagGraph, {
   computeDagStages,
 } from "./teamwork/TeamworkDagGraph";
@@ -1130,6 +1131,16 @@ export default function SessionView({
     return { messageCount, estimatedTokens };
   }, [messages]);
   const [isLoading, setIsLoading] = useState(initialIsLoading);
+  const [captainPhraseSeed, setCaptainPhraseSeed] = useState<number>(() =>
+    Math.floor(Math.random() * 100),
+  );
+  const prevCaptainLoadingRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (isCaptainSession && isLoading && !prevCaptainLoadingRef.current) {
+      setCaptainPhraseSeed(Math.floor(Math.random() * 100));
+    }
+    prevCaptainLoadingRef.current = isLoading;
+  }, [isCaptainSession, isLoading]);
   const pendingQueue = usePendingMessages(session.id);
   const mountedRef = useRef(true);
   const sidePanelResizingRef = useRef(false);
@@ -9359,17 +9370,12 @@ export default function SessionView({
           );
         })()}
         {isCaptainSession && isLoading && (() => {
-          const liveSummary =
-            captainLiveState && captainLiveState.state !== "idle"
-              ? captainLiveState.summary?.trim()
-              : "";
-          const captainStatusLabel =
-            liveSummary ||
-            (displayedActivityPhase === "thinking"
-              ? "Thinking…"
-              : displayedActivityPhase === "responding"
-                ? "Responding…"
-                : "Working…");
+          const captainStatusLabel = getCaptainWorkingPhrase({
+            liveState: captainLiveState,
+            displayedActivityPhase,
+            elapsedMs,
+            seed: captainPhraseSeed,
+          });
           return (
             <div
               role="status"
@@ -9389,7 +9395,9 @@ export default function SessionView({
                 />
               </span>
               <Compass className="h-3.5 w-3.5 text-primary/80 shrink-0" />
-              <span>{captainStatusLabel}</span>
+              <span key={captainStatusLabel} className="transition-opacity duration-300">
+                {captainStatusLabel}
+              </span>
               <span className="font-mono tabular-nums text-[11px] text-muted-foreground/80">
                 {formatElapsedDuration(elapsedMs)}
               </span>
