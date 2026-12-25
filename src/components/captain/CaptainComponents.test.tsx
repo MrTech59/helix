@@ -200,6 +200,36 @@ describe("CaptainWorkstreamsDrawer", () => {
     );
     expect(onCancelWorkstream).toHaveBeenCalledWith("ws-1");
   });
+
+  it("stops click propagation when opening a workstream so parent pane focus does not override tab switch", () => {
+    const onOpenSession = vi.fn();
+    const onParentPaneClick = vi.fn();
+
+    render(
+      <div onClick={onParentPaneClick}>
+        <CaptainWorkstreamsDrawer
+          workstreams={sampleWorkstreams}
+          onOpenSession={onOpenSession}
+        />
+      </div>,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Open workstream Implement auth middleware",
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Implement auth middleware",
+      }),
+    );
+
+    expect(onOpenSession).toHaveBeenCalledTimes(2);
+    expect(onOpenSession).toHaveBeenNthCalledWith(1, "ws-1");
+    expect(onOpenSession).toHaveBeenNthCalledWith(2, "ws-1");
+    expect(onParentPaneClick).not.toHaveBeenCalled();
+  });
 });
 
 describe("CaptainInternalLogPanel", () => {

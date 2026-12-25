@@ -5449,11 +5449,15 @@ function App() {
                   data-tile-session-id={sess.id}
                   onClick={() => {
                     clearSessionCompletion(sess.id);
-                    setFocusedSessionId(sess.id);
+                    if (visibleSessions.length > 1) {
+                      setFocusedSessionId(sess.id);
+                    }
                   }}
                   onFocusCapture={() => {
                     clearSessionCompletion(sess.id);
-                    setFocusedSessionId(sess.id);
+                    if (visibleSessions.length > 1) {
+                      setFocusedSessionId(sess.id);
+                    }
                   }}
                   style={style}
                   className={cn(

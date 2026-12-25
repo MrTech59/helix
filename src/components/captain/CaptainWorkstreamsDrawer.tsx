@@ -150,7 +150,10 @@ export default function CaptainWorkstreamsDrawer({
                     <div className="min-w-0 flex-1">
                       <button
                         type="button"
-                        onClick={() => onOpenSession(ws.sessionId)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenSession(ws.sessionId);
+                        }}
                         className="text-xs font-semibold text-foreground hover:text-primary text-left truncate block w-full cursor-pointer"
                         title={ws.title}
                       >
@@ -204,7 +207,10 @@ export default function CaptainWorkstreamsDrawer({
                       )}
                       <button
                         type="button"
-                        onClick={() => onOpenSession(ws.sessionId)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenSession(ws.sessionId);
+                        }}
                         aria-label={`Open workstream ${ws.title}`}
                         title="Open workstream session"
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border/80 bg-muted/50 hover:bg-accent text-foreground text-[11px] font-medium transition-colors cursor-pointer"

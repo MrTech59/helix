@@ -244,7 +244,10 @@ export default function CaptainMessageCard({
               <button
                 key={wsId}
                 type="button"
-                onClick={() => onOpenSession?.(wsId)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenSession?.(wsId);
+                }}
                 disabled={!onOpenSession}
                 title={
                   ws?.worktreeBranch
