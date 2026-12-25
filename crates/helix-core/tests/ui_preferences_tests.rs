@@ -65,27 +65,33 @@ fn ui_settings_defaults_partial_serde_and_sanitization() {
     assert_eq!(json["soundAlertPreset"], "crisp-ping");
     assert_eq!(json["soundAlertVolume"], 0.5);
     assert_eq!(json["desktopNotificationsEnabled"], false);
+    assert_eq!(json["uiMode"], "advanced");
+    assert_eq!(json["onboardingCompleted"], false);
 
     // Partial JSON fills omitted fields from Default
     let partial: UiSettings =
-        serde_json::from_str(r#"{"compactMessages":true,"soundAlertPreset":"soft-chime"}"#)
+        serde_json::from_str(r#"{"compactMessages":true,"soundAlertPreset":"soft-chime","uiMode":"simple","onboardingCompleted":true}"#)
             .expect("deserialize partial");
     assert!(partial.compact_messages);
     assert_eq!(partial.sound_alert_preset, "soft-chime");
     assert!(partial.show_thinking);
     assert_eq!(partial.sound_alert_volume, 0.5);
+    assert_eq!(partial.ui_mode, "simple");
+    assert!(partial.onboarding_completed);
 
     // Invalid enum values and out-of-range/NaN volumes sanitize cleanly
     let dirty = UiSettings {
         context_transfer_default: "invalid_mode".to_string(),
         sound_alert_preset: "airhorn".to_string(),
         sound_alert_volume: 4.2,
+        ui_mode: "power_user".to_string(),
         ..Default::default()
     };
     let clean = dirty.sanitized();
     assert_eq!(clean.context_transfer_default, "ask");
     assert_eq!(clean.sound_alert_preset, "crisp-ping");
     assert_eq!(clean.sound_alert_volume, 1.0);
+    assert_eq!(clean.ui_mode, "advanced");
 
     let nan_vol = UiSettings {
         sound_alert_volume: f64::NAN,

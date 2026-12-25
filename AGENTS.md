@@ -37,7 +37,7 @@
 - `src/components/SimpleModeBar.tsx`: compact Captain thread switcher + Needs Attention / Inbox bar shown in Simple Mode.
 - `src/components/captain/CaptainWorkstreamsDrawer.tsx`: Active Workstreams card strip (uses `src/utils/stripMarkdown.ts` for 2-line previews).
 - `src/components/FirstRunWizardModal.tsx`: 3-step skippable onboarding wizard (portaled at `z-[60]`, reopenable from Settings).
-- `src/settings.ts`: persisted UI preferences (`uiMode`, `onboardingCompleted`, shortcuts, alerts) synced with `localStorage` and backend preferences.
+- `src/settings.ts`: persisted UI preferences (`uiMode`, `onboardingCompleted`, shortcuts, alerts) synced with `localStorage` and backend preferences. **Important:** Any new field added to `AppSettings` in `src/settings.ts` must also be added to `UiSettings` in `crates/helix-core/src/ui_preferences.rs` (with serde `camelCase` matching) or the Rust backend will strip it on `update_ui_settings` and revert it via `ui-preferences-updated`.
 
 ## Key Conventions
 - **Tauri v2 `invoke` arguments**: Tauri v2 automatically converts Rust `snake_case` command parameter names to `camelCase` on the JS side (`projectId`, `sessionId`, `agentConnectionId`, `workingDir`, `configId`, etc.). Always match `camelCase` in `src/api.ts`.

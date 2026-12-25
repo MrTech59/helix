@@ -27,6 +27,7 @@ const VALID_ACCENT_COLORS: [&str; 9] = [
 ];
 const VALID_FONT_SIZES: [&str; 4] = ["compact", "default", "comfortable", "large"];
 const VALID_CORNER_RADII: [&str; 3] = ["sharp", "default", "rounded"];
+const VALID_UI_MODES: [&str; 2] = ["simple", "advanced"];
 
 fn default_true() -> bool {
     true
@@ -42,6 +43,10 @@ fn default_sound_alert_preset() -> String {
 
 fn default_sound_alert_volume() -> f64 {
     0.5
+}
+
+fn default_ui_mode() -> String {
+    "advanced".to_string()
 }
 
 fn default_color_mode() -> String {
@@ -167,6 +172,10 @@ pub struct UiSettings {
     pub show_sidebar_issues: bool,
     #[serde(default)]
     pub workspace_shortcuts: WorkspaceShortcuts,
+    #[serde(default = "default_ui_mode")]
+    pub ui_mode: String,
+    #[serde(default)]
+    pub onboarding_completed: bool,
 }
 
 impl Default for UiSettings {
@@ -197,6 +206,8 @@ impl Default for UiSettings {
             show_sidebar_pull_requests: true,
             show_sidebar_issues: true,
             workspace_shortcuts: WorkspaceShortcuts::default(),
+            ui_mode: default_ui_mode(),
+            onboarding_completed: false,
         }
     }
 }
@@ -213,6 +224,9 @@ impl UiSettings {
             self.sound_alert_volume = self.sound_alert_volume.clamp(0.0, 1.0);
         } else {
             self.sound_alert_volume = default_sound_alert_volume();
+        }
+        if !VALID_UI_MODES.contains(&self.ui_mode.as_str()) {
+            self.ui_mode = default_ui_mode();
         }
         self
     }
