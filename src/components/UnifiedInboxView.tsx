@@ -49,6 +49,7 @@ import ActionNeededCard, {
   canQuickApproveActionNeededItem,
   countPendingQuestions,
   loadDismissedActionItemIds,
+  parseCaptainMilestoneActionPayload,
   pruneDismissedActionItemIds,
   quickApproveActionNeededItem,
   runPermissionResolution,
@@ -357,12 +358,18 @@ export default function UnifiedInboxView({
         return false;
       }
       if (q) {
+        const notifKind =
+          item.kind === "agent_notification"
+            ? (item.payload as AgentNotificationActionPayload).kind
+            : "";
         const hay = [
           item.title,
           item.subtitle ?? "",
           item.projectName ?? "",
           item.sessionTitle ?? "",
           item.kind,
+          notifKind,
+          notifKind === "captain_milestone" ? "milestone" : "",
         ]
           .join(" ")
           .toLowerCase();
@@ -410,7 +417,13 @@ export default function UnifiedInboxView({
           selectedActionItem.payload as PendingQuestionActionPayload,
         ) <= 1) ||
         (selectedActionItem.kind === "agent_notification" &&
-          Boolean(selectedActionItem.sessionId))),
+          Boolean(
+            selectedActionItem.sessionId ||
+              parseCaptainMilestoneActionPayload(
+                (selectedActionItem.payload as AgentNotificationActionPayload)
+                  .actionPayloadJson,
+              ).captainSessionId,
+          ))),
   );
 
   const jumpToActionItem = useCallback(
@@ -432,35 +445,68 @@ export default function UnifiedInboxView({
         }
         return;
       }
-      if (item.sessionId) {
-        onOpenSession(item.sessionId, item.projectId);
+      const targetSession =
+        item.sessionId ||
+        (item.kind === "agent_notification"
+          ? parseCaptainMilestoneActionPayload(
+              (item.payload as AgentNotificationActionPayload)
+                .actionPayloadJson,
+            ).captainSessionId
+          : null);
+      if (targetSession) {
+        onOpenSession(targetSession, item.projectId);
       }
     },
     [onOpenSession, onOpenMissionControlTaskQueue],
   );
 
+  const keyboardStateRef = useRef({
+    activeTab,
+    filteredActionItems,
+    selectedIndex,
+    jumpToActionItem,
+    loadInbox,
+    handleDismissActionItem,
+  });
+  keyboardStateRef.current = {
+    activeTab,
+    filteredActionItems,
+    selectedIndex,
+    jumpToActionItem,
+    loadInbox,
+    handleDismissActionItem,
+  };
+
   // Keyboard navigation in Action Needed tab
   useEffect(() => {
-    if (activeTab !== "action_needed") return;
     const onKeyDown = (e: KeyboardEvent) => {
+      const {
+        activeTab: currentTab,
+        filteredActionItems: currentItems,
+        selectedIndex: currentIndex,
+        jumpToActionItem: currentJump,
+        loadInbox: currentLoadInbox,
+        handleDismissActionItem: currentDismiss,
+      } = keyboardStateRef.current;
+      if (currentTab !== "action_needed") return;
       if (isEditableElement(e.target)) return;
       if (hasOpenModalDialog()) return;
-      if (filteredActionItems.length === 0) return;
+      if (currentItems.length === 0) return;
 
       if (e.key === "ArrowDown") {
         e.preventDefault();
         setSelectedIndex((prev) =>
-          Math.min(filteredActionItems.length - 1, prev + 1),
+          Math.min(currentItems.length - 1, prev + 1),
         );
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         setSelectedIndex((prev) => Math.max(0, prev - 1));
       } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (isInteractiveControl(e.target)) return;
-        const current = filteredActionItems[selectedIndex];
+        const current = currentItems[currentIndex];
         if (current) {
           e.preventDefault();
-          jumpToActionItem(current);
+          currentJump(current);
         }
       } else if (
         e.key.toLowerCase() === "a" &&
@@ -470,13 +516,13 @@ export default function UnifiedInboxView({
         !e.shiftKey
       ) {
         if (keyboardActionBusyRef.current) return;
-        const current = filteredActionItems[selectedIndex];
+        const current = currentItems[currentIndex];
         if (current && canQuickApproveActionNeededItem(current)) {
           e.preventDefault();
           keyboardActionBusyRef.current = true;
           void quickApproveActionNeededItem(current)
             .then((handled) => {
-              if (handled) void loadInbox();
+              if (handled) void currentLoadInbox();
             })
             .catch((err) => {
               setError(err instanceof Error ? err.message : String(err));
@@ -507,7 +553,7 @@ export default function UnifiedInboxView({
         !e.shiftKey
       ) {
         if (keyboardActionBusyRef.current) return;
-        const current = filteredActionItems[selectedIndex];
+        const current = currentItems[currentIndex];
         if (!current) return;
         if (current.kind === "pending_permission") {
           e.preventDefault();
@@ -516,7 +562,7 @@ export default function UnifiedInboxView({
             current.payload as PendingPermissionActionPayload,
             "deny",
           )
-            .then(() => void loadInbox())
+            .then(() => void currentLoadInbox())
             .catch((err) =>
               setError(err instanceof Error ? err.message : String(err)),
             )
@@ -528,7 +574,7 @@ export default function UnifiedInboxView({
           const p = current.payload as AgentNotificationActionPayload;
           keyboardActionBusyRef.current = true;
           void dismissNotification(p.notificationId)
-            .then(() => void loadInbox())
+            .then(() => void currentLoadInbox())
             .catch((err) =>
               setError(err instanceof Error ? err.message : String(err)),
             )
@@ -537,21 +583,14 @@ export default function UnifiedInboxView({
             });
         } else {
           e.preventDefault();
-          handleDismissActionItem(current);
+          currentDismiss(current);
         }
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    activeTab,
-    filteredActionItems,
-    selectedIndex,
-    jumpToActionItem,
-    loadInbox,
-    handleDismissActionItem,
-  ]);
+  }, []);
 
   const handleMarkRead = async (id: string) => {
     setBusyNotifIds((prev) => ({ ...prev, [id]: true }));
@@ -1091,6 +1130,12 @@ export default function UnifiedInboxView({
             {filteredNotifications.map((notif) => {
               const isUnread = !notif.readAt;
               const isAction = notif.urgency === "action_needed";
+              const isMilestone = notif.kind === "captain_milestone";
+              const milestoneMeta = isMilestone
+                ? parseCaptainMilestoneActionPayload(notif.actionPayloadJson)
+                : null;
+              const targetSessionId =
+                notif.sessionId || milestoneMeta?.captainSessionId || null;
               const isBusy = Boolean(busyNotifIds[notif.id]);
               const projName = notif.projectId
                 ? projectById.get(notif.projectId)?.name
@@ -1103,9 +1148,13 @@ export default function UnifiedInboxView({
                   data-testid={`inbox-notification-${notif.id}`}
                   className={cn(
                     "rounded-lg border p-3.5 space-y-2 transition-colors",
-                    isUnread
-                      ? "border-primary/35 bg-card"
-                      : "border-border/70 bg-card/50 opacity-85",
+                    isMilestone
+                      ? isUnread
+                        ? "border-emerald-500/40 bg-card"
+                        : "border-emerald-500/25 bg-card/50 opacity-85"
+                      : isUnread
+                        ? "border-primary/35 bg-card"
+                        : "border-border/70 bg-card/50 opacity-85",
                   )}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -1116,28 +1165,42 @@ export default function UnifiedInboxView({
                             aria-label="Unread"
                             className={cn(
                               "h-2 w-2 rounded-full shrink-0",
-                              isAction ? "bg-amber-500" : "bg-primary",
+                              isMilestone
+                                ? "bg-emerald-500"
+                                : isAction
+                                  ? "bg-amber-500"
+                                  : "bg-primary",
                             )}
                           />
                         )}
-                        <Bell className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        {isMilestone ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        ) : (
+                          <Bell className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        )}
                         <span className="text-xs font-semibold text-foreground">
                           {notif.title}
                         </span>
                         <span
                           className={cn(
                             "px-1.5 py-0 rounded-full border text-[10px] font-medium",
-                            isAction
-                              ? "border-amber-500/40 bg-amber-500/15 text-amber-500"
-                              : "border-border bg-muted/60 text-muted-foreground",
+                            isMilestone
+                              ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+                              : isAction
+                                ? "border-amber-500/40 bg-amber-500/15 text-amber-500"
+                                : "border-border bg-muted/60 text-muted-foreground",
                           )}
                         >
-                          {isAction ? "Action Needed" : "Info"}
+                          {isMilestone
+                            ? "Milestone"
+                            : isAction
+                              ? "Action Needed"
+                              : "Info"}
                         </span>
-                        {notif.sessionId &&
-                          sessionOriginById.get(notif.sessionId) && (
+                        {targetSessionId &&
+                          sessionOriginById.get(targetSessionId) && (
                             <OriginPlatformBadge
-                              platform={sessionOriginById.get(notif.sessionId)}
+                              platform={sessionOriginById.get(targetSessionId)}
                               compact
                               testId={`inbox-notif-origin-badge-${notif.id}`}
                             />
@@ -1155,16 +1218,16 @@ export default function UnifiedInboxView({
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      {notif.sessionId && (
+                      {targetSessionId && (
                         <Button
                           type="button"
                           size="xs"
                           variant="outline"
                           onClick={() =>
-                            onOpenSession(notif.sessionId!, notif.projectId)
+                            onOpenSession(targetSessionId, notif.projectId)
                           }
                         >
-                          Jump
+                          {isMilestone ? "Jump to Captain" : "Jump"}
                           <ArrowUpRight className="h-3 w-3 ml-0.5" />
                         </Button>
                       )}
@@ -1199,7 +1262,52 @@ export default function UnifiedInboxView({
                     </p>
                   )}
 
-                  {notif.sessionId && (
+                  {isMilestone &&
+                    milestoneMeta &&
+                    milestoneMeta.suggestedActions.length > 0 && (
+                      <div
+                        data-testid={`inbox-notif-suggested-actions-${notif.id}`}
+                        className="flex flex-wrap gap-1.5"
+                      >
+                        {milestoneMeta.suggestedActions.map((action, idx) => (
+                          <button
+                            key={`${action.label}:${idx}`}
+                            type="button"
+                            disabled={isBusy}
+                            title={action.prompt}
+                            onClick={async () => {
+                              setBusyNotifIds((prev) => ({
+                                ...prev,
+                                [notif.id]: true,
+                              }));
+                              try {
+                                await replyToNotification(
+                                  notif.id,
+                                  action.prompt,
+                                );
+                                await loadInbox();
+                              } catch (err) {
+                                setError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : String(err),
+                                );
+                              } finally {
+                                setBusyNotifIds((prev) => ({
+                                  ...prev,
+                                  [notif.id]: false,
+                                }));
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            {action.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                  {targetSessionId && (
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
@@ -1215,7 +1323,11 @@ export default function UnifiedInboxView({
                             [notif.id]: e.target.value,
                           }))
                         }
-                        placeholder="Quick reply to session..."
+                        placeholder={
+                          isMilestone
+                            ? "Reply to Captain..."
+                            : "Quick reply to session..."
+                        }
                         aria-label={`Reply to notification ${notif.title}`}
                         className="h-7 text-xs flex-1"
                       />
