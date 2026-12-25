@@ -64,6 +64,27 @@ describe("getCaptainHeaderDisplay", () => {
       displayTitle: "Auth refactor",
     });
   });
+
+  it("hides #2 suffix in Simple Mode when hideDefaultNumber is enabled", () => {
+    expect(
+      getCaptainHeaderDisplay("Captain · helix-acp #2", "proj-1", "helix-acp", {
+        hideDefaultNumber: true,
+      }),
+    ).toEqual({
+      badgeLabel: "Captain",
+      showTitle: false,
+      displayTitle: "Captain",
+    });
+    expect(
+      getCaptainHeaderDisplay("Workspace Captain #2", null, undefined, {
+        hideDefaultNumber: true,
+      }),
+    ).toEqual({
+      badgeLabel: "Workspace Captain",
+      showTitle: false,
+      displayTitle: "Workspace Captain",
+    });
+  });
 });
 
 describe("getNextCaptainTitle", () => {

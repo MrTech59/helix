@@ -18,9 +18,24 @@ export function getCaptainHeaderDisplay(
   title: string,
   projectId: string | null | undefined,
   projectName?: string | null,
+  options?: { hideDefaultNumber?: boolean },
 ): CaptainHeaderDisplay {
   const trimmed = title.trim();
   const normalized = trimmed.toLowerCase();
+
+  if (options?.hideDefaultNumber && isDefaultCaptainTitle(trimmed, projectName)) {
+    return !projectId
+      ? {
+          badgeLabel: "Workspace Captain",
+          showTitle: false,
+          displayTitle: "Workspace Captain",
+        }
+      : {
+          badgeLabel: "Captain",
+          showTitle: false,
+          displayTitle: "Captain",
+        };
+  }
 
   if (!projectId) {
     if (!trimmed || normalized === "workspace captain" || normalized === "new thread") {
