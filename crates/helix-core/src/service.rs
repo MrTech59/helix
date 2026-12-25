@@ -9721,10 +9721,18 @@ pub fn read_workspace_file_at(
         .map_err(|e| format!("Failed to open '{}': {}", norm_req, e))?;
 
     // Allow files that resolve through a symlink located inside the workspace.
-    // The user-visible path (`candidate`) is already confined to the workspace root.
-    let candidate_in_workspace = candidate.starts_with(&root);
+    // The user-visible path must be lexically within the workspace root and must
+    // not contain traversal segments (e.g. "../escape.mp4").
+    let req_has_traversal = norm_req
+        .split(['/', '\\'])
+        .any(|p| p == "..");
+    let candidate_lexically_in_workspace = candidate.starts_with(&root)
+        && !req_has_traversal
+        && !candidate
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir));
     if !canonical.starts_with(&root)
-        && !candidate_in_workspace
+        && !candidate_lexically_in_workspace
         && !is_allowed_external_image_path(&canonical)
         && !is_allowed_teamwork_artifact_path(&canonical)
         && !is_allowed_agent_artifact_path(&canonical)
