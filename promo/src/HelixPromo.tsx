@@ -13,6 +13,7 @@ import { AgentHubScene } from "./scenes/AgentHubScene";
 import { VoiceScene } from "./scenes/VoiceScene";
 import { ThemesScene } from "./scenes/ThemesScene";
 import { TeamworkScene } from "./scenes/TeamworkScene";
+import { CaptainScene } from "./scenes/CaptainScene";
 import { OutroScene } from "./scenes/OutroScene";
 
 export interface HelixPromoProps {
@@ -38,7 +39,8 @@ const ACT_TRANSITION_FLASHES: readonly {
   { frame: ACT_TIMING.act4.start, color: BRAND.emerald, intensity: 0.22 },
   { frame: ACT_TIMING.act5.start, color: BRAND.violet, intensity: 0.24 },
   { frame: ACT_TIMING.act6.start, color: BRAND.cyan, intensity: 0.24 },
-  { frame: ACT_TIMING.act7.start, color: BRAND.electricCyan, intensity: 0.26 },
+  { frame: ACT_TIMING.act7.start, color: BRAND.emerald, intensity: 0.22 },
+  { frame: ACT_TIMING.act8.start, color: BRAND.electricCyan, intensity: 0.26 },
 ];
 
 export const HelixPromo: React.FC<HelixPromoProps> = ({
@@ -103,13 +105,22 @@ export const HelixPromo: React.FC<HelixPromoProps> = ({
         <TeamworkScene durationInFrames={ACT_TIMING.act6.duration} />
       </Sequence>
 
-      {/* Act 7: Power Bento & Outro CTA (1740–2040, 0:58–1:08) */}
+      {/* Act 7: Captain Mode & Simple View — Chaos to Bliss (1740–2040, 0:58–1:08) */}
       <Sequence
         name={`Act 7: ${ACT_TIMING.act7.name}`}
         from={ACT_TIMING.act7.start}
         durationInFrames={ACT_TIMING.act7.duration}
       >
-        <OutroScene durationInFrames={ACT_TIMING.act7.duration} />
+        <CaptainScene format={format} durationInFrames={ACT_TIMING.act7.duration} />
+      </Sequence>
+
+      {/* Act 8: Power Bento & Outro CTA (2040–2340, 1:08–1:18) */}
+      <Sequence
+        name={`Act 8: ${ACT_TIMING.act8.name}`}
+        from={ACT_TIMING.act8.start}
+        durationInFrames={ACT_TIMING.act8.duration}
+      >
+        <OutroScene durationInFrames={ACT_TIMING.act8.duration} />
       </Sequence>
 
       {/* Crisp beat-aligned transition accents on Act 3–7 downbeats */}
