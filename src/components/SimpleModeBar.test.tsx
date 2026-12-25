@@ -35,7 +35,7 @@ const captainSessions: Session[] = [
   {
     id: "cap-1",
     project_id: null,
-    title: "Remote worker bugfixes",
+    title: "Workspace Captain",
     agent_connection_id: null,
     acp_session_id: null,
     session_kind: "captain",
@@ -45,7 +45,7 @@ const captainSessions: Session[] = [
   {
     id: "cap-2",
     project_id: "proj-1",
-    title: "Captain · helix-acp",
+    title: "helix-acp Captain",
     agent_connection_id: null,
     acp_session_id: null,
     session_kind: "captain",
@@ -55,7 +55,7 @@ const captainSessions: Session[] = [
 ];
 
 describe("SimpleModeBar", () => {
-  it("switches between Captain threads, shows placeholder for untitled threads, and opens inline scope picker for + New", async () => {
+  it("switches between Captain threads by explicit title and opens inline scope picker for + New", async () => {
     const user = userEvent.setup();
     const onSelectCaptainSession = vi.fn();
     const onNewCaptainSession = vi.fn();
@@ -76,7 +76,7 @@ describe("SimpleModeBar", () => {
     );
 
     expect(screen.getByTestId("simple-captain-switcher")).toHaveTextContent(
-      "Remote worker bugfixes",
+      "Workspace Captain",
     );
     expect(screen.getByTestId("simple-needs-attention-btn")).toHaveTextContent(
       "Needs Attention",
@@ -87,11 +87,10 @@ describe("SimpleModeBar", () => {
 
     await user.click(screen.getByTestId("simple-captain-switcher"));
     expect(screen.getByTestId("simple-captain-switcher-menu")).toBeInTheDocument();
-    // Untitled default project captain shows quiet "New thread" with project scope underneath
-    expect(screen.getByText("New thread")).toBeInTheDocument();
+    expect(screen.getByText("helix-acp Captain")).toBeInTheDocument();
     expect(screen.getByText("helix-acp")).toBeInTheDocument();
 
-    await user.click(screen.getByText("New thread"));
+    await user.click(screen.getByText("helix-acp Captain"));
     expect(onSelectCaptainSession).toHaveBeenCalledWith(captainSessions[1]);
 
     // + New opens inline scope picker (Workspace + projects)

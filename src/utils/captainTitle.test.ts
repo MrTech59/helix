@@ -47,11 +47,28 @@ describe("getCaptainHeaderDisplay", () => {
 
   it("hides duplicate title for default Project Captain when projectName matches", () => {
     expect(
+      getCaptainHeaderDisplay("helix-acp Captain", "proj-1", "helix-acp"),
+    ).toEqual({
+      badgeLabel: "Captain",
+      showTitle: false,
+      displayTitle: "helix-acp Captain",
+    });
+    expect(
       getCaptainHeaderDisplay("Captain · helix-acp", "proj-1", "helix-acp"),
     ).toEqual({
       badgeLabel: "Captain",
       showTitle: false,
       displayTitle: "Captain · helix-acp",
+    });
+  });
+
+  it("uses icon-only badge for numbered Project Captain to avoid repeating prefix", () => {
+    expect(
+      getCaptainHeaderDisplay("helix-acp Captain 2", "proj-1", "helix-acp"),
+    ).toEqual({
+      badgeLabel: null,
+      showTitle: true,
+      displayTitle: "helix-acp Captain 2",
     });
   });
 
@@ -88,22 +105,22 @@ describe("getCaptainHeaderDisplay", () => {
 });
 
 describe("getNextCaptainTitle", () => {
-  it("returns base title when unused and increments #n when collisions exist", () => {
+  it("returns base title when unused and increments number when collisions exist", () => {
     expect(getNextCaptainTitle("Workspace Captain", [])).toBe(
       "Workspace Captain",
     );
     expect(
       getNextCaptainTitle("Workspace Captain", ["Workspace Captain"]),
-    ).toBe("Workspace Captain #2");
+    ).toBe("Workspace Captain 2");
     expect(
       getNextCaptainTitle("Workspace Captain", [
         "workspace captain",
-        "Workspace Captain #2",
+        "Workspace Captain 2",
       ]),
-    ).toBe("Workspace Captain #3");
+    ).toBe("Workspace Captain 3");
     expect(
-      getNextCaptainTitle("Captain · helix-acp", ["Captain · helix-acp"]),
-    ).toBe("Captain · helix-acp #2");
+      getNextCaptainTitle("helix-acp Captain", ["helix-acp Captain"]),
+    ).toBe("helix-acp Captain 2");
   });
 });
 
@@ -112,7 +129,7 @@ describe("disambiguateCaptainTabTitles", () => {
     const sessions: Session[] = [
       makeSession({ id: "c1", title: "Workspace Captain" }),
       makeSession({ id: "c2", title: "Workspace Captain" }),
-      makeSession({ id: "c3", title: "Workspace Captain #2" }),
+      makeSession({ id: "c3", title: "Workspace Captain 2" }),
       makeSession({ id: "c4", title: "Workspace Captain" }),
       makeSession({ id: "r1", title: "New chat", session_kind: "standard" }),
       makeSession({ id: "r2", title: "New chat", session_kind: "standard" }),
@@ -120,8 +137,8 @@ describe("disambiguateCaptainTabTitles", () => {
 
     const map = disambiguateCaptainTabTitles(sessions);
     expect(map.get("c1")).toBe("Workspace Captain");
-    expect(map.get("c2")).toBe("Workspace Captain #3");
-    expect(map.get("c4")).toBe("Workspace Captain #4");
+    expect(map.get("c2")).toBe("Workspace Captain 3");
+    expect(map.get("c4")).toBe("Workspace Captain 4");
     expect(map.has("c3")).toBe(false);
     expect(map.has("r1")).toBe(false);
     expect(map.has("r2")).toBe(false);

@@ -1490,10 +1490,10 @@ describe("SessionTabBar", () => {
       screen.getByRole("button", { name: "Workspace Captain" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Workspace Captain #2" }),
+      screen.getByRole("button", { name: "Workspace Captain 2" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Close tab Workspace Captain #2" }),
+      screen.getByRole("button", { name: "Close tab Workspace Captain 2" }),
     ).toBeInTheDocument();
   });
 });

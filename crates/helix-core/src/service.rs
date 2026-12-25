@@ -9664,19 +9664,10 @@ async fn send_prompt_inner(
 }
 
 pub fn is_default_session_title(title: &str) -> bool {
-    let lower = title.trim().to_ascii_lowercase();
-    lower == "new chat"
-        || lower == "quick chat"
-        || lower == "team session"
-        || lower == "new thread"
-        || lower == "workspace captain"
-        || lower.starts_with("workspace captain #")
-        || lower == "new workspace captain"
-        || lower == "captain"
-        || lower.starts_with("captain · ")
-        || lower.starts_with("captain - ")
-        || lower.starts_with("captain #")
-        || (lower.starts_with("new ") && lower.ends_with(" captain"))
+    let trimmed = title.trim();
+    trimmed.eq_ignore_ascii_case("New chat")
+        || trimmed.eq_ignore_ascii_case("Quick chat")
+        || trimmed.eq_ignore_ascii_case("Team session")
 }
 
 pub fn can_auto_update_session_title(current: &str, provisional: Option<&str>) -> bool {

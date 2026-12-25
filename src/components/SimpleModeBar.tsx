@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import type { Project, Session } from "../types";
 import { cn } from "../lib/utils";
-import { formatCaptainSwitcherLabel } from "../utils/captainTitle";
+import { disambiguateCaptainTabTitles } from "../utils/captainTitle";
 
 export function formatCompactRelativeTime(
   iso?: string | null,
@@ -77,18 +77,12 @@ export default function SimpleModeBar({
     null;
 
   const projectNameById = new Map(projects.map((p) => [p.id, p.name]));
-  const activeProjectName = activeSession?.project_id
-    ? projectNameById.get(activeSession.project_id)
-    : undefined;
-  const activeLabelInfo = activeSession
-    ? formatCaptainSwitcherLabel(activeSession, activeProjectName)
-    : null;
-  const triggerLabel =
-    activeLabelInfo && !activeLabelInfo.isPlaceholder
-      ? activeLabelInfo.title
-      : activeProjectName
-        ? `Captain · ${activeProjectName}`
-        : "Workspace Captain";
+  const disambiguatedTitles = disambiguateCaptainTabTitles(captainSessions);
+  const triggerLabel = activeSession
+    ? (disambiguatedTitles.get(activeSession.id) ??
+        activeSession.title?.trim()) ||
+      "Workspace Captain"
+    : "Workspace Captain";
 
   const closeSwitcher = () => {
     setSwitcherOpen(false);
@@ -267,8 +261,10 @@ export default function SimpleModeBar({
                         const scopeLabel = sess.project_id
                           ? (projName ?? "Project")
                           : "Workspace";
-                        const { title: rowTitle, isPlaceholder } =
-                          formatCaptainSwitcherLabel(sess, projName);
+                        const rowTitle =
+                          disambiguatedTitles.get(sess.id) ??
+                          (sess.title.trim() ||
+                            (projName ? `${projName} Captain` : "Workspace Captain"));
                         const relTime = formatCompactRelativeTime(
                           sess.updated_at || sess.created_at,
                         );
@@ -289,13 +285,7 @@ export default function SimpleModeBar({
                             <span className="flex items-center gap-2 min-w-0">
                               <Compass className="h-3.5 w-3.5 text-primary/80 shrink-0" />
                               <span className="min-w-0">
-                                <span
-                                  className={cn(
-                                    "block truncate",
-                                    isPlaceholder &&
-                                      "text-muted-foreground italic font-normal",
-                                  )}
-                                >
+                                <span className="block truncate">
                                   {rowTitle}
                                 </span>
                                 <span className="block text-[10px] text-muted-foreground truncate">

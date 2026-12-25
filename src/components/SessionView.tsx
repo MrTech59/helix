@@ -7002,7 +7002,6 @@ export default function SessionView({
                   title,
                   session.project_id,
                   projectName,
-                  { hideDefaultNumber: isSimpleMode },
                 );
                 return (
                   <>

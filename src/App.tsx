@@ -2991,7 +2991,7 @@ function App() {
         const proj = projectId
           ? projects.find((p) => p.id === projectId)
           : undefined;
-        const baseTitle = proj ? `Captain · ${proj.name}` : "Workspace Captain";
+        const baseTitle = proj ? `${proj.name} Captain` : "Workspace Captain";
         const existingScopeSessions = projectId
           ? [...openSessions, ...(sessionsByProject[projectId] ?? [])]
           : [...openSessions, ...standaloneSessions];

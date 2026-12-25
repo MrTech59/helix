@@ -67,9 +67,9 @@ export function getCaptainHeaderDisplay(
   if (
     !trimmed ||
     normalized === "captain" ||
-    normalized === "new thread" ||
     (normalizedProject &&
-      (normalized === `captain · ${normalizedProject}` ||
+      (normalized === `${normalizedProject} captain` ||
+        normalized === `captain · ${normalizedProject}` ||
         normalized === `captain - ${normalizedProject}`))
   ) {
     return {
@@ -82,7 +82,10 @@ export function getCaptainHeaderDisplay(
   if (
     normalized.startsWith("captain · ") ||
     normalized.startsWith("captain - ") ||
-    normalized.startsWith("captain #")
+    normalized.startsWith("captain #") ||
+    (normalizedProject &&
+      (normalized.startsWith(`${normalizedProject} captain `) ||
+        normalized.startsWith(`${normalizedProject} captain#`)))
   ) {
     return {
       badgeLabel: null,
@@ -100,7 +103,7 @@ export function getCaptainHeaderDisplay(
 
 /**
  * Picks the next non-colliding Captain title when creating a new Captain
- * session (e.g. "Workspace Captain", "Workspace Captain #2", ...).
+ * session (e.g. "Workspace Captain", "Workspace Captain 2", "helix-acp Captain 2").
  */
 export function getNextCaptainTitle(
   baseTitle: string,
@@ -115,16 +118,19 @@ export function getNextCaptainTitle(
     return baseTitle;
   }
   let n = 2;
-  while (taken.has(`${baseNormalized} #${n}`)) {
+  while (
+    taken.has(`${baseNormalized} ${n}`) ||
+    taken.has(`${baseNormalized} #${n}`)
+  ) {
     n += 1;
   }
-  return `${baseTitle} #${n}`;
+  return `${baseTitle} ${n}`;
 }
 
 /**
  * Disambiguates multiple open Captain tabs that share an identical title
  * (e.g., two pre-existing "Workspace Captain" tabs -> "Workspace Captain" and
- * "Workspace Captain #2"). Unique tabs keep their original titles untouched.
+ * "Workspace Captain 2"). Unique tabs keep their original titles untouched.
  */
 export function disambiguateCaptainTabTitles(
   sessions: Session[],
@@ -148,14 +154,17 @@ export function disambiguateCaptainTabTitles(
 
   for (const [key, group] of captainGroups.entries()) {
     if (group.length <= 1) continue;
-    // Keep the first tab's base title; assign lowest unused "#n" to duplicates
+    // Keep the first tab's base title; assign lowest unused number to duplicates
     result.set(group[0].id, group[0].title);
     let nextNum = 2;
     for (let i = 1; i < group.length; i += 1) {
-      while (allTitlesLower.has(`${key} #${nextNum}`)) {
+      while (
+        allTitlesLower.has(`${key} ${nextNum}`) ||
+        allTitlesLower.has(`${key} #${nextNum}`)
+      ) {
         nextNum += 1;
       }
-      const label = `${group[i].title.trim()} #${nextNum}`;
+      const label = `${group[i].title.trim()} ${nextNum}`;
       allTitlesLower.add(label.toLowerCase());
       result.set(group[i].id, label);
       nextNum += 1;
