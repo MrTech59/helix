@@ -73,6 +73,7 @@ import type {
 import { cn } from "../lib/utils";
 import ActionNeededCard, {
   buildActionNeededFallbackFromActivity,
+  deriveProjectHealthState,
   loadDismissedActionItemIds,
   pruneDismissedActionItemIds,
   reconcileProjectActivitySummary,
@@ -494,13 +495,24 @@ export default function MissionControlView({
     let active = true;
     const unlisteners: Array<() => void> = [];
     let actionRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let pendingIncludeRollup = false;
+    let pendingIncludeTasks = false;
     let actionRefreshSeq = 0;
 
-    const scheduleActionAndRollupRefresh = (includeRollup: boolean) => {
+    const scheduleActionAndRollupRefresh = (
+      includeRollup: boolean,
+      includeTasks = false,
+    ) => {
       if (!active) return;
+      if (includeRollup) pendingIncludeRollup = true;
+      if (includeTasks) pendingIncludeTasks = true;
       if (actionRefreshTimer !== null) return;
       actionRefreshTimer = setTimeout(() => {
         actionRefreshTimer = null;
+        const shouldRollup = pendingIncludeRollup;
+        const shouldTasks = pendingIncludeTasks;
+        pendingIncludeRollup = false;
+        pendingIncludeTasks = false;
         if (!active) return;
         const seq = ++actionRefreshSeq;
         if (typeof listActionNeededItems === "function") {
@@ -515,7 +527,7 @@ export default function MissionControlView({
             })
             .catch(() => {});
         }
-        if (includeRollup && typeof getProjectActivityRollup === "function") {
+        if (shouldRollup && typeof getProjectActivityRollup === "function") {
           void getProjectActivityRollup()
             .then((rollup) => {
               if (!active || seq !== actionRefreshSeq) return;
@@ -527,6 +539,14 @@ export default function MissionControlView({
                 setLocalActivityById(nextMap);
                 onActivityRollupChangeRef.current?.(rollup);
               }
+            })
+            .catch(() => {});
+        }
+        if (shouldTasks && typeof listAllQueuedTasks === "function") {
+          void listAllQueuedTasks()
+            .then((tasks) => {
+              if (!active || seq !== actionRefreshSeq) return;
+              if (Array.isArray(tasks)) setAllTasks(tasks);
             })
             .catch(() => {});
         }
@@ -563,7 +583,7 @@ export default function MissionControlView({
 
     if (typeof onInboxUpdated === "function") {
       void onInboxUpdated(() => {
-        scheduleActionAndRollupRefresh(true);
+        scheduleActionAndRollupRefresh(true, true);
       })
         .then((fn) => {
           if (active) unlisteners.push(fn);
@@ -575,13 +595,17 @@ export default function MissionControlView({
     if (typeof backendListen === "function") {
       void backendListen("task-queue-updated", () => {
         if (!active) return;
-        if (typeof listAllQueuedTasks === "function") {
-          void listAllQueuedTasks()
-            .then((tasks) => {
-              if (active && Array.isArray(tasks)) setAllTasks(tasks);
-            })
-            .catch(() => {});
-        }
+        scheduleActionAndRollupRefresh(true, true);
+      })
+        .then((fn) => {
+          if (active) unlisteners.push(fn);
+          else fn();
+        })
+        .catch(() => {});
+
+      void backendListen("ws-reconnected", () => {
+        if (!active) return;
+        void loadData();
       })
         .then((fn) => {
           if (active) unlisteners.push(fn);
@@ -604,7 +628,7 @@ export default function MissionControlView({
         }
       }
     };
-  }, []);
+  }, [loadData]);
 
   // Shared Action Needed items for the top Needs You strip (same backbone as UnifiedInboxView)
   const rawActionNeededItems = useMemo<ActionNeededItem[]>(() => {
@@ -633,8 +657,30 @@ export default function MissionControlView({
 
   const enrichedProjects = useMemo(() => {
     return projects.map((project) => {
-      const rawSummary =
+      const baseSummary =
         activityById[project.id] ?? buildFallbackSummary(project);
+      const effectiveLifecycle =
+        project.lifecycle_status ?? baseSummary.lifecycleStatus;
+      const isInactiveLifecycle =
+        effectiveLifecycle === "archived" || effectiveLifecycle === "paused";
+      const rawSummary: ProjectActivitySummary = {
+        ...baseSummary,
+        lifecycleStatus: effectiveLifecycle,
+        pinned: project.pinned ?? baseSummary.pinned,
+        groupName: project.group_name ?? baseSummary.groupName,
+        accentColor: project.accent_color ?? baseSummary.accentColor,
+        healthState: isInactiveLifecycle
+          ? effectiveLifecycle
+          : deriveProjectHealthState(
+              effectiveLifecycle,
+              baseSummary.needsAttentionCount,
+              baseSummary.runningSessionsCount,
+              baseSummary.runningTasksCount,
+              baseSummary.queuedTasksCount,
+              baseSummary.autoStart,
+              globalPaused,
+            ),
+      };
       const summary = reconcileProjectActivitySummary(
         rawSummary,
         rawActionNeededItems,
@@ -2621,6 +2667,8 @@ export default function MissionControlView({
                               size="xs"
                               variant="ghost"
                               disabled={isBusy}
+                              title="Cancel task"
+                              aria-label={`Cancel ${task.title}`}
                               onClick={() => void handleCancelTask(task.id)}
                             >
                               <XCircle className="h-3.5 w-3.5 text-muted-foreground" />

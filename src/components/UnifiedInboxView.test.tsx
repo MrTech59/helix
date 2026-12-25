@@ -7,6 +7,7 @@ import {
   saveDismissedActionItemIds,
 } from "./ActionNeededCard";
 import * as api from "../api";
+import { backendListen } from "../backend";
 import type {
   ActionNeededItem,
   InboxSummary,
@@ -25,6 +26,7 @@ vi.mock("../api", () => ({
   retryTeamworkTask: vi.fn(),
   resumeTeamworkRun: vi.fn(),
   approveQueuedTask: vi.fn(),
+  cancelQueuedTask: vi.fn(),
   markNotificationRead: vi.fn(),
   markAllNotificationsRead: vi.fn(),
   dismissNotification: vi.fn(),
@@ -35,6 +37,10 @@ vi.mock("../api", () => ({
   onNotificationCreated: vi.fn().mockResolvedValue(() => {}),
   onNotificationUpdated: vi.fn().mockResolvedValue(() => {}),
   onSessionSnoozeUpdated: vi.fn().mockResolvedValue(() => {}),
+}));
+
+vi.mock("../backend", () => ({
+  backendListen: vi.fn().mockResolvedValue(() => {}),
 }));
 
 const sampleProjects: Project[] = [
@@ -864,5 +870,76 @@ describe("UnifiedInboxView", () => {
       "s-single",
       "dedicated",
     );
+  });
+
+  it("refreshes Inbox on task-queue-updated and ws-reconnected so merged tasks clear immediately", async () => {
+    const handlers: Record<string, () => void> = {};
+    vi.mocked(backendListen).mockImplementation(async (eventName, cb) => {
+      handlers[eventName] = cb as () => void;
+      return () => {};
+    });
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    expect(
+      await screen.findByTestId("action-needed-card-task_review:qt-1"),
+    ).toBeInTheDocument();
+
+    // External PR merge transitions qt-1 -> done and emits task-queue-updated
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      ...sampleSummary,
+      actionNeededCount: 4,
+      actionNeeded: sampleActionItems.filter((i) => i.id !== "task_review:qt-1"),
+    });
+
+    await act(async () => {
+      handlers["task-queue-updated"]?.();
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("action-needed-card-task_review:qt-1"),
+      ).not.toBeInTheDocument();
+    });
+
+    const callsBeforeReconnect = vi.mocked(api.getInboxSummary).mock.calls.length;
+    await act(async () => {
+      handlers["ws-reconnected"]?.();
+    });
+    await waitFor(() => {
+      expect(vi.mocked(api.getInboxSummary).mock.calls.length).toBeGreaterThan(
+        callsBeforeReconnect,
+      );
+    });
+  });
+
+  it("reloads Inbox when a project is archived or removed from projects prop", async () => {
+    const { rerender } = render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("inbox-action-list");
+    const callsBefore = vi.mocked(api.getInboxSummary).mock.calls.length;
+
+    rerender(
+      <UnifiedInboxView
+        projects={[{ ...sampleProjects[0], lifecycle_status: "archived" }]}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(vi.mocked(api.getInboxSummary).mock.calls.length).toBeGreaterThan(
+        callsBefore,
+      );
+    });
   });
 });

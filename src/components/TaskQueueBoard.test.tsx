@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import TaskQueueBoard from "./TaskQueueBoard";
 import * as api from "../api";
+import { backendListen } from "../backend";
 import type { Project, ProjectTaskQueueConfig, QueuedTask, TaskDiffDetail } from "../types";
 
 vi.mock("../backend", () => ({
@@ -329,5 +330,86 @@ describe("TaskQueueBoard", () => {
         }),
       );
     });
+  });
+
+  it("cleans up backendListen unlistener if unmounted before subscription resolves", async () => {
+    let resolveListen: ((fn: () => void) => void) | null = null;
+    vi.mocked(backendListen).mockImplementation(
+      () =>
+        new Promise<() => void>((resolve) => {
+          resolveListen = resolve;
+        }),
+    );
+
+    const { unmount } = render(
+      <TaskQueueBoard project={SAMPLE_PROJECT} sourceControl={null} />,
+    );
+    await screen.findByText("Add health check");
+
+    unmount();
+
+    const unlistenSpy = vi.fn();
+    await act(async () => {
+      resolveListen?.(unlistenSpy);
+    });
+
+    expect(unlistenSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes stale Diff Review modal when task transitions externally on task-queue-updated and refreshes on ws-reconnected", async () => {
+    const handlers: Record<string, (e?: { payload?: { projectId?: string } }) => void> = {};
+    vi.mocked(backendListen).mockImplementation(async (eventName, cb) => {
+      handlers[eventName] = cb as (e?: { payload?: { projectId?: string } }) => void;
+      return () => {};
+    });
+
+    render(<TaskQueueBoard project={SAMPLE_PROJECT} sourceControl={null} />);
+    await screen.findByText("Refactor auth middleware");
+
+    fireEvent.click(screen.getByRole("button", { name: /Review Diff/i }));
+    expect(
+      await screen.findByText(/Review Changes — Refactor auth middleware/i),
+    ).toBeInTheDocument();
+
+    // External PR merge transitions t-review -> done
+    vi.mocked(api.listQueuedTasks).mockResolvedValue([
+      TASKS[0],
+      { ...TASKS[1], status: "done" },
+      TASKS[2],
+    ]);
+
+    await act(async () => {
+      handlers["task-queue-updated"]?.({ payload: { projectId: "proj-1" } });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText(/Review Changes — Refactor auth middleware/i),
+      ).not.toBeInTheDocument();
+    });
+
+    const callsBeforeReconnect = vi.mocked(api.listQueuedTasks).mock.calls.length;
+    await act(async () => {
+      handlers["ws-reconnected"]?.();
+    });
+    await waitFor(() => {
+      expect(vi.mocked(api.listQueuedTasks).mock.calls.length).toBeGreaterThan(
+        callsBeforeReconnect,
+      );
+    });
+  });
+
+  it("surfaces worktree removal errors cleanly in Diff Review modal without getting stuck", async () => {
+    vi.mocked(api.getQueuedTaskDiff).mockRejectedValue(
+      new Error("Worktree directory no longer exists"),
+    );
+
+    render(<TaskQueueBoard project={SAMPLE_PROJECT} sourceControl={null} />);
+    await screen.findByText("Refactor auth middleware");
+
+    fireEvent.click(screen.getByRole("button", { name: /Review Diff/i }));
+    expect(
+      await screen.findByText(/Worktree directory no longer exists/i),
+    ).toBeInTheDocument();
   });
 });

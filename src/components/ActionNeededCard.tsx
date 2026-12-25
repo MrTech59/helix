@@ -22,6 +22,7 @@ import {
 import {
   answerSessionQuestion,
   approveQueuedTask,
+  cancelQueuedTask,
   dismissNotification,
   replyToNotification,
   resolvePermissionAction,
@@ -132,9 +133,9 @@ export function deriveProjectHealthState(
   globalQueuePaused = false,
 ): ProjectHealthState {
   if (lifecycleStatus === "archived") return "archived";
+  if (lifecycleStatus === "paused") return "paused";
   if (needsAttentionCount > 0) return "needs_you";
   if (runningSessionsCount > 0 || runningTasksCount > 0) return "busy";
-  if (lifecycleStatus === "paused") return "paused";
   if (queuedTasksCount > 0 && (!autoStart || globalQueuePaused)) {
     return "queued_paused";
   }
@@ -850,6 +851,12 @@ export default function ActionNeededCard({
       });
       return;
     }
+    if (reviewPayload) {
+      void runAction("dismiss", async () => {
+        await cancelQueuedTask(reviewPayload.taskId);
+      });
+      return;
+    }
     onDismissItem?.(item);
   };
 
@@ -1234,7 +1241,7 @@ export default function ActionNeededCard({
             </div>
           )}
 
-          {(notifPayload || onDismissItem) && (
+          {(notifPayload || reviewPayload || onDismissItem) && (
             <div className="relative group/dismiss">
               <Button
                 type="button"
@@ -1242,7 +1249,7 @@ export default function ActionNeededCard({
                 variant="ghost"
                 disabled={isBusy}
                 aria-label={`Dismiss ${notifPayload?.title ?? item.title}`}
-                title={notifPayload ? "Dismiss" : "Archive / Dismiss"}
+                title={notifPayload || reviewPayload ? "Dismiss" : "Archive / Dismiss"}
                 onClick={(e) => {
                   e.stopPropagation();
                   handleDismissCard();
@@ -1251,7 +1258,7 @@ export default function ActionNeededCard({
               >
                 {busyAction === "dismiss" ? (
                   <Loader2 className="h-3 w-3 animate-spin" />
-                ) : notifPayload ? (
+                ) : notifPayload || reviewPayload ? (
                   <X className="h-3.5 w-3.5" />
                 ) : (
                   <Archive className="h-3.5 w-3.5" />
@@ -1261,7 +1268,7 @@ export default function ActionNeededCard({
                 aria-hidden="true"
                 className="pointer-events-none absolute -top-7 right-0 whitespace-nowrap rounded bg-popover px-1.5 py-0.5 text-[10px] font-medium text-popover-foreground border border-border shadow-md opacity-0 group-hover/dismiss:opacity-100 group-focus-within/dismiss:opacity-100 transition-opacity z-20"
               >
-                {notifPayload ? "Dismiss" : "Archive"}
+                {notifPayload || reviewPayload ? "Dismiss" : "Archive"}
               </span>
             </div>
           )}

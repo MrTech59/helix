@@ -580,6 +580,7 @@ export default function ProjectSidebar({
   } | null>(null);
   const workspaceNavContextMenuRef = useRef<HTMLDivElement | null>(null);
   const [pulseTick, setPulseTick] = useState(0);
+  const [snoozeTick, setSnoozeTick] = useState(0);
 
   useEffect(() => {
     if (!snoozePopover) return;
@@ -626,6 +627,30 @@ export default function ProjectSidebar({
     }, delay);
     return () => window.clearTimeout(timer);
   }, [sessionActivity, pulseTick]);
+
+  useEffect(() => {
+    const currentNow = Date.now();
+    let earliestExpiry: number | null = null;
+    const consider = (s: Session) => {
+      if (!s.snoozed_until) return;
+      const ts = Date.parse(s.snoozed_until);
+      if (Number.isFinite(ts) && ts > currentNow) {
+        if (earliestExpiry === null || ts < earliestExpiry) {
+          earliestExpiry = ts;
+        }
+      }
+    };
+    for (const s of standaloneSessions) consider(s);
+    for (const list of Object.values(sessionsByProject)) {
+      for (const s of list) consider(s);
+    }
+    if (earliestExpiry === null) return;
+    const delay = Math.min(Math.max(0, earliestExpiry - currentNow) + 16, 2_147_483_647);
+    const timer = window.setTimeout(() => {
+      setSnoozeTick((t) => t + 1);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [standaloneSessions, sessionsByProject, snoozeTick]);
 
   useEffect(() => {
     localStorage.setItem("helix_sidebar_view", viewMode);
@@ -1115,7 +1140,7 @@ export default function ProjectSidebar({
     return standaloneSessions.filter(
       (s) => !isNestedChild(s) && !isSessionSnoozed(s, now),
     );
-  }, [standaloneSessions]);
+  }, [standaloneSessions, snoozeTick]);
 
   const snoozedEntries = useMemo(() => {
     const now = Date.now();
@@ -1137,7 +1162,7 @@ export default function ProjectSidebar({
       const tb = Date.parse(b.session.snoozed_until ?? "") || 0;
       return ta - tb;
     });
-  }, [standaloneSessions, projects, sessionsByProject, childrenByParentId]);
+  }, [standaloneSessions, projects, sessionsByProject, childrenByParentId, snoozeTick]);
 
   const visibleProjectSessions = useMemo(() => {
     const now = Date.now();
@@ -1164,7 +1189,7 @@ export default function ProjectSidebar({
       });
     }
     return map;
-  }, [projects, sessionsByProject, childrenByParentId]);
+  }, [projects, sessionsByProject, childrenByParentId, snoozeTick]);
 
   const { totalCount, workingCount, approvalCount } = useMemo(() => {
     const topLevel: Session[] = [
@@ -2152,6 +2177,8 @@ export default function ProjectSidebar({
             <div className="flex items-center gap-1 shrink-0">
               {/* Compact collapsed health counters */}
               {!isExpanded &&
+                project.lifecycle_status !== "archived" &&
+                project.lifecycle_status !== "paused" &&
                 (health.attentionCount > 0 ||
                   health.runningCount > 0 ||
                   health.queuedCount > 0) && (

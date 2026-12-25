@@ -2164,6 +2164,8 @@ function App() {
     try {
       const updated = await setProjectLifecycleStatus(project.id, status);
       handleProjectUpdated(updated);
+      refreshInboxSummary();
+      refreshProjectActivityRollup();
     } catch {
       // ignore
     }
@@ -2184,10 +2186,24 @@ function App() {
   const handleProjectDeleted = (id: string) => {
     setProjects((prev) => prev.filter((p) => p.id !== id));
     setOpenSessions((prev) => prev.filter((s) => s.project_id !== id));
+    setSessionsByProject((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setProjectActivityById((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     closeProjectTab(id);
     if (selectedProjectId === id) {
       setSelectedProjectId(null);
     }
+    refreshInboxSummary();
+    refreshProjectActivityRollup();
   };
 
   const handleDelegateToAgent = async (
@@ -2999,13 +3015,44 @@ function App() {
 
   const performDeleteSession = async (session: Session) => {
     await deleteSession(session.id);
-    clearSessionDraft(session.id);
-    clearSessionScrollState(session.id);
-    clearSessionCompletion(session.id);
-    cleanupSessionNativeBrowser(session.id);
+    const deletedIds = new Set<string>([session.id]);
+    const collectChildren = (list: Session[]) => {
+      for (const s of list) {
+        if (s.parent_session_id === session.id) {
+          deletedIds.add(s.id);
+        }
+      }
+    };
+    collectChildren(openSessions);
+    collectChildren(standaloneSessions);
+    if (session.project_id) {
+      collectChildren(sessionsByProject[session.project_id] ?? []);
+    } else {
+      for (const list of Object.values(sessionsByProject)) {
+        collectChildren(list);
+      }
+    }
+
+    for (const id of deletedIds) {
+      clearSessionDraft(id);
+      clearSessionScrollState(id);
+      clearSessionCompletion(id);
+      cleanupSessionNativeBrowser(id);
+    }
+    setSessionActivity((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of deletedIds) {
+        if (id in next) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
     setOpenSessions((prev) => {
-      const next = prev.filter((s) => s.id !== session.id);
-      if (focusedSessionId === session.id) {
+      const next = prev.filter((s) => !deletedIds.has(s.id));
+      if (focusedSessionId && deletedIds.has(focusedSessionId)) {
         setFocusedSessionId(
           next.length > 0 ? next[next.length - 1].id : null,
         );
@@ -3016,11 +3063,15 @@ function App() {
       const pid = session.project_id;
       setSessionsByProject((prev) => ({
         ...prev,
-        [pid]: (prev[pid] ?? []).filter((s) => s.id !== session.id),
+        [pid]: (prev[pid] ?? []).filter((s) => !deletedIds.has(s.id)),
       }));
     } else {
-      setStandaloneSessions((prev) => prev.filter((s) => s.id !== session.id));
+      setStandaloneSessions((prev) =>
+        prev.filter((s) => !deletedIds.has(s.id)),
+      );
     }
+    refreshInboxSummary();
+    refreshProjectActivityRollup();
   };
 
   const handleDeleteSession = async (session: Session) => {
@@ -3592,6 +3643,20 @@ function App() {
     [],
   );
 
+  const refreshProjectActivityRollup = useCallback(() => {
+    if (needsWebPairing || typeof getProjectActivityRollup !== "function") return;
+    void Promise.resolve(getProjectActivityRollup())
+      .then((summaries) => {
+        if (!Array.isArray(summaries)) return;
+        const next: Record<string, ProjectActivitySummary> = {};
+        for (const s of summaries) {
+          next[s.projectId] = s;
+        }
+        setProjectActivityById(next);
+      })
+      .catch(() => {});
+  }, [needsWebPairing]);
+
   const refreshInboxSummary = useCallback(() => {
     if (needsWebPairing || typeof getInboxSummary !== "function") return;
     const seq = ++inboxSummarySeqRef.current;
@@ -3880,6 +3945,13 @@ function App() {
         }),
       );
     }
+    if (typeof backendListen === "function") {
+      register(
+        backendListen("ws-reconnected", () => {
+          scheduleLoadSummary();
+        }),
+      );
+    }
 
     return () => {
       active = false;
@@ -3925,7 +3997,7 @@ function App() {
         })
         .catch(() => {});
     }
-    let unlisten: (() => void) | null = null;
+    const unlisteners: Array<() => void> = [];
     if (typeof onProjectActivityUpdated === "function") {
       void Promise.resolve(
         onProjectActivityUpdated((summary) => {
@@ -3937,14 +4009,42 @@ function App() {
         }),
       )
         .then((fn) => {
-          if (active) unlisten = fn;
+          if (active && typeof fn === "function") unlisteners.push(fn);
+          else if (typeof fn === "function") fn();
+        })
+        .catch(() => {});
+    }
+    if (typeof backendListen === "function") {
+      void Promise.resolve(
+        backendListen("ws-reconnected", () => {
+          if (!active || typeof getProjectActivityRollup !== "function") return;
+          void Promise.resolve(getProjectActivityRollup())
+            .then((summaries) => {
+              if (!active || !Array.isArray(summaries)) return;
+              const next: Record<string, ProjectActivitySummary> = {};
+              for (const s of summaries) {
+                next[s.projectId] = s;
+              }
+              setProjectActivityById(next);
+            })
+            .catch(() => {});
+        }),
+      )
+        .then((fn) => {
+          if (active && typeof fn === "function") unlisteners.push(fn);
           else if (typeof fn === "function") fn();
         })
         .catch(() => {});
     }
     return () => {
       active = false;
-      if (unlisten) unlisten();
+      for (const fn of unlisteners) {
+        try {
+          fn();
+        } catch {
+          // ignore
+        }
+      }
     };
   }, [needsWebPairing, activeBackendId, projects.length]);
 
@@ -4524,21 +4624,6 @@ function App() {
     if (isMobile) setSidebarOpen(false);
   };
 
-  const missionControlAttentionCount =
-    inboxSummary !== null
-      ? visibleActionNeededItems.length
-      : Object.values(projectActivityById).reduce(
-          (sum, s) => sum + (s?.needsAttentionCount ?? 0),
-          0,
-        );
-  const isMissionControlActive =
-    showMissionControl ||
-    (!showInbox &&
-      !focusedPrTab &&
-      !focusedIssueTab &&
-      !(showProjectDetail && focusedProjectTab) &&
-      visibleSessions.length === 0);
-
   const reconciledProjectActivityById: Record<string, ProjectActivitySummary> =
     (() => {
       const rawItems = inboxSummary?.actionNeeded;
@@ -4555,6 +4640,32 @@ function App() {
       }
       return next;
     })();
+
+  const activeProjectIds = new Set(
+    projects
+      .filter(
+        (p) =>
+          p.lifecycle_status !== "archived" && p.lifecycle_status !== "paused",
+      )
+      .map((p) => p.id),
+  );
+  const missionControlAttentionCount =
+    inboxSummary !== null
+      ? visibleActionNeededItems.length
+      : Object.entries(reconciledProjectActivityById).reduce(
+          (sum, [pid, s]) =>
+            activeProjectIds.has(pid)
+              ? sum + (s?.needsAttentionCount ?? 0)
+              : sum,
+          0,
+        );
+  const isMissionControlActive =
+    showMissionControl ||
+    (!showInbox &&
+      !focusedPrTab &&
+      !focusedIssueTab &&
+      !(showProjectDetail && focusedProjectTab) &&
+      visibleSessions.length === 0);
 
   const sidebarNode = (
     <ProjectSidebar
