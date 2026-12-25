@@ -6,16 +6,24 @@
  * showcase theme for Act 5.
  */
 
+import cuesData from "./cues.json";
+
+export const CUES = cuesData;
+export const SAFE_ZONES = cuesData.safeZones;
+export const CAPTAIN_BLISS_CUES = cuesData.compositions.captainBliss;
+export const SIMPLE_VS_ADVANCED_CUES = cuesData.compositions.simpleVsAdvanced;
+export const HELIX_PROMO_CUES = cuesData.compositions.helixPromo;
+
 // ---------------------------------------------------------------------------
-// Timing & Rhythm Contract (120 BPM · 30 FPS · 68.0s)
+// Timing & Rhythm Contract (120 BPM · 30 FPS · 78.0s — driven by cues.json)
 // ---------------------------------------------------------------------------
 
-export const FPS = 30;
-export const BPM = 120;
-export const FRAMES_PER_BEAT = 15; // (FPS * 60) / BPM = 15
-export const FRAMES_PER_BAR = 60; // 4 beats per bar = 60 frames = 2.0s
-export const TOTAL_FRAMES = 2040; // 68.0 seconds exact
-export const TOTAL_DURATION_SECONDS = TOTAL_FRAMES / FPS;
+export const FPS = cuesData.fps;
+export const BPM = HELIX_PROMO_CUES.bpm;
+export const FRAMES_PER_BEAT = HELIX_PROMO_CUES.framesPerBeat; // 15
+export const FRAMES_PER_BAR = HELIX_PROMO_CUES.framesPerBar; // 60
+export const TOTAL_FRAMES = HELIX_PROMO_CUES.durationFrames; // 2340 (78.0s)
+export const TOTAL_DURATION_SECONDS = HELIX_PROMO_CUES.durationSeconds;
 
 export interface ActTiming {
   readonly id: ActId;
@@ -35,7 +43,8 @@ export type ActId =
   | "act4"
   | "act5"
   | "act6"
-  | "act7";
+  | "act7"
+  | "act8";
 
 export const ACT_TIMING = {
   act1: {
@@ -106,12 +115,22 @@ export const ACT_TIMING = {
   act7: {
     id: "act7",
     index: 7,
-    name: "Power Bento & Outro CTA",
+    name: "Captain Mode & Simple View",
     start: 1740,
     end: 2040,
     duration: 300,
     startSeconds: 58,
     endSeconds: 68,
+  },
+  act8: {
+    id: "act8",
+    index: 8,
+    name: "Power Bento & Outro CTA",
+    start: 2040,
+    end: 2340,
+    duration: 300,
+    startSeconds: 68,
+    endSeconds: 78,
   },
 } as const;
 
@@ -123,6 +142,7 @@ export const ACT_LIST: readonly ActTiming[] = [
   ACT_TIMING.act5,
   ACT_TIMING.act6,
   ACT_TIMING.act7,
+  ACT_TIMING.act8,
 ];
 
 export const beatToFrame = (beat: number): number =>

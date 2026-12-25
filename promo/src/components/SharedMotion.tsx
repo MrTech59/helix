@@ -11,6 +11,7 @@ import {
   FORMAT_SPECS,
   FRAMES_PER_BEAT,
   PromoFormat,
+  SAFE_ZONES,
   getBeatImpulse,
   getBeatPhase,
 } from "../design/tokens";
@@ -552,6 +553,462 @@ export const SceneFade: React.FC<SceneFadeProps> = ({
   return (
     <AbsoluteFill style={{ opacity: Math.min(enterOpacity, exitOpacity) }}>
       {children}
+    </AbsoluteFill>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// World-Class Social & Cinematic Motion Primitives (T3 Upgrade)
+// ---------------------------------------------------------------------------
+
+export interface SocialSafeZone {
+  width: number;
+  height: number;
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+/** Returns exact social-platform safe zones from cues.json for the active format. */
+export const useSafeZone = (): SocialSafeZone => {
+  const { isVertical } = useLayoutMode();
+  return isVertical ? SAFE_ZONES.vertical : SAFE_ZONES.landscape;
+};
+
+/**
+ * Multi-layered ambient aurora backdrop with subtle orthogonal grid, vignette,
+ * and deterministic SVG fractal-noise film grain (eliminates 8-bit H.264 banding
+ * on deep midnight gradients).
+ */
+export interface CinematicBackdropProps {
+  primaryGlow: string;
+  secondaryGlow: string;
+  tertiaryGlow?: string;
+  gridOpacity?: number;
+  pulseOnBeat?: boolean;
+  calmness?: number; // 0 = tense/chaos, 1 = serene/bliss
+}
+
+const GRAIN_SVG_DATA_URI =
+  "url(\"data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E\")";
+
+export const CinematicBackdrop: React.FC<CinematicBackdropProps> = ({
+  primaryGlow,
+  secondaryGlow,
+  tertiaryGlow = BRAND.cobaltStrong,
+  gridOpacity = 0.08,
+  pulseOnBeat = false,
+  calmness = 1,
+}) => {
+  const frame = useCurrentFrame();
+  const impulse = pulseOnBeat ? getBeatImpulse(frame, 6) : 0;
+  const driftA = Math.sin(frame * 0.018) * 6;
+  const driftB = Math.cos(frame * 0.014) * 7;
+  const driftC = Math.sin(frame * 0.011 + 1.4) * 5;
+  const gridOffset = (frame * (0.25 + (1 - calmness) * 0.45)) % 64;
+  // Deterministic subtle grain shift every 2 frames for cinema texture
+  const grainTick = Math.floor(frame / 2);
+  const grainX = (grainTick * 37) % 120;
+  const grainY = (grainTick * 53) % 120;
+
+  return (
+    <AbsoluteFill style={{ pointerEvents: "none", overflow: "hidden" }}>
+      {/* Deep base gradient */}
+      <div
+        style={{
+          position: "absolute",
+          inset: 0,
+          background:
+            "linear-gradient(165deg, #050912 0%, #070d1a 48%, #040811 100%)",
+        }}
+      />
+
+      {/* Ambient drifting aurora orbs */}
+      <div
+        style={{
+          position: "absolute",
+          inset: -160,
+          background: `radial-gradient(ellipse 52% 46% at ${24 + driftA}% ${18 + driftB}%, ${primaryGlow}2c 0%, transparent 62%), radial-gradient(ellipse 48% 50% at ${78 - driftB}% ${82 + driftC}%, ${secondaryGlow}26 0%, transparent 64%), radial-gradient(ellipse 42% 38% at ${52 + driftC}% ${48 - driftA}%, ${tertiaryGlow}18 0%, transparent 60%)`,
+          opacity: 0.86 + impulse * 0.22,
+        }}
+      />
+
+      {/* Precision grid */}
+      <div
+        style={{
+          position: "absolute",
+          inset: -64,
+          backgroundImage: `linear-gradient(to right, ${primaryGlow}24 1px, transparent 1px), linear-gradient(to bottom, ${primaryGlow}24 1px, transparent 1px)`,
+          backgroundSize: "64px 64px",
+          transform: `translateY(${gridOffset}px)`,
+          opacity: gridOpacity + impulse * 0.04,
+        }}
+      />
+
+      {/* Edge vignette */}
+      <div
+        style={{
+          position: "absolute",
+          inset: 0,
+          background:
+            "radial-gradient(ellipse 75% 70% at 50% 48%, transparent 42%, rgba(2, 5, 12, 0.78) 100%)",
+        }}
+      />
+
+      {/* Ultra-subtle cinema film grain (anti-banding) */}
+      <div
+        style={{
+          position: "absolute",
+          inset: -128,
+          backgroundImage: GRAIN_SVG_DATA_URI,
+          backgroundSize: "200px 200px",
+          transform: `translate(${grainX}px, ${grainY}px)`,
+          opacity: 0.032,
+          mixBlendMode: "overlay",
+        }}
+      />
+    </AbsoluteFill>
+  );
+};
+
+/**
+ * Editorial kinetic caption with smooth spring slide-up + blur-to-sharp reveal
+ * keyed cleanly to sectionStartFrame from cues.json (zero hard cuts or snap-backs).
+ */
+export interface EditorialCaptionProps {
+  kicker: string;
+  headline: string;
+  kickerColor: string;
+  sectionStartFrame: number;
+  compact?: boolean;
+  align?: "left" | "center";
+  maxWidth?: number;
+}
+
+export const EditorialCaption: React.FC<EditorialCaptionProps> = ({
+  kicker,
+  headline,
+  kickerColor,
+  sectionStartFrame,
+  compact = false,
+  align = "left",
+  maxWidth,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const localFrame = Math.max(0, frame - sectionStartFrame);
+
+  const kickerSpring = spring({
+    frame: localFrame,
+    fps,
+    config: { damping: 18, stiffness: 210, mass: 0.65 },
+  });
+  const headlineSpring = spring({
+    frame: Math.max(0, localFrame - 2),
+    fps,
+    config: { damping: 17, stiffness: 175, mass: 0.75 },
+  });
+
+  const kickerY = interpolate(kickerSpring, [0, 1], [10, 0]);
+  const headlineY = interpolate(headlineSpring, [0, 1], [18, 0]);
+  const blurPx = interpolate(headlineSpring, [0, 1], [5, 0], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
+
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        alignItems: align === "center" ? "center" : "flex-start",
+        textAlign: align,
+        maxWidth,
+        minWidth: 0,
+        fontFamily: FONTS.display,
+      }}
+    >
+      <div
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 8,
+          fontSize: compact ? 13 : 14,
+          fontWeight: 700,
+          letterSpacing: "0.15em",
+          textTransform: "uppercase",
+          color: kickerColor,
+          marginBottom: compact ? 6 : 7,
+          opacity: kickerSpring,
+          transform: `translateY(${kickerY}px)`,
+        }}
+      >
+        <span
+          style={{
+            width: 7,
+            height: 7,
+            borderRadius: 999,
+            backgroundColor: kickerColor,
+            boxShadow: `0 0 10px ${kickerColor}`,
+          }}
+        />
+        <span>{kicker}</span>
+      </div>
+      <div
+        style={{
+          fontSize: compact ? 34 : 44,
+          fontWeight: 800,
+          color: BRAND.textPrimary,
+          letterSpacing: "-0.028em",
+          lineHeight: 1.12,
+          opacity: headlineSpring,
+          transform: `translateY(${headlineY}px)`,
+          filter: blurPx > 0.2 ? `blur(${blurPx.toFixed(1)}px)` : "none",
+        }}
+      >
+        {headline}
+      </div>
+    </div>
+  );
+};
+
+/**
+ * 3D perspective camera stage wrapping the Helix app window with smooth
+ * zoom/pan/tilt choreography and specular rim lighting.
+ */
+export interface CinematicStageProps {
+  scale?: number;
+  translateX?: number;
+  translateY?: number;
+  rotateX?: number;
+  rotateY?: number;
+  transformOrigin?: string;
+  children: React.ReactNode;
+  style?: React.CSSProperties;
+}
+
+export const CinematicStage: React.FC<CinematicStageProps> = ({
+  scale = 1,
+  translateX = 0,
+  translateY = 0,
+  rotateX = 0,
+  rotateY = 0,
+  transformOrigin = "50% 50%",
+  children,
+  style,
+}) => {
+  return (
+    <div
+      style={{
+        flex: 1,
+        display: "flex",
+        minHeight: 0,
+        perspective: 1600,
+        ...style,
+      }}
+    >
+      <div
+        style={{
+          flex: 1,
+          display: "flex",
+          minHeight: 0,
+          transformOrigin,
+          transform: `translate3d(${translateX}px, ${translateY}px, 0) scale(${scale}) rotateX(${rotateX}deg) rotateY(${rotateY}deg)`,
+          willChange: "transform",
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+};
+
+/**
+ * Consistent world-class brand outro CTA card for standalone social cuts.
+ */
+export interface SocialOutroCardProps {
+  outroStartFrame: number;
+  headline: string;
+  subheadline: string;
+  badgeText?: string;
+  heroVisual: React.ReactNode;
+  url?: string;
+  platforms?: string;
+}
+
+export const SocialOutroCard: React.FC<SocialOutroCardProps> = ({
+  outroStartFrame,
+  headline,
+  subheadline,
+  badgeText,
+  heroVisual,
+  url = "github.com/toolsmith-dev/helix",
+  platforms = "Open Source · macOS · Windows · Linux",
+}) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const { isVertical } = useLayoutMode();
+  const safe = useSafeZone();
+  const local = Math.max(0, frame - outroStartFrame);
+
+  const fade = interpolate(local, [0, 20], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
+  const logoSpring = spring({
+    frame: local,
+    fps,
+    config: { damping: 18, stiffness: 95 },
+  });
+  const textSpring = spring({
+    frame: Math.max(0, local - 6),
+    fps,
+    config: { damping: 18, stiffness: 110 },
+  });
+  const ctaSpring = spring({
+    frame: Math.max(0, local - 14),
+    fps,
+    config: { damping: 18, stiffness: 120 },
+  });
+
+  const breathe = 0.5 + 0.5 * Math.sin(local * 0.08);
+
+  return (
+    <AbsoluteFill
+      style={{
+        opacity: fade,
+        paddingTop: safe.top,
+        paddingBottom: safe.bottom,
+        paddingLeft: safe.left,
+        paddingRight: safe.right,
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: isVertical ? 22 : 24,
+        textAlign: "center",
+        fontFamily: FONTS.display,
+      }}
+    >
+      {/* Ambient aura behind logo */}
+      <div
+        style={{
+          position: "relative",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          transform: `scale(${0.86 + 0.14 * logoSpring})`,
+        }}
+      >
+        <div
+          style={{
+            position: "absolute",
+            width: isVertical ? 260 : 340,
+            height: isVertical ? 260 : 340,
+            borderRadius: "50%",
+            background:
+              "radial-gradient(circle, rgba(0, 217, 255, 0.22) 0%, rgba(16, 185, 129, 0.12) 45%, transparent 72%)",
+            filter: "blur(16px)",
+            opacity: 0.75 + breathe * 0.25,
+            pointerEvents: "none",
+          }}
+        />
+        <div style={{ position: "relative" }}>{heroVisual}</div>
+      </div>
+
+      {badgeText && (
+        <div
+          style={{
+            padding: "6px 16px",
+            borderRadius: 999,
+            backgroundColor: "rgba(0, 217, 255, 0.12)",
+            border: "1px solid rgba(0, 217, 255, 0.34)",
+            fontFamily: FONTS.mono,
+            fontSize: isVertical ? 12.5 : 13.5,
+            fontWeight: 600,
+            letterSpacing: "0.1em",
+            textTransform: "uppercase",
+            color: BRAND.electricCyan,
+            opacity: textSpring,
+            transform: `translateY(${interpolate(textSpring, [0, 1], [14, 0])}px)`,
+          }}
+        >
+          {badgeText}
+        </div>
+      )}
+
+      <div
+        style={{
+          fontSize: isVertical ? 54 : 68,
+          fontWeight: 800,
+          color: BRAND.textPrimary,
+          letterSpacing: "-0.035em",
+          lineHeight: 1.06,
+          maxWidth: isVertical ? 840 : 1000,
+          opacity: textSpring,
+          transform: `translateY(${interpolate(textSpring, [0, 1], [22, 0])}px)`,
+        }}
+      >
+        {headline}
+      </div>
+
+      <div
+        style={{
+          fontSize: isVertical ? 23 : 27,
+          fontWeight: 500,
+          color: BRAND.textSecondary,
+          maxWidth: isVertical ? 760 : 820,
+          lineHeight: 1.4,
+          opacity: textSpring,
+          transform: `translateY(${interpolate(textSpring, [0, 1], [18, 0])}px)`,
+        }}
+      >
+        {subheadline}
+      </div>
+
+      {/* Crisp GitHub CTA Pill + Platform Row */}
+      <div
+        style={{
+          marginTop: 8,
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          gap: 14,
+          opacity: ctaSpring,
+          transform: `translateY(${interpolate(ctaSpring, [0, 1], [18, 0])}px)`,
+        }}
+      >
+        <div
+          style={{
+            padding: isVertical ? "13px 28px" : "14px 32px",
+            borderRadius: 999,
+            background:
+              "linear-gradient(135deg, rgba(0, 217, 255, 0.18) 0%, rgba(16, 185, 129, 0.18) 100%)",
+            border: "1px solid rgba(56, 189, 248, 0.55)",
+            boxShadow:
+              "0 0 36px rgba(0, 217, 255, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.16)",
+            fontFamily: FONTS.mono,
+            fontSize: isVertical ? 19 : 21,
+            fontWeight: 700,
+            color: "#e0f7ff",
+            letterSpacing: "0.01em",
+          }}
+        >
+          {url}
+        </div>
+        <div
+          style={{
+            fontFamily: FONTS.sans,
+            fontSize: isVertical ? 15 : 16,
+            fontWeight: 500,
+            color: BRAND.textMuted,
+            letterSpacing: "0.04em",
+          }}
+        >
+          {platforms}
+        </div>
+      </div>
     </AbsoluteFill>
   );
 };
