@@ -792,7 +792,9 @@ describe("AppearanceSettingsPanel export/import", () => {
       theme.name,
       expect.stringContaining('"themes"'),
     );
-    expect(await screen.findByText(/Exported "Custom Tron Grid"/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(new RegExp(`Exported "${theme.name}"`, "i")),
+    ).toBeInTheDocument();
   });
 
   it("imports selected themes from a file", async () => {
