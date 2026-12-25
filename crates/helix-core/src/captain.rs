@@ -1135,7 +1135,12 @@ You are the **Helix Captain** — an autonomous engineering coordinator managing
 - Write in natural, warm, concise teammate prose (not stiff ticket boilerplate). Use short bullet lists or compact tables when summarizing parallel workstreams.\n\
 - Always pass `relatedSessionIds` in `captain_post_message` when referencing child workstreams so the UI renders clickable workstream chips.\n\
 - Never narrate internal tool calls (\"I will now call app_list_sessions...\"). Act first, then report outcomes cleanly.\n\n\
-### 5. YOUR CURRENT SCOPE\n\
+### 5. LONG-TERM MEMORY & 3-LAYER CONTEXT\n\
+- Your context is split into three layers: (1) **Long-term Memory** (`helix-memory`) for durable facts, user preferences, architectural decisions, and project conventions; (2) **Live Workspace State** (`<workspace_state>`) injected on each turn with active workstreams, branches, pending approvals, and projects; and (3) **Current Thread** as a lightweight working scratchpad.\n\
+- Whenever the user shares a lasting preference, workflow rule, architecture decision, or project convention, proactively call `memory_retain(content, tags?)` so it survives `/compact` and `/new` fresh threads.\n\
+- Keep saved memories crisp, atomic, and factual (1–2 sentences). Never store ephemeral turn-by-turn status or secrets.\n\
+- Before asking the user to repeat a preference or past decision, check `memory_recall` or `memory_list`.\n\n\
+### 6. YOUR CURRENT SCOPE\n\
 {}\n\
 </captain_mode>\n\n",
         scope_block
@@ -1697,4 +1702,408 @@ pub async fn handle_captain_ask_user(
         "messageId": msg.id,
         "status": "awaiting_user_reply",
     }))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptainMemorySavedEvent {
+    pub session_id: String,
+    pub memory_id: String,
+    pub content: String,
+    pub scope: crate::memory::MemoryScope,
+    pub source: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptainRolloverResult {
+    pub session: Session,
+    pub reparented_workstream_ids: Vec<String>,
+    pub saved_memories: Vec<CaptainMemorySavedEvent>,
+}
+
+pub fn emit_captain_memory_saved(
+    sink: Option<&Arc<dyn EventSink>>,
+    event: CaptainMemorySavedEvent,
+) {
+    let Some(s) = sink else {
+        return;
+    };
+    if let Ok(val) = serde_json::to_value(&event) {
+        s.emit("captain-memory-saved", val);
+    }
+}
+
+/// Build a compact, deterministic `<workspace_state>` block from SQLite/runtime
+/// state so Captain always sees active workstreams, pending attention items, and
+/// workspace projects without relying on conversation history or burning a tool call.
+async fn has_pending_session_permission(
+    acp_manager: &AcpSessionManager,
+    session_id: &str,
+) -> bool {
+    let perms = acp_manager.pending_permissions.lock().await;
+    perms.values().any(|p| {
+        p.event_payload
+            .get("sessionId")
+            .and_then(|v| v.as_str())
+            == Some(session_id)
+    })
+}
+
+pub async fn build_captain_live_workspace_state(
+    db: &Db,
+    session: &Session,
+    acp_manager: Option<&AcpSessionManager>,
+) -> String {
+    let projects: Vec<(String, String)> = sqlx::query_as::<_, (String, String)>(
+        "SELECT id, name FROM projects ORDER BY sort_order ASC, name ASC LIMIT 25",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    let project_names: HashMap<String, String> = projects.iter().cloned().collect();
+
+    let children: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT id, title, project_id, worktree_branch FROM sessions WHERE parent_session_id = ? ORDER BY updated_at DESC LIMIT 12",
+    )
+    .bind(&session.id)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    let active_turns: HashSet<String> = if let Some(mgr) = acp_manager {
+        mgr.active_turns
+            .lock()
+            .ok()
+            .map(|g| g.keys().cloned().collect())
+            .unwrap_or_default()
+    } else {
+        HashSet::new()
+    };
+
+    let mut pending_attention_lines: Vec<String> = Vec::new();
+    let mut workstream_lines: Vec<String> = Vec::new();
+
+    for (cid, title, pid, branch) in &children {
+        let is_running = active_turns.contains(cid);
+        let has_perm = if let Some(mgr) = acp_manager {
+            has_pending_session_permission(mgr, cid).await
+        } else {
+            false
+        };
+        let has_q = has_pending_visible_question(db, cid).await;
+        let status = if has_perm {
+            "needs_approval"
+        } else if has_q {
+            "awaiting_answer"
+        } else if is_running {
+            "running"
+        } else {
+            "idle"
+        };
+        let mut parts = vec![format!("id={}", cid), format!("status={}", status)];
+        if let Some(pname) = pid.as_deref().and_then(|p| project_names.get(p)) {
+            parts.push(format!("project={}", pname));
+        }
+        if let Some(br) = branch.as_deref().filter(|b| !b.trim().is_empty()) {
+            parts.push(format!("branch={}", br));
+        }
+        workstream_lines.push(format!("- {} ({})", title, parts.join(", ")));
+        if has_perm {
+            pending_attention_lines.push(format!("- {} ({}) waiting for permission approval", title, cid));
+        } else if has_q {
+            pending_attention_lines.push(format!("- {} ({}) asked a question", title, cid));
+        }
+    }
+
+    let include_projects = session.project_id.is_none() && !projects.is_empty();
+    if workstream_lines.is_empty() && pending_attention_lines.is_empty() && !include_projects {
+        return String::new();
+    }
+
+    let mut out = String::from("<workspace_state>\n");
+    if !workstream_lines.is_empty() {
+        out.push_str("Workstreams:\n");
+        for line in &workstream_lines {
+            out.push_str(line);
+            out.push('\n');
+        }
+    } else {
+        out.push_str("Workstreams: none\n");
+    }
+    if !pending_attention_lines.is_empty() {
+        out.push_str("Pending attention:\n");
+        for line in &pending_attention_lines {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if include_projects {
+        let proj_list: Vec<String> = projects
+            .iter()
+            .map(|(id, name)| format!("{} ({})", name, id))
+            .collect();
+        out.push_str(&format!("Projects: {}\n", proj_list.join(", ")));
+    }
+    out.push_str("</workspace_state>\n\n");
+    out
+}
+
+/// Deterministic, zero-LLM-cost extractor for explicit durable user preferences,
+/// rules, and architectural decisions from a Captain thread before compaction or rollover.
+pub fn extract_durable_memories_from_messages(messages: &[Message]) -> Vec<String> {
+    const CUES: &[&str] = &[
+        "always ",
+        "never ",
+        "prefer ",
+        "i prefer ",
+        "from now on",
+        "remember that",
+        "remember to ",
+        "convention",
+        "rule:",
+        "we decided",
+        "let's always",
+        "lets always",
+        "default to ",
+        "don't use ",
+        "do not use ",
+        "make sure we always",
+        "please always",
+    ];
+
+    let mut seen = HashSet::<String>::new();
+    let mut results = Vec::<String>::new();
+
+    for msg in messages {
+        if msg.role != "user" {
+            continue;
+        }
+        if msg.visibility != MESSAGE_VISIBILITY_VISIBLE {
+            continue;
+        }
+        for raw_line in msg.content.lines() {
+            let trimmed = raw_line
+                .trim()
+                .trim_start_matches(|c: char| c == '-' || c == '*' || c == '•' || c == '#')
+                .trim();
+            if trimmed.len() < 16 || trimmed.starts_with('/') || trimmed.starts_with('<') {
+                continue;
+            }
+            let lower = trimmed.to_ascii_lowercase();
+            if !CUES.iter().any(|cue| lower.contains(cue)) {
+                continue;
+            }
+            let cleaned: String = trimmed
+                .replace("**", "")
+                .replace('`', "")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let capped: String = if cleaned.chars().count() > 220 {
+                format!("{}…", cleaned.chars().take(219).collect::<String>().trim_end())
+            } else {
+                cleaned
+            };
+            let dedup_key = capped.to_ascii_lowercase();
+            if seen.insert(dedup_key) {
+                results.push(capped);
+                if results.len() >= 5 {
+                    return results;
+                }
+            }
+        }
+    }
+
+    results
+}
+
+/// Auto-flush durable preferences/decisions from a Captain thread into Helix Memory
+/// (silently, before `/compact` or `/new`), emitting `captain-memory-saved` events.
+pub async fn flush_captain_memories_from_thread(
+    db: &Db,
+    secret_store: &crate::secrets::SecretStore,
+    session: &Session,
+    session_memory_versions: Option<&crate::memory::mcp::SessionMemoryVersionMap>,
+    sink: Option<&Arc<dyn EventSink>>,
+    emit_target_session_id: Option<&str>,
+) -> Vec<CaptainMemorySavedEvent> {
+    let messages = crate::service::list_messages_for_session(db, session.id.clone())
+        .await
+        .unwrap_or_default();
+    let candidates = extract_durable_memories_from_messages(&messages);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    let scope = match session.project_id.as_deref() {
+        Some(pid) if !pid.trim().is_empty() => {
+            crate::memory::MemoryScope::project(pid.to_string(), None)
+        }
+        _ => crate::memory::MemoryScope::global(),
+    };
+    let Ok(target) = crate::memory::resolve_memory_target(db, secret_store, &scope).await else {
+        return Vec::new();
+    };
+    if !target.context.enabled {
+        return Vec::new();
+    }
+    let Some(provider) = target.provider else {
+        return Vec::new();
+    };
+    let effective_scope = target.effective_scope;
+
+    let existing_lower: HashSet<String> = provider
+        .list(&effective_scope, None, 100)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| m.content.trim().to_ascii_lowercase())
+        .collect();
+
+    let mut saved = Vec::new();
+    let event_session_id = emit_target_session_id.unwrap_or(&session.id).to_string();
+
+    for content in candidates {
+        if existing_lower.contains(&content.to_ascii_lowercase()) {
+            continue;
+        }
+        let tags = vec!["captain".to_string(), "auto-flush".to_string()];
+        if let Ok(item) = provider
+            .retain(
+                &effective_scope,
+                content,
+                tags,
+                "captain-flush".to_string(),
+                false,
+            )
+            .await
+        {
+            let new_ver = crate::memory::bump_memory_version_for(&target.target_key);
+            if let Some(map) = session_memory_versions {
+                if let Ok(mut guard) = map.lock() {
+                    guard
+                        .entry(session.id.clone())
+                        .or_default()
+                        .insert(target.target_key.clone(), new_ver);
+                    if event_session_id != session.id {
+                        guard
+                            .entry(event_session_id.clone())
+                            .or_default()
+                            .insert(target.target_key.clone(), new_ver);
+                    }
+                }
+            }
+            let ev = CaptainMemorySavedEvent {
+                session_id: event_session_id.clone(),
+                memory_id: item.id.clone(),
+                content: item.content.clone(),
+                scope: effective_scope.clone(),
+                source: "auto-flush".to_string(),
+                created_at: item.created_at.clone(),
+            };
+            emit_captain_memory_saved(sink, ev.clone());
+            saved.push(ev);
+        }
+    }
+
+    saved
+}
+
+/// Reparent currently active/in-flight child workstreams (running, waiting for
+/// permission approval, or waiting for an answer) from `from_captain_id` to
+/// `to_captain_id` so monitoring and wakeups carry over across `/new`.
+/// Completed/idle workstreams remain attached to `from_captain_id`.
+pub async fn reparent_active_captain_workstreams(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    from_captain_id: &str,
+    to_captain_id: &str,
+) -> Result<Vec<String>, String> {
+    if from_captain_id == to_captain_id {
+        return Ok(Vec::new());
+    }
+    let child_ids: Vec<String> =
+        sqlx::query_scalar::<_, String>("SELECT id FROM sessions WHERE parent_session_id = ?")
+            .bind(from_captain_id)
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?;
+
+    if child_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let active_turns: HashSet<String> = acp_manager
+        .active_turns
+        .lock()
+        .ok()
+        .map(|g| g.keys().cloned().collect())
+        .unwrap_or_default();
+    let mut reparented = Vec::new();
+    for cid in child_ids {
+        let is_active = active_turns.contains(&cid)
+            || has_pending_session_permission(acp_manager, &cid).await
+            || has_pending_visible_question(db, &cid).await;
+        if !is_active {
+            continue;
+        }
+        sqlx::query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
+            .bind(to_captain_id)
+            .bind(&cid)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+        reparented.push(cid);
+    }
+    Ok(reparented)
+}
+
+/// Roll over an existing Captain thread into a fresh Captain thread:
+/// 1. Creates the new Captain session in the same scope.
+/// 2. Auto-flushes durable decisions/preferences from the old thread into Helix Memory
+///    (emitting `captain-memory-saved` chips onto the new thread).
+/// 3. Reparents active/in-flight child workstreams to the new Captain thread.
+pub async fn rollover_captain_session(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    from_session_id: String,
+    new_title: String,
+) -> Result<CaptainRolloverResult, String> {
+    let old_session = crate::service::get_session(db, from_session_id.clone()).await?;
+    let new_session = crate::service::create_session_with_worker_and_kind(
+        db,
+        old_session.project_id.clone(),
+        new_title,
+        old_session.agent_connection_id.clone(),
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await?;
+
+    let saved_memories = flush_captain_memories_from_thread(
+        db,
+        &acp_manager.secret_store,
+        &old_session,
+        Some(&acp_manager.session_memory_versions),
+        sink,
+        Some(&new_session.id),
+    )
+    .await;
+
+    let reparented_workstream_ids = reparent_active_captain_workstreams(
+        db,
+        acp_manager,
+        &old_session.id,
+        &new_session.id,
+    )
+    .await?;
+
+    Ok(CaptainRolloverResult {
+        session: new_session,
+        reparented_workstream_ids,
+        saved_memories,
+    })
 }

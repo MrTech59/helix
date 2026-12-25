@@ -50,6 +50,7 @@ import {
   openWorkspaceWindow,
   removeTagFromSession,
   respondAppControl,
+  rolloverCaptainSession,
   saveCustomThemes,
   sendPrompt,
   setPinnedSessions,
@@ -85,6 +86,7 @@ import type {
   AgentConnection,
   AppControlChangedEvent,
   AppControlRequestEvent,
+  CaptainMemorySavedEvent,
   ForkSessionResult,
   InboxSummary,
   NativeBrowserAgentOpenPayload,
@@ -385,6 +387,8 @@ function App() {
   const [sessionActivity, setSessionActivity] = useState<
     Record<string, SessionActivity>
   >({});
+  const [captainInitialSavedMemories, setCaptainInitialSavedMemories] =
+    useState<Record<string, CaptainMemorySavedEvent[]>>({});
   const [btwDrafts, setBtwDrafts] = useState<
     Record<
       string,
@@ -3164,6 +3168,56 @@ function App() {
         openSession(created, "focus");
       } catch (err) {
         console.error("Failed to create Captain session:", err);
+      }
+    });
+    return createdSession;
+  };
+
+  const handleRolloverCaptainSession = async (
+    fromSession: Session,
+  ): Promise<Session | null> => {
+    let createdSession: Session | null = null;
+    const projectId = fromSession.project_id ?? null;
+    await runGuardedSessionCreate(async () => {
+      try {
+        const proj = projectId
+          ? projects.find((p) => p.id === projectId)
+          : undefined;
+        const baseTitle = proj ? `${proj.name} Captain` : "Workspace Captain";
+        const existingScopeSessions = projectId
+          ? [...openSessions, ...(sessionsByProject[projectId] ?? [])]
+          : [...openSessions, ...standaloneSessions];
+        const title = getNextCaptainTitle(
+          baseTitle,
+          existingScopeSessions
+            .filter(
+              (s) =>
+                s.session_kind === "captain" &&
+                (s.project_id ?? null) === projectId,
+            )
+            .map((s) => s.title),
+        );
+        const result = await rolloverCaptainSession(fromSession.id, title);
+        createdSession = result.session;
+        if (result.savedMemories && result.savedMemories.length > 0) {
+          setCaptainInitialSavedMemories((prev) => ({
+            ...prev,
+            [result.session.id]: result.savedMemories,
+          }));
+        }
+        if (projectId) {
+          await refreshProjectSessions(projectId);
+        } else {
+          try {
+            const standalone = await listStandaloneSessions();
+            setStandaloneSessions(standalone);
+          } catch {
+            setStandaloneSessions((prev) => [result.session, ...prev]);
+          }
+        }
+        openSession(result.session, "focus");
+      } catch (err) {
+        console.error("Failed to roll over Captain session:", err);
       }
     });
     return createdSession;
@@ -6141,11 +6195,16 @@ function App() {
                       handleDelegateToAgent(sess, opts)
                     }
                     onBtwQuestion={(opts) => handleBtwQuestion(sess, opts)}
-                    onNewSession={() =>
-                      sess.project_id
-                        ? handleQuickCreateSession(sess.project_id)
-                        : handleCreateStandaloneSession()
-                    }
+                    onNewSession={() => {
+                      if (sess.session_kind === "captain") {
+                        void handleRolloverCaptainSession(sess);
+                      } else if (sess.project_id) {
+                        void handleQuickCreateSession(sess.project_id);
+                      } else {
+                        void handleCreateStandaloneSession();
+                      }
+                    }}
+                    initialSavedMemories={captainInitialSavedMemories[sess.id]}
                     resumableSessions={allSessions}
                     onResumeSession={(target) => {
                       if (target.project_id) {

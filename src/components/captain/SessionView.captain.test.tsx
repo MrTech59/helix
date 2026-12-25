@@ -42,6 +42,7 @@ const listMessagesMock = vi.fn();
 const getCaptainLiveStateMock = vi.fn();
 const listCaptainWorkstreamsMock = vi.fn();
 const respondPermissionMock = vi.fn();
+const forgetMemoryMock = vi.fn();
 const getSessionStatsMock = vi.fn();
 const getSessionGitBranchMock = vi.fn();
 
@@ -58,6 +59,7 @@ vi.mock("../../api", async (importOriginal) => {
     listCaptainWorkstreams: (...args: unknown[]) =>
       listCaptainWorkstreamsMock(...args),
     respondPermission: (...args: unknown[]) => respondPermissionMock(...args),
+    forgetMemory: (...args: unknown[]) => forgetMemoryMock(...args),
     getSessionLiveState: vi.fn().mockResolvedValue({
       sessionId: "cap-1",
       isRunning: false,
@@ -646,5 +648,57 @@ describe("SessionView Captain Mode integration", () => {
     );
     expect(screen.queryByTestId("captain-status-bar")).toBeNull();
     expect(screen.getByTestId("captain-working-indicator")).toBeTruthy();
+  });
+
+  it("renders passive Saved to memory chip on captain-memory-saved events and calls forgetMemory on Undo", async () => {
+    forgetMemoryMock.mockResolvedValueOnce(undefined);
+    listMessagesMock.mockResolvedValue([
+      {
+        id: "m1",
+        session_id: "cap-1",
+        role: "user",
+        content: "Always prefer slide-overs in Simple Mode.",
+        attachments: "[]",
+        visibility: "visible",
+        created_at: "2026-12-25T00:00:00Z",
+      },
+    ]);
+
+    render(
+      <SessionView
+        session={captainSession}
+        projectName="helix-acp"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Always prefer slide-overs in Simple Mode.")).toBeTruthy();
+    });
+
+    await act(async () => {
+      emitEvent("captain-memory-saved", {
+        sessionId: "cap-1",
+        memoryId: "mem-42",
+        content: "Prefer slide-overs in Simple Mode",
+        scope: { scope: "project", projectId: "proj-1" },
+        source: "mcp",
+        createdAt: "2026-12-25T00:00:01Z",
+      });
+    });
+
+    const chip = screen.getByTestId("captain-memory-saved-chip");
+    expect(chip.textContent).toContain("Saved to memory:");
+    expect(chip.textContent).toContain("Prefer slide-overs in Simple Mode");
+
+    fireEvent.click(screen.getByTestId("captain-memory-undo-mem-42"));
+    await waitFor(() => {
+      expect(forgetMemoryMock).toHaveBeenCalledWith(
+        { scope: "project", projectId: "proj-1" },
+        "mem-42",
+      );
+      expect(screen.getByText(/Removed from memory/i)).toBeTruthy();
+    });
   });
 });

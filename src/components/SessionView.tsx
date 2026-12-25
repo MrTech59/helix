@@ -120,6 +120,10 @@ import VoiceWaveform from "./VoiceWaveform";
 import ProviderQuotaBadge from "./ProviderQuotaBadge";
 import { getCaptainHeaderDisplay } from "../utils/captainTitle";
 import { getCaptainWorkingPhrase } from "../utils/captainStatusPhrase";
+import {
+  CaptainMemorySavedChip,
+  type CaptainMemorySavedGroup,
+} from "./captain/CaptainMemorySavedChip";
 import TeamworkDagGraph, {
   computeDagStages,
 } from "./teamwork/TeamworkDagGraph";
@@ -165,6 +169,7 @@ import {
   checkoutProjectGitBranch,
   createPullRequest,
   fetchRemoteAttachmentBlob,
+  forgetMemory,
   getAttachmentData,
   getAttachmentRemoteUrl,
   listRemoteDelegations,
@@ -186,6 +191,7 @@ import type {
   CaptainChildEventPayload,
   CaptainInternalTraceEvent,
   CaptainLiveState,
+  CaptainMemorySavedEvent,
   CaptainMessageEvent,
   CaptainStatusEvent,
   CaptainWorkstreamSummary,
@@ -560,6 +566,7 @@ interface SessionViewProps {
   initialQuote?: string | null;
   initialParentContext?: { title: string; context: string } | null;
   initialTeamwork?: boolean;
+  initialSavedMemories?: CaptainMemorySavedEvent[];
   onConsumeInitialDraft?: () => void;
   onOpenAgents?: () => void;
   onOpenUsageReport?: () => void;
@@ -848,6 +855,7 @@ export default function SessionView({
   initialQuote,
   initialParentContext,
   initialTeamwork,
+  initialSavedMemories,
   onConsumeInitialDraft,
   onOpenAgents,
   onOpenUsageReport,
@@ -971,11 +979,93 @@ export default function SessionView({
     [refreshCaptainWorkstreams],
   );
 
+  const [captainMemoryGroups, setCaptainMemoryGroups] = useState<
+    CaptainMemorySavedGroup[]
+  >([]);
+  const [undoneCaptainMemoryIds, setUndoneCaptainMemoryIds] = useState<
+    Set<string>
+  >(() => new Set());
+  const [undoingCaptainMemoryIds, setUndoingCaptainMemoryIds] = useState<
+    Set<string>
+  >(() => new Set());
+
+  const appendCaptainMemorySaved = useCallback(
+    (incoming: CaptainMemorySavedEvent) => {
+      setCaptainMemoryGroups((prev) => {
+        if (
+          prev.some((g) =>
+            g.items.some((item) => item.memoryId === incoming.memoryId),
+          )
+        ) {
+          return prev;
+        }
+        const last = prev[prev.length - 1];
+        const canGroupWithLast =
+          last &&
+          last.items.length > 0 &&
+          last.items[last.items.length - 1].source === incoming.source;
+        if (canGroupWithLast) {
+          return [
+            ...prev.slice(0, -1),
+            { ...last, items: [...last.items, incoming] },
+          ];
+        }
+        return [
+          ...prev,
+          {
+            id: `${incoming.source}-${incoming.memoryId}`,
+            items: [incoming],
+          },
+        ];
+      });
+    },
+    [],
+  );
+
+  const handleUndoCaptainMemory = useCallback(
+    async (item: CaptainMemorySavedEvent) => {
+      setUndoingCaptainMemoryIds((prev) => {
+        const next = new Set(prev);
+        next.add(item.memoryId);
+        return next;
+      });
+      try {
+        await forgetMemory(item.scope, item.memoryId);
+        setUndoneCaptainMemoryIds((prev) => {
+          const next = new Set(prev);
+          next.add(item.memoryId);
+          return next;
+        });
+      } catch (err) {
+        console.error("Failed to undo Captain memory:", err);
+      } finally {
+        setUndoingCaptainMemoryIds((prev) => {
+          const next = new Set(prev);
+          next.delete(item.memoryId);
+          return next;
+        });
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     setCaptainLiveState(null);
     setCaptainWorkstreams([]);
     setCaptainLiveTraces([]);
     setCaptainInternalMessages([]);
+    setCaptainMemoryGroups(
+      isCaptainSession && initialSavedMemories && initialSavedMemories.length > 0
+        ? [
+            {
+              id: `initial-${session.id}`,
+              items: [...initialSavedMemories],
+            },
+          ]
+        : [],
+    );
+    setUndoneCaptainMemoryIds(new Set());
+    setUndoingCaptainMemoryIds(new Set());
     if (!isCaptainSession) {
       setShowCaptainWorkstreams(false);
       return;
@@ -1057,6 +1147,14 @@ export default function SessionView({
       else unlisteners.push(fn);
     });
 
+    listen<CaptainMemorySavedEvent>("captain-memory-saved", (event) => {
+      if (!active || event.payload.sessionId !== session.id) return;
+      appendCaptainMemorySaved(event.payload);
+    }).then((fn) => {
+      if (!active) fn();
+      else unlisteners.push(fn);
+    });
+
     return () => {
       active = false;
       for (const unlisten of unlisteners) {
@@ -1068,6 +1166,15 @@ export default function SessionView({
       }
     };
   }, [isCaptainSession, session.id, refreshCaptainWorkstreams]);
+
+  useEffect(() => {
+    if (!isCaptainSession || !initialSavedMemories || initialSavedMemories.length === 0) {
+      return;
+    }
+    for (const item of initialSavedMemories) {
+      appendCaptainMemorySaved(item);
+    }
+  }, [isCaptainSession, initialSavedMemories, appendCaptainMemorySaved]);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const composerMenuRef = useRef<HTMLDivElement>(null);
   const composerColumnRef = useRef<HTMLDivElement>(null);
@@ -9379,6 +9486,25 @@ export default function SessionView({
             </>
           );
         })()}
+        {isCaptainSession && captainMemoryGroups.length > 0 && (
+          <div
+            className={cn(
+              "flex flex-col gap-1 my-1",
+              isCenteredEmptyChat && "items-center",
+            )}
+            data-testid="captain-memory-saved-list"
+          >
+            {captainMemoryGroups.map((group) => (
+              <CaptainMemorySavedChip
+                key={group.id}
+                group={group}
+                onUndo={handleUndoCaptainMemory}
+                undoneIds={undoneCaptainMemoryIds}
+                undoingIds={undoingCaptainMemoryIds}
+              />
+            ))}
+          </div>
+        )}
         {isCaptainSession && isLoading && (() => {
           const captainStatusLabel = getCaptainWorkingPhrase({
             liveState: captainLiveState,

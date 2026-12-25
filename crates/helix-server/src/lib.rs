@@ -2428,6 +2428,17 @@ async fn dispatch_command_core(
                 service::list_captain_workstreams(db, acp, str_arg(args, "sessionId")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "rollover_captain_session" => {
+            let res = helix_core::captain::rollover_captain_session(
+                db,
+                acp,
+                sink.as_ref(),
+                str_arg(args, "fromSessionId")?,
+                str_arg(args, "newTitle")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "delete_message" => {
             service::delete_message(db, acp, str_arg(args, "id")?).await?;
             Ok(Value::Null)

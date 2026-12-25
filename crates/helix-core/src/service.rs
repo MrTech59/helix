@@ -3991,10 +3991,11 @@ async fn ensure_acp_session(
     {
         let mut mcp_guard = acp_manager.memory_mcp.lock().await;
         if mcp_guard.is_none() {
-            if let Ok(srv) = crate::memory::mcp::MemoryMcpServer::start_with_state(
+            if let Ok(srv) = crate::memory::mcp::MemoryMcpServer::start_with_state_and_sink(
                 db.clone(),
                 acp_manager.secret_store.clone(),
                 Some(acp_manager.session_memory_versions.clone()),
+                sink.cloned(),
             )
             .await
             {
@@ -7522,6 +7523,25 @@ async fn send_prompt_inner(
         String::new()
     };
 
+    // Auto-flush durable Captain memories before /compact so decisions survive compaction.
+    if is_captain && is_compact_command(&original_content) {
+        let _ = crate::captain::flush_captain_memories_from_thread(
+            db,
+            &acp_manager.secret_store,
+            &session,
+            Some(&acp_manager.session_memory_versions),
+            sink.as_ref(),
+            None,
+        )
+        .await;
+    }
+
+    let captain_live_workspace_state = if is_captain && (!is_slash || skill_activated) {
+        crate::captain::build_captain_live_workspace_state(db, &session, Some(acp_manager)).await
+    } else {
+        String::new()
+    };
+
     let full_content = if is_slash {
         if let Some(activated) = activated_body {
             if needs_initial_context {
@@ -7558,8 +7578,9 @@ async fn send_prompt_inner(
                     String::new()
                 };
                 format!(
-                    "{}{}{}{}{}{}{}",
+                    "{}{}{}{}{}{}{}{}",
                     captain_system_context,
+                    captain_live_workspace_state,
                     terminal_context,
                     proj_context,
                     skills_catalog_context,
@@ -7567,8 +7588,8 @@ async fn send_prompt_inner(
                     history_context,
                     activated
                 )
-            } else if !memory_prefix.is_empty() {
-                format!("{}{}", memory_prefix, activated)
+            } else if !captain_live_workspace_state.is_empty() || !memory_prefix.is_empty() {
+                format!("{}{}{}", captain_live_workspace_state, memory_prefix, activated)
             } else {
                 activated
             }
@@ -7609,8 +7630,9 @@ async fn send_prompt_inner(
             String::new()
         };
         format!(
-            "{}{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}",
             captain_system_context,
+            captain_live_workspace_state,
             terminal_context,
             proj_context,
             skills_catalog_context,
@@ -7618,8 +7640,8 @@ async fn send_prompt_inner(
             history_context,
             content
         )
-    } else if !memory_prefix.is_empty() {
-        format!("{}{}", memory_prefix, content)
+    } else if !captain_live_workspace_state.is_empty() || !memory_prefix.is_empty() {
+        format!("{}{}{}", captain_live_workspace_state, memory_prefix, content)
     } else {
         content
     };

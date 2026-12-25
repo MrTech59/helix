@@ -639,6 +639,25 @@ pub async fn list_captain_workstreams(
 }
 
 #[tauri::command]
+pub async fn rollover_captain_session(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    from_session_id: String,
+    new_title: String,
+) -> Result<helix_core::captain::CaptainRolloverResult, String> {
+    let sink: Arc<dyn EventSink> = Arc::new(TauriEventSink(app));
+    helix_core::captain::rollover_captain_session(
+        &db,
+        &acp_manager,
+        Some(&sink),
+        from_session_id,
+        new_title,
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn delete_message(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,

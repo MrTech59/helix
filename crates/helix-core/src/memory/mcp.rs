@@ -78,10 +78,20 @@ impl MemoryMcpServer {
         secret_store: Arc<SecretStore>,
         session_memory_versions: Option<SessionMemoryVersionMap>,
     ) -> Result<Arc<Self>, String> {
+        Self::start_with_state_and_sink(db, secret_store, session_memory_versions, None).await
+    }
+
+    pub async fn start_with_state_and_sink(
+        db: Db,
+        secret_store: Arc<SecretStore>,
+        session_memory_versions: Option<SessionMemoryVersionMap>,
+        event_sink: Option<Arc<dyn crate::events::EventSink>>,
+    ) -> Result<Arc<Self>, String> {
         let http = InternalMcpHttpServer::start("Memory", move |target, body| {
             let db_clone = db.clone();
             let secrets_clone = secret_store.clone();
             let versions_clone = session_memory_versions.clone();
+            let sink_clone = event_sink.clone();
             async move {
                 let route = parse_mcp_route(&target);
                 Some(
@@ -89,6 +99,7 @@ impl MemoryMcpServer {
                         &db_clone,
                         &secrets_clone,
                         versions_clone.as_ref(),
+                        sink_clone.as_ref(),
                         &route,
                         &body,
                     )
@@ -246,6 +257,7 @@ async fn handle_jsonrpc(
     db: &Db,
     secret_store: &SecretStore,
     session_memory_versions: Option<&SessionMemoryVersionMap>,
+    event_sink: Option<&Arc<dyn crate::events::EventSink>>,
     route: &ParsedMcpRoute,
     body: &[u8],
 ) -> String {
@@ -432,6 +444,21 @@ async fn handle_jsonrpc(
                                 target_key,
                                 new_ver,
                             );
+                            if let Some(sid) = route.session_id.as_deref() {
+                                if crate::captain::is_captain_session(db, sid).await {
+                                    crate::captain::emit_captain_memory_saved(
+                                        event_sink,
+                                        crate::captain::CaptainMemorySavedEvent {
+                                            session_id: sid.to_string(),
+                                            memory_id: item.id.clone(),
+                                            content: item.content.clone(),
+                                            scope: eff_scope.clone(),
+                                            source: "mcp".to_string(),
+                                            created_at: item.created_at.clone(),
+                                        },
+                                    );
+                                }
+                            }
                             let text = serde_json::to_string_pretty(&item).unwrap_or_default();
                             mcp_tool_text(id, &text)
                         }

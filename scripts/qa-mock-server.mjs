@@ -504,6 +504,48 @@ function handleRpc(cmd, args) {
       return { authenticated: true, needsAuth: false };
     case "list_captain_workstreams":
       return workstreamsByCaptain[args?.sessionId] ?? [];
+    case "forget_memory":
+      return null;
+    case "rollover_captain_session": {
+      const fromSess = sessions.find((s) => s.id === args?.fromSessionId);
+      const newId = `cap-rollover-${Date.now()}`;
+      const newSession = {
+        id: newId,
+        project_id: fromSess?.project_id ?? null,
+        title: args?.newTitle || "Workspace Captain 2",
+        agent_connection_id: fromSess?.agent_connection_id ?? "agent-claude",
+        acp_session_id: null,
+        session_kind: "captain",
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      sessions.unshift(newSession);
+      workstreamsByCaptain[newId] = (
+        workstreamsByCaptain[args?.fromSessionId] ?? []
+      ).filter((w) => w.isRunning || w.hasPendingPermission || w.hasPendingQuestion);
+      return {
+        session: newSession,
+        reparentedWorkstreamIds: workstreamsByCaptain[newId].map((w) => w.sessionId),
+        savedMemories: [
+          {
+            sessionId: newId,
+            memoryId: "mem-qa-1",
+            content: "Prefer slide-overs in Simple Mode instead of tabs",
+            scope: { scope: "global" },
+            source: "auto-flush",
+            createdAt: new Date().toISOString(),
+          },
+          {
+            sessionId: newId,
+            memoryId: "mem-qa-2",
+            content: "Always use SearchableConfigSelect instead of native select",
+            scope: { scope: "global" },
+            source: "auto-flush",
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      };
+    }
     case "get_captain_live_state":
       return {
         sessionId: args?.sessionId,

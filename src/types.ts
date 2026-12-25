@@ -417,6 +417,21 @@ export interface CaptainLiveState {
   updatedAt: string;
 }
 
+export interface CaptainMemorySavedEvent {
+  sessionId: string;
+  memoryId: string;
+  content: string;
+  scope: MemoryScope;
+  source: "mcp" | "auto-flush" | string;
+  createdAt: string;
+}
+
+export interface CaptainRolloverResult {
+  session: Session;
+  reparentedWorkstreamIds: string[];
+  savedMemories: CaptainMemorySavedEvent[];
+}
+
 export interface Session {
   id: string;
   project_id: string | null;

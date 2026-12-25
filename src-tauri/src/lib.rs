@@ -514,6 +514,7 @@ pub fn run() {
             commands::list_messages_for_session,
             commands::get_captain_live_state,
             commands::list_captain_workstreams,
+            commands::rollover_captain_session,
             commands::delete_message,
             commands::create_agent_connection,
             commands::list_agent_connections,

@@ -31,6 +31,7 @@ import type {
   BrowserState,
   BulkAgentSpec,
   CaptainLiveState,
+  CaptainRolloverResult,
   CaptainWorkstreamSummary,
   ChatMacro,
   ContextTransferMode,
@@ -484,6 +485,12 @@ export const listCaptainWorkstreams = (
   sessionId: string,
 ): Promise<CaptainWorkstreamSummary[]> =>
   invoke("list_captain_workstreams", { sessionId });
+
+export const rolloverCaptainSession = (
+  fromSessionId: string,
+  newTitle: string,
+): Promise<CaptainRolloverResult> =>
+  invoke("rollover_captain_session", { fromSessionId, newTitle });
 
 // Attachments (content-addressed disk store + generated thumbnails)
 export const uploadAttachmentFile = async (
