@@ -5292,11 +5292,15 @@ function App() {
       <div className="flex-1 flex flex-col min-w-0 min-h-0 h-full overflow-hidden relative">
         {isSimpleMode && (
           <SimpleModeBar
-            captainSessions={[...allSessions]
-              .filter((s) => s.session_kind === "captain")
-              .sort((a, b) =>
-                (b.updated_at || "").localeCompare(a.updated_at || ""),
-              )}
+            captainSessions={Array.from(
+              new Map(
+                [...allSessions, ...openSessions]
+                  .filter((s) => s.session_kind === "captain")
+                  .map((s) => [s.id, s] as const),
+              ).values(),
+            ).sort((a, b) =>
+              (b.updated_at || "").localeCompare(a.updated_at || ""),
+            )}
             activeCaptainSessionId={focusedSessionId}
             projects={projects}
             runningSessionIds={
