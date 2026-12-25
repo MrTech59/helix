@@ -370,6 +370,15 @@ async fn main() {
         acp_manager.clone(),
         Some(state.event_sink.clone()),
     );
+    acp_manager
+        .captain_manager
+        .start_event_watcher(
+            db.clone(),
+            acp_manager.clone(),
+            state.events_tx.subscribe(),
+            Some(state.event_sink.clone()),
+        )
+        .await;
     {
         let conn_db = db;
         let conn_acp = acp_manager.clone();

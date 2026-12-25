@@ -1,6 +1,7 @@
 export type SidePanelTabId =
   | "console"
   | "log"
+  | "captain-log"
   | "changes"
   | "subagents"
   | "browser"

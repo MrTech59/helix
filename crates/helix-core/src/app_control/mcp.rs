@@ -388,13 +388,15 @@ pub fn app_control_workspace_tool_definitions() -> Value {
     let mut tools = json!([
         {
             "name": "app_list_sessions",
-            "description": "List Helix chat sessions with live running state and pending permission counts. Supports filtering by project, standalone/quick-chat, search query, and age.",
+            "description": "List Helix chat sessions with live running state and pending permission counts. Supports filtering by project, standalone/quick-chat, parent session, Captain children, search query, and age.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "projectId": { "type": "string" },
                     "projectName": { "type": "string", "description": "Project name or 'standalone' / 'quick chat'." },
                     "standalone": { "type": "boolean" },
+                    "parentSessionId": { "type": "string", "description": "Filter to child sessions of a specific parent session ID." },
+                    "childrenOnly": { "type": "boolean", "description": "When true, filter to child sessions created by the calling session." },
                     "query": { "type": "string" },
                     "olderThanDays": { "type": "integer", "minimum": 0 },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
@@ -417,7 +419,7 @@ pub fn app_control_workspace_tool_definitions() -> Value {
         },
         {
             "name": "app_create_session",
-            "description": "Create a new project or standalone quick-chat session, optionally dispatching an initial prompt and/or focusing it in the UI.",
+            "description": "Create a new project or standalone quick-chat session, optionally creating an isolated git worktree, selecting agent/model, linking to a parent Captain session, dispatching an initial prompt, and/or focusing it in the UI.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -427,6 +429,10 @@ pub fn app_control_workspace_tool_definitions() -> Value {
                     "title": { "type": "string" },
                     "agentId": { "type": "string" },
                     "agentName": { "type": "string" },
+                    "model": { "type": "string", "description": "Optional ACP model override for the new session." },
+                    "useWorktree": { "type": "boolean", "description": "When true, create an isolated git worktree for the new session before dispatching the prompt." },
+                    "branchName": { "type": "string", "description": "Optional git branch name when useWorktree is true." },
+                    "parentSessionId": { "type": "string", "description": "Optional parent session ID. Automatically set to the calling Captain session when omitted." },
                     "prompt": { "type": "string" },
                     "focus": { "type": "boolean" }
                 }
@@ -781,26 +787,105 @@ pub fn app_control_task_queue_tool_definitions() -> Value {
     ])
 }
 
+pub fn captain_tool_definitions() -> Value {
+    json!([
+        {
+            "name": "captain_post_message",
+            "description": "Post a clean, user-visible message to the Captain thread. The user ONLY sees messages sent through this tool or captain_ask_user; your regular text output stays hidden in the internal log.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "content": {
+                        "type": "string",
+                        "description": "Markdown message body shown to the user (max 32000 chars)."
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["update", "summary", "alert", "milestone"],
+                        "description": "Visual presentation style. Default: 'update'."
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Optional short heading for the message card (max 160 chars)."
+                    },
+                    "relatedSessionIds": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional child workstream session IDs referenced by this update."
+                    }
+                },
+                "required": ["content"]
+            }
+        },
+        {
+            "name": "captain_ask_user",
+            "description": "Ask the user a structured question in the Captain thread (and surface it in the Unified Inbox). Use this when you need a decision, clarification, or approval before proceeding.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question": {
+                        "type": "string",
+                        "description": "Clear, concise question for the user (max 4000 chars)."
+                    },
+                    "header": {
+                        "type": "string",
+                        "description": "Optional short topic label (e.g. 'Auth Strategy', max 80 chars)."
+                    },
+                    "options": {
+                        "type": "array",
+                        "maxItems": 8,
+                        "description": "Optional quick-reply choices.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "label": { "type": "string" },
+                                "description": { "type": "string" }
+                            },
+                            "required": ["label"]
+                        }
+                    },
+                    "multiSelect": {
+                        "type": "boolean",
+                        "description": "Whether the user may choose multiple options. Default: false."
+                    },
+                    "relatedSessionId": {
+                        "type": "string",
+                        "description": "Optional child workstream session ID blocked on this decision."
+                    }
+                },
+                "required": ["question"]
+            }
+        }
+    ])
+}
+
 pub fn app_control_tool_definitions_for_config(workspace_actions_enabled: bool) -> Value {
-    app_control_tool_definitions_for_session(true, workspace_actions_enabled, false)
+    app_control_tool_definitions_for_session(true, workspace_actions_enabled, false, false)
 }
 
 pub fn app_control_tool_definitions_for_session(
     app_control_enabled: bool,
     workspace_actions_enabled: bool,
     is_dispatcher: bool,
+    is_captain: bool,
 ) -> Value {
     let mut tools = Vec::new();
-    // Preserve UI tool listing for non-dispatcher sessions (call_tool enforces cfg.enabled),
-    // while Dispatcher sessions with global App Control off only expose workspace + task-queue tools.
-    if app_control_enabled || !is_dispatcher {
+    // Preserve UI tool listing for standard sessions (call_tool enforces cfg.enabled),
+    // while Dispatcher and Captain sessions with global App Control off only expose
+    // workspace (+ Captain comms) tools.
+    if app_control_enabled || (!is_dispatcher && !is_captain) {
         if let Some(ui) = app_control_tool_definitions().as_array() {
             tools.extend(ui.iter().cloned());
         }
     }
-    if workspace_actions_enabled || is_dispatcher {
+    if workspace_actions_enabled || is_dispatcher || is_captain {
         if let Some(ws) = app_control_workspace_tool_definitions().as_array() {
             tools.extend(ws.iter().cloned());
+        }
+    }
+    if is_captain {
+        if let Some(cap) = captain_tool_definitions().as_array() {
+            tools.extend(cap.iter().cloned());
         }
     }
     Value::Array(tools)
@@ -848,6 +933,10 @@ async fn handle_jsonrpc(
                 Some(sid) => crate::connectors::is_dispatcher_session(db, sid).await,
                 None => false,
             };
+            let is_captain = match session_id.as_deref() {
+                Some(sid) => crate::captain::is_captain_session(db, sid).await,
+                None => false,
+            };
             json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -856,6 +945,7 @@ async fn handle_jsonrpc(
                         cfg.enabled,
                         cfg.workspace_actions_enabled,
                         is_dispatcher,
+                        is_captain,
                     )
                 }
             })
@@ -964,9 +1054,38 @@ async fn call_tool(
         Some(sid) => crate::connectors::is_dispatcher_session(db, sid).await,
         None => false,
     };
+    let is_captain = match session_id.as_deref() {
+        Some(sid) => crate::captain::is_captain_session(db, sid).await,
+        None => false,
+    };
+
+    if crate::captain::is_captain_tool(name) {
+        if !is_captain {
+            return Err(AppControlError::permission_denied(
+                "Captain tools are only available in Captain sessions.",
+            ));
+        }
+        let sid = session_id.as_deref().ok_or_else(|| {
+            AppControlError::permission_denied(
+                "Captain tools require an active Captain session context.",
+            )
+        })?;
+        let validated = validate_tool_params(name, args)?;
+        let acp = workspace::upgrade_acp_manager(acp_manager)?;
+        let obj = as_object(&validated)?;
+        return match name {
+            "captain_post_message" => {
+                crate::captain::handle_captain_post_message(db, &acp, sink, sid, obj).await
+            }
+            "captain_ask_user" => {
+                crate::captain::handle_captain_ask_user(db, &acp, sink, sid, obj).await
+            }
+            _ => Err(AppControlError::unknown_tool(name)),
+        };
+    }
 
     if is_workspace_tool(name) {
-        if !is_dispatcher {
+        if !is_dispatcher && !is_captain {
             if !cfg.enabled {
                 return Err(AppControlError::disabled());
             }
@@ -1596,6 +1715,8 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     "projectId",
                     "projectName",
                     "standalone",
+                    "parentSessionId",
+                    "childrenOnly",
                     "query",
                     "olderThanDays",
                     "limit",
@@ -1604,6 +1725,8 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             let _ = opt_non_empty_str(obj, "projectId")?;
             let _ = opt_non_empty_str(obj, "projectName")?;
             let _ = opt_bool(obj, "standalone")?;
+            let _ = opt_non_empty_str(obj, "parentSessionId")?;
+            let _ = opt_bool(obj, "childrenOnly")?;
             let _ = opt_non_empty_str(obj, "query")?;
             let _ = opt_int_in_range(obj, "olderThanDays", 0, 36_500)?;
             let _ = opt_int_in_range(obj, "limit", 1, 100)?;
@@ -1631,6 +1754,10 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     "title",
                     "agentId",
                     "agentName",
+                    "model",
+                    "useWorktree",
+                    "branchName",
+                    "parentSessionId",
                     "prompt",
                     "focus",
                 ],
@@ -1647,6 +1774,16 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             }
             let _ = opt_non_empty_str(obj, "agentId")?;
             let _ = opt_non_empty_str(obj, "agentName")?;
+            let _ = opt_non_empty_str(obj, "model")?;
+            let _ = opt_bool(obj, "useWorktree")?;
+            if let Some(ref b) = opt_non_empty_str(obj, "branchName")? {
+                if b.chars().count() > 160 {
+                    return Err(AppControlError::invalid_params(
+                        "'branchName' must be at most 160 characters.",
+                    ));
+                }
+            }
+            let _ = opt_non_empty_str(obj, "parentSessionId")?;
             let _ = opt_non_empty_str(obj, "prompt")?;
             let _ = opt_bool(obj, "focus")?;
             Ok(Value::Object(obj.clone()))
@@ -2020,6 +2157,94 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             reject_unknown_keys(obj, &["taskId"])?;
             let _ = opt_non_empty_str(obj, "taskId")?
                 .ok_or_else(|| AppControlError::invalid_params("Missing required 'taskId'."))?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "captain_post_message" => {
+            reject_unknown_keys(obj, &["content", "kind", "title", "relatedSessionIds"])?;
+            let content = opt_non_empty_str(obj, "content")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'content'."))?;
+            if content.chars().count() > 32_000 {
+                return Err(AppControlError::invalid_params(
+                    "'content' exceeds maximum length of 32000 characters.",
+                ));
+            }
+            if let Some(kind) = opt_non_empty_str(obj, "kind")? {
+                validate_enum(&kind, "kind", &["update", "summary", "alert", "milestone"])?;
+            }
+            if let Some(title) = opt_non_empty_str(obj, "title")? {
+                if title.chars().count() > 160 {
+                    return Err(AppControlError::invalid_params(
+                        "'title' exceeds maximum length of 160 characters.",
+                    ));
+                }
+            }
+            if let Some(ids_val) = obj.get("relatedSessionIds") {
+                if !ids_val.is_null() {
+                    let arr = ids_val.as_array().ok_or_else(|| {
+                        AppControlError::invalid_params(
+                            "'relatedSessionIds' must be an array of strings.",
+                        )
+                    })?;
+                    for item in arr {
+                        if !item.is_string() {
+                            return Err(AppControlError::invalid_params(
+                                "'relatedSessionIds' items must be strings.",
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(Value::Object(obj.clone()))
+        }
+        "captain_ask_user" => {
+            reject_unknown_keys(
+                obj,
+                &["question", "header", "options", "multiSelect", "relatedSessionId"],
+            )?;
+            let question = opt_non_empty_str(obj, "question")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'question'."))?;
+            if question.chars().count() > 4_000 {
+                return Err(AppControlError::invalid_params(
+                    "'question' exceeds maximum length of 4000 characters.",
+                ));
+            }
+            if let Some(header) = opt_non_empty_str(obj, "header")? {
+                if header.chars().count() > 80 {
+                    return Err(AppControlError::invalid_params(
+                        "'header' exceeds maximum length of 80 characters.",
+                    ));
+                }
+            }
+            let _ = opt_bool(obj, "multiSelect")?;
+            let _ = opt_non_empty_str(obj, "relatedSessionId")?;
+            if let Some(opts_val) = obj.get("options") {
+                if !opts_val.is_null() {
+                    let arr = opts_val.as_array().ok_or_else(|| {
+                        AppControlError::invalid_params("'options' must be an array.")
+                    })?;
+                    if arr.len() > 8 {
+                        return Err(AppControlError::invalid_params(
+                            "'options' may contain at most 8 items.",
+                        ));
+                    }
+                    for item in arr {
+                        let item_obj = item.as_object().ok_or_else(|| {
+                            AppControlError::invalid_params("Each option must be an object.")
+                        })?;
+                        reject_unknown_keys(item_obj, &["label", "description"])?;
+                        let _ = opt_non_empty_str(item_obj, "label")?.ok_or_else(|| {
+                            AppControlError::invalid_params("Each option requires a non-empty 'label'.")
+                        })?;
+                        if let Some(desc) = item_obj.get("description") {
+                            if !desc.is_null() && !desc.is_string() {
+                                return Err(AppControlError::invalid_params(
+                                    "Option 'description' must be a string.",
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
             Ok(Value::Object(obj.clone()))
         }
         _ => Err(AppControlError::unknown_tool(name)),

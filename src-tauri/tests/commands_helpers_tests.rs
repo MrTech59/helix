@@ -263,6 +263,8 @@ fn build_history_context_includes_prior_turns_and_skips_current_and_non_chat_rol
         role: role.to_string(),
         content: content.to_string(),
         attachments: "[]".to_string(),
+        visibility: helix_core::models::MESSAGE_VISIBILITY_VISIBLE.to_string(),
+        metadata_json: None,
         created_at: now,
     };
     let msgs = vec![

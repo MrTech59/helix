@@ -328,6 +328,15 @@ pub fn run() {
                     acp_manager.clone(),
                     Some(shared_event_sink.clone()),
                 );
+                acp_manager
+                    .captain_manager
+                    .start_event_watcher(
+                        pool.clone(),
+                        acp_manager.clone(),
+                        event_hub.subscribe(),
+                        Some(shared_event_sink.clone()),
+                    )
+                    .await;
                 {
                     let conn_pool = pool.clone();
                     let conn_acp = acp_manager.clone();
@@ -503,6 +512,8 @@ pub fn run() {
             commands::get_storage_retention_config,
             commands::update_storage_retention_config,
             commands::list_messages_for_session,
+            commands::get_captain_live_state,
+            commands::list_captain_workstreams,
             commands::delete_message,
             commands::create_agent_connection,
             commands::list_agent_connections,

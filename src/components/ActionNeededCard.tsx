@@ -914,6 +914,24 @@ export default function ActionNeededCard({
                   : teamworkPayload.taskKey}
               </span>
             )}
+            {permPayload?.parentSessionId &&
+              (() => {
+                const ev = permPayload.eventPayload as
+                  | PermissionRequestEvent
+                  | undefined;
+                const wsTitle = ev?.childSessionTitle;
+                const wsBranch = ev?.childWorktreeBranch;
+                if (!wsTitle && !wsBranch) return null;
+                return (
+                  <span
+                    data-testid={`inbox-workstream-badge-${item.id}`}
+                    className="inline-flex items-center gap-1 px-1.5 py-0 rounded bg-primary/15 text-primary text-[10px] font-medium shrink-0"
+                  >
+                    {wsTitle ? `Workstream: ${wsTitle}` : "Workstream"}
+                    {wsBranch ? ` · ${wsBranch}` : ""}
+                  </span>
+                );
+              })()}
             {projectLabel && (
               <span className="font-medium text-foreground/80">
                 {projectLabel}

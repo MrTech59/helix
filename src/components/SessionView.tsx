@@ -29,6 +29,7 @@ import {
   ChevronUp,
   CircleDot,
   Clock,
+  Compass,
   Copy,
   Database,
   Download,
@@ -179,6 +180,12 @@ import {
 } from "../api";
 import type {
   AgentSkill,
+  CaptainChildEventPayload,
+  CaptainInternalTraceEvent,
+  CaptainLiveState,
+  CaptainMessageEvent,
+  CaptainStatusEvent,
+  CaptainWorkstreamSummary,
   Project,
   ProjectGitBranches,
   ProjectSourceControl,
@@ -194,6 +201,10 @@ import WorktreeSetupBanner, {
 import CheckpointRestoreModal from "./CheckpointRestoreModal";
 import NewChatContextBar from "./NewChatContextBar";
 import PermissionRequestCard from "./PermissionRequestCard";
+import CaptainMessageCard from "./captain/CaptainMessageCard";
+import CaptainStatusBar from "./captain/CaptainStatusBar";
+import CaptainWorkstreamsDrawer from "./captain/CaptainWorkstreamsDrawer";
+import CaptainInternalLogPanel from "./captain/CaptainInternalLogPanel";
 import PendingMessagesBar from "./PendingMessagesBar";
 import MarkdownMessage from "./MarkdownMessage";
 import { OverlayScrollArea } from "./OverlayScrollArea";
@@ -382,6 +393,7 @@ import {
   getSessionGitBranch,
   getSessionGitDiff,
   getSessionLiveState,
+  getCaptainLiveState,
   getSessionStats,
   getTeamworkRunSnapshot,
   handoffSessionWorker,
@@ -390,6 +402,7 @@ import {
   listMessagesForSession,
   listAgentConnections,
   listAgentAcpSessions,
+  listCaptainWorkstreams,
   importAcpSession,
   listMcpServers,
   listProjectNodeMappings,
@@ -859,6 +872,177 @@ export default function SessionView({
   const [title, setTitle] = useState(session.title);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState(session.title);
+  const isCaptainSession = session.session_kind === "captain";
+  const [captainLiveState, setCaptainLiveState] =
+    useState<CaptainLiveState | null>(null);
+  const [captainWorkstreams, setCaptainWorkstreams] = useState<
+    CaptainWorkstreamSummary[]
+  >([]);
+  const [captainWorkstreamsLoading, setCaptainWorkstreamsLoading] =
+    useState(false);
+  const [showCaptainWorkstreams, setShowCaptainWorkstreams] = useState(
+    () =>
+      session.session_kind === "captain" &&
+      Boolean(settings?.captainAutoOpenWorkstreams),
+  );
+  const [captainInternalMessages, setCaptainInternalMessages] = useState<
+    Message[]
+  >([]);
+  const [captainInternalLogLoading, setCaptainInternalLogLoading] =
+    useState(false);
+  const [captainLiveTraces, setCaptainLiveTraces] = useState<
+    CaptainInternalTraceEvent[]
+  >([]);
+  const runningCaptainWorkstreamCount = useMemo(
+    () => captainWorkstreams.filter((w) => w.isRunning).length,
+    [captainWorkstreams],
+  );
+  const refreshCaptainWorkstreams = useCallback(async () => {
+    if (!isCaptainSession) return;
+    setCaptainWorkstreamsLoading(true);
+    try {
+      const list = await listCaptainWorkstreams(session.id);
+      if (mountedRef.current && sessionIdRef.current === session.id) {
+        setCaptainWorkstreams(Array.isArray(list) ? list : []);
+      }
+    } catch {
+      // ignore transient errors
+    } finally {
+      if (mountedRef.current) {
+        setCaptainWorkstreamsLoading(false);
+      }
+    }
+  }, [isCaptainSession, session.id]);
+  const refreshCaptainInternalLog = useCallback(async () => {
+    if (!isCaptainSession) return;
+    setCaptainInternalLogLoading(true);
+    try {
+      const all = await listMessagesForSession(session.id, true);
+      if (mountedRef.current && sessionIdRef.current === session.id) {
+        setCaptainInternalMessages(
+          (Array.isArray(all) ? all : []).filter(
+            (m) => m.visibility === "internal",
+          ),
+        );
+      }
+    } catch {
+      // ignore transient errors
+    } finally {
+      if (mountedRef.current) {
+        setCaptainInternalLogLoading(false);
+      }
+    }
+  }, [isCaptainSession, session.id]);
+  const handleCancelCaptainWorkstream = useCallback(
+    async (childSessionId: string) => {
+      try {
+        await cancelPrompt(childSessionId);
+      } catch {
+        // ignore cancel errors
+      } finally {
+        void refreshCaptainWorkstreams();
+      }
+    },
+    [refreshCaptainWorkstreams],
+  );
+
+  useEffect(() => {
+    setCaptainLiveState(null);
+    setCaptainWorkstreams([]);
+    setCaptainLiveTraces([]);
+    setCaptainInternalMessages([]);
+    if (!isCaptainSession) {
+      setShowCaptainWorkstreams(false);
+      return;
+    }
+
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+
+    const hydrateCaptainState = () => {
+      void Promise.resolve(getCaptainLiveState?.(session.id))
+        .then((live) => {
+          if (!active || !live) return;
+          setCaptainLiveState(live);
+          if (Array.isArray(live.recentTraces)) {
+            setCaptainLiveTraces(live.recentTraces);
+          }
+        })
+        .catch(() => {});
+      void refreshCaptainWorkstreams();
+    };
+
+    hydrateCaptainState();
+
+    listen("ws-reconnected", () => {
+      if (!active) return;
+      hydrateCaptainState();
+    }).then((fn) => {
+      if (!active) fn();
+      else unlisteners.push(fn);
+    });
+
+    listen<CaptainMessageEvent>("captain-message", (event) => {
+      if (!active || event.payload.sessionId !== session.id) return;
+      const incoming = event.payload.message;
+      if (!incoming) return;
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === incoming.id)) return prev;
+        return [...prev, incoming];
+      });
+    }).then((fn) => {
+      if (!active) fn();
+      else unlisteners.push(fn);
+    });
+
+    listen<CaptainStatusEvent>("captain-status", (event) => {
+      if (!active || event.payload.sessionId !== session.id) return;
+      setCaptainLiveState((prev) => ({
+        sessionId: event.payload.sessionId,
+        state: event.payload.state,
+        summary: event.payload.summary,
+        activeChildCount: event.payload.activeChildCount,
+        activeTurnKind: event.payload.activeTurnKind,
+        consecutiveWakeups: event.payload.consecutiveWakeups,
+        loopGuardPaused: event.payload.loopGuardPaused,
+        recentTraces: prev?.recentTraces ?? [],
+        updatedAt: event.payload.updatedAt,
+      }));
+    }).then((fn) => {
+      if (!active) fn();
+      else unlisteners.push(fn);
+    });
+
+    listen<CaptainInternalTraceEvent>("captain-internal-trace", (event) => {
+      if (!active || event.payload.sessionId !== session.id) return;
+      setCaptainLiveTraces((prev) => {
+        const next = [...prev, event.payload];
+        return next.length > 500 ? next.slice(next.length - 500) : next;
+      });
+    }).then((fn) => {
+      if (!active) fn();
+      else unlisteners.push(fn);
+    });
+
+    listen<CaptainChildEventPayload>("captain-child-event", (event) => {
+      if (!active || event.payload.captainSessionId !== session.id) return;
+      void refreshCaptainWorkstreams();
+    }).then((fn) => {
+      if (!active) fn();
+      else unlisteners.push(fn);
+    });
+
+    return () => {
+      active = false;
+      for (const unlisten of unlisteners) {
+        try {
+          unlisten();
+        } catch {
+          // ignore cleanup errors
+        }
+      }
+    };
+  }, [isCaptainSession, session.id, refreshCaptainWorkstreams]);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const composerMenuRef = useRef<HTMLDivElement>(null);
   const composerColumnRef = useRef<HTMLDivElement>(null);
@@ -1913,6 +2097,11 @@ export default function SessionView({
     SidePanelTabId | "launcher"
   >(() => initialSidePanelState?.sidePanelTab ?? "launcher");
   useEffect(() => {
+    if (isCaptainSession && showSidePanel && sidePanelTab === "captain-log") {
+      void refreshCaptainInternalLog();
+    }
+  }, [isCaptainSession, showSidePanel, sidePanelTab, refreshCaptainInternalLog]);
+  useEffect(() => {
     if (sidePanelSessionIdRef.current !== session.id) return;
     setSessionSidePanelState(session.id, {
       showSidePanel,
@@ -2599,6 +2788,16 @@ export default function SessionView({
 
     listen<PromptUpdatePayload>("prompt-update", (event) => {
       if (event.payload.session_id !== session.id) return;
+      if (
+        isCaptainSession &&
+        (event.payload.type === "delta" ||
+          event.payload.type === "thoughtDelta" ||
+          event.payload.type === "toolCall" ||
+          event.payload.type === "plan" ||
+          event.payload.type === "subagentUpdate")
+      ) {
+        return;
+      }
       if (event.payload.type === "delta" && event.payload.delta) {
         syncRemoteTurnStart();
         setIsLoading(true);
@@ -6742,6 +6941,20 @@ export default function SessionView({
             />
           ) : (
             <div className="group flex items-center gap-1 min-w-0">
+              {isCaptainSession && (
+                <span
+                  data-testid="session-captain-badge"
+                  title={
+                    session.project_id
+                      ? "Project-Scoped Captain"
+                      : "Workspace-Wide Captain"
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-primary/15 text-primary text-[11px] font-semibold shrink-0 mr-1"
+                >
+                  <Compass className="h-3 w-3 shrink-0" />
+                  <span>{session.project_id ? "Captain" : "Workspace Captain"}</span>
+                </span>
+              )}
               <h2
                 onDoubleClick={() => setIsEditingTitle(true)}
                 className="font-semibold text-sm truncate cursor-pointer"
@@ -6767,6 +6980,64 @@ export default function SessionView({
           )}
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          {isCaptainSession && (
+            <>
+              <button
+                type="button"
+                data-testid="captain-workstreams-toggle"
+                aria-label="Toggle Active Workstreams"
+                aria-expanded={showCaptainWorkstreams}
+                onClick={() => {
+                  setShowCaptainWorkstreams((v) => {
+                    const next = !v;
+                    if (next) void refreshCaptainWorkstreams();
+                    return next;
+                  });
+                }}
+                className={cn(
+                  "inline-flex items-center gap-1.5 h-7 px-2 rounded-md border text-xs font-medium transition-colors cursor-pointer shrink-0",
+                  showCaptainWorkstreams
+                    ? "border-primary/40 bg-primary/15 text-primary"
+                    : "border-border/80 bg-muted/40 hover:bg-accent text-foreground/85 hover:text-foreground",
+                )}
+              >
+                <GitFork className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">Workstreams</span>
+                <span className="tabular-nums text-[11px] px-1 rounded bg-background/70">
+                  {captainWorkstreams.length}
+                </span>
+                {runningCaptainWorkstreamCount > 0 && (
+                  <span
+                    className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+              <button
+                type="button"
+                data-testid="captain-internal-log-toggle"
+                aria-label="Toggle Captain Internal Log"
+                aria-pressed={showSidePanel && sidePanelTab === "captain-log"}
+                onClick={() => {
+                  if (showSidePanel && sidePanelTab === "captain-log") {
+                    setShowSidePanel(false);
+                  } else {
+                    openSidePanelTab("captain-log");
+                    void refreshCaptainInternalLog();
+                  }
+                }}
+                className={cn(
+                  "inline-flex items-center gap-1.5 h-7 px-2 rounded-md border text-xs font-medium transition-colors cursor-pointer shrink-0",
+                  showSidePanel && sidePanelTab === "captain-log"
+                    ? "border-primary/40 bg-primary/15 text-primary"
+                    : "border-border/80 bg-muted/40 hover:bg-accent text-foreground/85 hover:text-foreground",
+                )}
+              >
+                <Terminal className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">Internal Log</span>
+              </button>
+            </>
+          )}
           {effectiveWorkerNodeId && (
             <SessionWorkerPill
               session={session}
@@ -7200,6 +7471,17 @@ export default function SessionView({
           )}
         </div>
       </div>
+
+      {isCaptainSession && showCaptainWorkstreams && (
+        <CaptainWorkstreamsDrawer
+          workstreams={captainWorkstreams}
+          loading={captainWorkstreamsLoading}
+          onOpenSession={(wsId) => onOpenSession?.(wsId)}
+          onCancelWorkstream={(wsId) => void handleCancelCaptainWorkstream(wsId)}
+          onRefresh={() => void refreshCaptainWorkstreams()}
+          onClose={() => setShowCaptainWorkstreams(false)}
+        />
+      )}
 
       <div className="relative flex-1 flex min-h-0">
         {teamworkSetupPresence.shouldRender && (
@@ -8656,6 +8938,15 @@ export default function SessionView({
                         </div>
                       </details>
                     </div>
+                  ) : isCaptainSession ? (
+                    <CaptainMessageCard
+                      message={{ ...msg, content: displayContent }}
+                      sessionId={session.id}
+                      workstreams={captainWorkstreams}
+                      onOpenSession={onOpenSession}
+                      onOpenFile={openWorkspaceFile}
+                      knownFiles={teamworkArtifacts}
+                    />
                   ) : (
                     <MarkdownMessage
                       content={displayContent}
@@ -8762,9 +9053,10 @@ export default function SessionView({
             perm={perm}
             hasProject={Boolean(session.project_id)}
             onRespond={handlePermission}
+            onOpenSession={onOpenSession}
           />
         ))}
-        {(() => {
+        {!isCaptainSession && (() => {
           const thoughtRenderedAboveLastAssistant =
             !isLoading &&
             Boolean(activeSettings.showThinking && streamingThought) &&
@@ -9041,6 +9333,62 @@ export default function SessionView({
               </button>
             </div>
           )}
+        {isCaptainSession && !isReadOnlyChildSession && (
+          <div className="mb-2 space-y-1.5">
+            {(pendingPermissions.length > 0 || pendingQuestions.length > 0) && (
+              <div
+                data-testid="captain-needs-attention-banner"
+                className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200"
+              >
+                <span className="font-medium">
+                  Needs your attention:{" "}
+                  {[
+                    pendingPermissions.length > 0
+                      ? `${pendingPermissions.length} pending ${pendingPermissions.length === 1 ? "approval" : "approvals"}`
+                      : null,
+                    pendingQuestions.length > 0
+                      ? `${pendingQuestions.length} pending ${pendingQuestions.length === 1 ? "question" : "questions"}`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleJumpToLatest}
+                  className="text-[11px] font-semibold underline hover:no-underline cursor-pointer shrink-0"
+                >
+                  Jump to action
+                </button>
+              </div>
+            )}
+            <CaptainStatusBar
+              liveState={captainLiveState}
+              workstreamCount={captainWorkstreams.length}
+              runningWorkstreamCount={runningCaptainWorkstreamCount}
+              pendingAttentionCount={
+                pendingPermissions.length + pendingQuestions.length
+              }
+              isBusy={isLoading}
+              onToggleWorkstreams={() => {
+                setShowCaptainWorkstreams((v) => {
+                  const next = !v;
+                  if (next) void refreshCaptainWorkstreams();
+                  return next;
+                });
+              }}
+              onToggleInternalLog={() => {
+                if (showSidePanel && sidePanelTab === "captain-log") {
+                  setShowSidePanel(false);
+                } else {
+                  openSidePanelTab("captain-log");
+                  void refreshCaptainInternalLog();
+                }
+              }}
+              internalLogOpen={showSidePanel && sidePanelTab === "captain-log"}
+            />
+          </div>
+        )}
         {!isReadOnlyChildSession && (subagentRuns.length > 0 || remoteWorkerRuns.length > 0) && (
           <div className="mb-2 flex flex-wrap items-center gap-2">
             {subagentRuns.length > 0 && (
@@ -10978,6 +11326,9 @@ export default function SessionView({
                       label: `ACP Console (${consoleEntries.length})`,
                     },
                     log: { label: `ACP Log (${acpLogs.length})` },
+                    "captain-log": {
+                      label: `Captain Log (${captainInternalMessages.length + captainLiveTraces.length})`,
+                    },
                     changes: { label: `Changes (${reviewChanges.length})` },
                     subagents: {
                       label: `Subagents (${subagentRuns.length})`,
@@ -11116,6 +11467,18 @@ export default function SessionView({
                         icon: FileCode2,
                         count: acpLogs.length,
                       },
+                      ...(isCaptainSession
+                        ? [
+                            {
+                              id: "captain-log" as const,
+                              label: "Captain Internal Log",
+                              icon: Compass,
+                              count:
+                                captainInternalMessages.length +
+                                captainLiveTraces.length,
+                            },
+                          ]
+                        : []),
                     ] satisfies Array<{
                       id: SidePanelTabId;
                       label: string;
@@ -11195,6 +11558,17 @@ export default function SessionView({
                     ))}
                   </div>
                 )}
+              </div>
+            )}
+
+            {sidePanelTab === "captain-log" && isCaptainSession && (
+              <div className="flex-1 flex flex-col min-w-0 min-h-0">
+                <CaptainInternalLogPanel
+                  internalMessages={captainInternalMessages}
+                  liveTraces={captainLiveTraces}
+                  loading={captainInternalLogLoading}
+                  onRefresh={() => void refreshCaptainInternalLog()}
+                />
               </div>
             )}
 

@@ -1128,6 +1128,9 @@ describe("api Tauri invoke wrappers", () => {
         pullRequests: "Ctrl+Shift+P",
         issues: "Ctrl+Shift+U",
       },
+      captainDefaultScope: "project" as const,
+      captainAutoOpenWorkstreams: false,
+      captainCustomInstructions: "",
     };
     await api.updateUiSettings(sampleSettings);
     expect(mockedInvoke).toHaveBeenCalledWith("update_ui_settings", {

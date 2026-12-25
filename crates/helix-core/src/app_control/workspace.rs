@@ -608,6 +608,23 @@ pub async fn request_inline_approval(
             obj.insert("taskKey".to_string(), Value::String(task_key));
             obj.insert("workerRole".to_string(), Value::String(role));
         }
+    } else if let Some(meta) =
+        crate::captain::enrich_child_permission_payload(ctx.db, sid, &mut event_payload).await
+    {
+        crate::captain::emit_captain_child_event(
+            Some(sink),
+            crate::captain::CaptainChildEventPayload {
+                captain_session_id: meta.captain_session_id,
+                child_session_id: meta.child_session_id,
+                child_title: meta.child_title,
+                project_id: meta.project_id,
+                project_name: meta.project_name,
+                worktree_branch: meta.worktree_branch,
+                event_kind: "permission_requested".to_string(),
+                summary: Some(title.clone()),
+                timestamp: Utc::now().to_rfc3339(),
+            },
+        );
     }
 
     ctx.acp_manager.pending_permissions.lock().await.insert(
@@ -818,9 +835,13 @@ fn serialize_session_summary(
     json!({
         "id": session.id,
         "title": session.title,
+        "sessionKind": session.session_kind,
+        "parentSessionId": session.parent_session_id,
         "projectId": session.project_id,
         "projectName": project_name,
         "agentConnectionId": session.agent_connection_id,
+        "worktreeBranch": session.worktree_branch,
+        "worktreePath": session.worktree_path,
         "isRunning": is_running,
         "pendingPermissionCount": pending_permission_count,
         "createdAt": session.created_at.to_rfc3339(),
@@ -879,6 +900,8 @@ pub async fn handle_list_sessions(
     let project_id_arg = opt_str(args, "projectId");
     let project_name_arg = opt_str(args, "projectName");
     let standalone_arg = opt_bool_val(args, "standalone");
+    let parent_session_id_arg = opt_str(args, "parentSessionId");
+    let children_only = opt_bool_val(args, "childrenOnly").unwrap_or(false);
     let query_arg = opt_str(args, "query");
     let older_than_days = opt_i64_val(args, "olderThanDays");
     let limit = opt_i64_val(args, "limit")
@@ -917,6 +940,16 @@ pub async fn handle_list_sessions(
 
     if standalone_arg == Some(false) {
         sessions.retain(|s| s.project_id.is_some());
+    }
+
+    if let Some(pid) = parent_session_id_arg {
+        sessions.retain(|s| s.parent_session_id.as_deref() == Some(pid));
+    } else if children_only {
+        if let Some(caller) = ctx.calling_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            sessions.retain(|s| s.parent_session_id.as_deref() == Some(caller));
+        } else {
+            sessions.clear();
+        }
     }
 
     let project_names = project_name_map(ctx.db).await?;
@@ -1062,8 +1095,28 @@ pub async fn handle_create_session(
     let title_arg = opt_str(args, "title");
     let agent_id_arg = opt_str(args, "agentId");
     let agent_name_arg = opt_str(args, "agentName");
+    let model_arg = opt_str(args, "model");
+    let use_worktree_arg = opt_bool_val(args, "useWorktree");
+    let branch_name_arg = opt_str(args, "branchName");
+    let parent_session_id_arg = opt_str(args, "parentSessionId");
     let prompt_arg = opt_str(args, "prompt");
     let focus = opt_bool_val(args, "focus").unwrap_or(false);
+
+    let calling_session: Option<Session> = match ctx
+        .calling_session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(cid) => service::get_session(ctx.db, cid.to_string()).await.ok(),
+        None => None,
+    };
+    let caller_is_captain = calling_session
+        .as_ref()
+        .map(|s| {
+            s.session_kind
+                .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN)
+        })
+        .unwrap_or(false);
 
     let resolved_project: Option<Project> = if standalone {
         None
@@ -1074,6 +1127,13 @@ pub async fn handle_create_session(
             ProjectTarget::Standalone => None,
             ProjectTarget::Project(p) => Some(p),
         }
+    } else if caller_is_captain {
+        // Project-scoped Captains default child sessions to their own project.
+        if let Some(ref captain_pid) = calling_session.as_ref().and_then(|s| s.project_id.clone()) {
+            resolve_project(ctx.db, captain_pid).await.ok()
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -1082,6 +1142,15 @@ pub async fn handle_create_session(
         Some(resolve_agent_connection(ctx.db, aid).await?.id)
     } else if let Some(aname) = agent_name_arg {
         Some(resolve_agent_connection(ctx.db, aname).await?.id)
+    } else if caller_is_captain
+        && resolved_project
+            .as_ref()
+            .and_then(|p| p.default_agent_connection_id.as_ref())
+            .is_none()
+    {
+        calling_session
+            .as_ref()
+            .and_then(|s| s.agent_connection_id.clone())
     } else {
         None
     };
@@ -1096,7 +1165,15 @@ pub async fn handle_create_session(
             }
         });
 
-    let session = service::create_session(
+    let effective_parent_session_id: Option<String> = if let Some(pid) = parent_session_id_arg {
+        Some(pid.to_string())
+    } else if caller_is_captain {
+        calling_session.as_ref().map(|s| s.id.clone())
+    } else {
+        None
+    };
+
+    let mut session = service::create_session(
         ctx.db,
         resolved_project.as_ref().map(|p| p.id.clone()),
         title,
@@ -1104,6 +1181,68 @@ pub async fn handle_create_session(
     )
     .await
     .map_err(AppControlError::action_failed)?;
+
+    if let Some(ref parent_id) = effective_parent_session_id {
+        sqlx::query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
+            .bind(parent_id)
+            .bind(&session.id)
+            .execute(ctx.db)
+            .await
+            .map_err(|e| AppControlError::internal(e.to_string()))?;
+        session.parent_session_id = Some(parent_id.clone());
+    }
+
+    let should_use_worktree = match use_worktree_arg {
+        Some(flag) => flag,
+        None => {
+            caller_is_captain
+                && resolved_project
+                    .as_ref()
+                    .and_then(|p| p.default_use_worktree)
+                    .unwrap_or(false)
+        }
+    };
+
+    if should_use_worktree {
+        session = service::create_session_worktree_with_sink(
+            ctx.sink,
+            ctx.db,
+            &ctx.acp_manager,
+            session.id.clone(),
+            branch_name_arg.map(str::to_string),
+        )
+        .await
+        .map_err(AppControlError::action_failed)?;
+    }
+
+    if let Some(model) = model_arg {
+        ctx.acp_manager
+            .session_config_overrides
+            .lock()
+            .await
+            .entry(session.id.clone())
+            .or_default()
+            .insert("model".to_string(), model.to_string());
+    }
+
+    if let Some(ref parent_id) = session.parent_session_id {
+        if crate::captain::is_captain_session(ctx.db, parent_id).await {
+            crate::captain::emit_captain_child_event(
+                ctx.sink,
+                crate::captain::CaptainChildEventPayload {
+                    captain_session_id: parent_id.clone(),
+                    child_session_id: session.id.clone(),
+                    child_title: session.title.clone(),
+                    project_id: session.project_id.clone(),
+                    project_name: resolved_project.as_ref().map(|p| p.name.clone()),
+                    worktree_branch: session.worktree_branch.clone(),
+                    event_kind: "created".to_string(),
+                    summary: None,
+                    timestamp: Utc::now().to_rfc3339(),
+                },
+            );
+        }
+    }
 
     emit_app_control_changed(ctx.sink, "sessions");
 

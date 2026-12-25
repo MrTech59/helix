@@ -1,0 +1,198 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import PermissionRequestCard from "../PermissionRequestCard";
+import ProjectSidebar from "../ProjectSidebar";
+import type { PermissionRequestEvent, Project, Session } from "../../types";
+
+const invokeMock = vi.fn();
+
+vi.mock("../../backend", () => ({
+  backendInvoke: (...args: unknown[]) => invokeMock(...args),
+  backendListen: vi.fn(async () => () => {}),
+  getActiveRemoteBackend: () => null,
+  getDeviceId: () => "test-device",
+  isLocalBackend: () => true,
+  isTauriEnv: () => false,
+  validateServerUrl: () => ({ ok: true, normalizedUrl: "", hostname: "" }),
+}));
+
+import {
+  createSession,
+  getCaptainLiveState,
+  listCaptainWorkstreams,
+  listMessagesForSession,
+} from "../../api";
+
+describe("Captain Mode API camelCase contracts", () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+    invokeMock.mockResolvedValue({});
+  });
+
+  it("passes sessionKind in camelCase for project-scoped and workspace-wide Captain sessions", async () => {
+    await createSession("proj-1", "Captain · Demo", "agent-1", undefined, "captain");
+    expect(invokeMock).toHaveBeenCalledWith("create_session", {
+      projectId: "proj-1",
+      title: "Captain · Demo",
+      agentConnectionId: "agent-1",
+      sessionKind: "captain",
+    });
+
+    await createSession(null, "Workspace Captain", undefined, undefined, "captain");
+    expect(invokeMock).toHaveBeenCalledWith("create_session", {
+      projectId: null,
+      title: "Workspace Captain",
+      agentConnectionId: null,
+      sessionKind: "captain",
+    });
+  });
+
+  it("passes includeInternal to list_messages_for_session and exposes Captain live-state/workstreams RPCs", async () => {
+    await listMessagesForSession("cap-1");
+    expect(invokeMock).toHaveBeenCalledWith("list_messages_for_session", {
+      sessionId: "cap-1",
+    });
+
+    await listMessagesForSession("cap-1", true);
+    expect(invokeMock).toHaveBeenCalledWith("list_messages_for_session", {
+      sessionId: "cap-1",
+      includeInternal: true,
+    });
+
+    await getCaptainLiveState("cap-1");
+    expect(invokeMock).toHaveBeenCalledWith("get_captain_live_state", {
+      sessionId: "cap-1",
+    });
+
+    await listCaptainWorkstreams("cap-1");
+    expect(invokeMock).toHaveBeenCalledWith("list_captain_workstreams", {
+      sessionId: "cap-1",
+    });
+  });
+});
+
+describe("PermissionRequestCard forwarded child workstream attribution", () => {
+  it("displays workstream title, branch, project pill, and opens child session on click", () => {
+    const onRespond = vi.fn();
+    const onOpenSession = vi.fn();
+    const perm: PermissionRequestEvent = {
+      requestId: "req-1",
+      sessionId: "child-ws-1",
+      parentSessionId: "cap-1",
+      childSessionTitle: "Backend API Worker",
+      childWorktreeBranch: "feat/api-routes",
+      childProjectName: "helix-core",
+      title: "Run cargo test",
+      toolName: "run_command",
+      kind: "execute",
+      options: [
+        { optionId: "allow", name: "Allow", kind: "allow_once" },
+        { optionId: "deny", name: "Deny", kind: "reject_once" },
+      ],
+    };
+
+    render(
+      <PermissionRequestCard
+        perm={perm}
+        hasProject={true}
+        onRespond={onRespond}
+        onOpenSession={onOpenSession}
+      />,
+    );
+
+    expect(screen.getByTestId("permission-workstream-attribution")).toBeTruthy();
+    expect(screen.getByText("Workstream: Backend API Worker")).toBeTruthy();
+    expect(screen.getByText("feat/api-routes")).toBeTruthy();
+    expect(screen.getByText("helix-core")).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Workstream: Backend API Worker/i }),
+    );
+    expect(onOpenSession).toHaveBeenCalledWith("child-ws-1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    expect(onRespond).toHaveBeenCalledWith("req-1", "allow", "once");
+  });
+});
+
+describe("ProjectSidebar Captain entry points & badging", () => {
+  const project: Project = {
+    id: "proj-1",
+    name: "Helix App",
+    description: "",
+    instructions: "",
+    working_dir: "C:/dev/helix-acp",
+    default_agent_connection_id: null,
+    default_config_options: "{}",
+    permission_policy: "ask",
+    created_at: "2026-12-25T00:00:00Z",
+    updated_at: "2026-12-25T00:00:00Z",
+  };
+
+  const captainSession: Session = {
+    id: "cap-proj-1",
+    project_id: "proj-1",
+    title: "Captain · Helix App",
+    agent_connection_id: null,
+    acp_session_id: null,
+    session_kind: "captain",
+    created_at: "2026-12-25T00:00:00Z",
+    updated_at: "2026-12-25T00:00:00Z",
+  };
+
+  const childWorkstream: Session = {
+    id: "ws-child-1",
+    project_id: "proj-1",
+    parent_session_id: "cap-proj-1",
+    title: "Refactor auth",
+    agent_connection_id: null,
+    acp_session_id: null,
+    session_kind: "standard",
+    created_at: "2026-12-25T00:01:00Z",
+    updated_at: "2026-12-25T00:01:00Z",
+  };
+
+  it("triggers workspace-wide and project-scoped Captain creation and badges Captain sessions", () => {
+    const onCreateCaptainSession = vi.fn();
+
+    render(
+      <ProjectSidebar
+        projects={[project]}
+        sessionsByProject={{ "proj-1": [captainSession, childWorkstream] }}
+        standaloneSessions={[]}
+        selectedProjectId="proj-1"
+        openSessionIds={["cap-proj-1"]}
+        focusedSessionId="cap-proj-1"
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onCreateCaptainSession={onCreateCaptainSession}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenBackends={vi.fn()}
+        onOpenSettings={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "New Workspace Captain" }),
+    );
+    expect(onCreateCaptainSession).toHaveBeenCalledWith(null);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "New Captain in Helix App" }),
+    );
+    expect(onCreateCaptainSession).toHaveBeenCalledWith("proj-1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Toggle Helix App" }));
+
+    expect(screen.getByTestId("sidebar-captain-badge-cap-proj-1")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "1 workstream" })).toBeTruthy();
+  });
+});

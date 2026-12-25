@@ -134,6 +134,14 @@ fn extract_milestone_from_event(event: &str, payload: &Value) -> Option<String> 
                 _ => None,
             }
         }
+        "captain-status" => {
+            let summary = payload
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            Some(summary.to_string())
+        }
         "acp-permission-request" | "permission-request" => {
             let tool = payload
                 .get("toolName")
@@ -165,6 +173,14 @@ impl PromptExecutor for ServicePromptExecutor {
             milestone_tx,
         });
 
+        let before_rowid: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(rowid), 0) FROM messages WHERE session_id = ?",
+        )
+        .bind(session_id)
+        .fetch_one(db)
+        .await
+        .unwrap_or(0);
+
         service::send_prompt(
             Some(forwarding_sink),
             db,
@@ -175,10 +191,36 @@ impl PromptExecutor for ServicePromptExecutor {
         )
         .await?;
 
+        if crate::captain::is_captain_session(db, session_id).await {
+            let curated_msgs: Vec<crate::models::Message> = sqlx::query_as(
+                "SELECT * FROM messages
+                 WHERE session_id = ? AND rowid > ? AND visibility = 'visible' AND role IN ('assistant', 'tool')
+                 ORDER BY created_at ASC, rowid ASC",
+            )
+            .bind(session_id)
+            .bind(before_rowid)
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            let mut parts: Vec<String> = Vec::new();
+            let mut last_msg_id: Option<String> = None;
+            for msg in &curated_msgs {
+                if let Some(formatted) = crate::captain::format_captain_message_for_connector(msg) {
+                    parts.push(formatted);
+                    last_msg_id = Some(msg.id.clone());
+                }
+            }
+            return Ok(PromptExecutionOutcome {
+                response_text: parts.join("\n\n"),
+                message_id: last_msg_id,
+            });
+        }
+
         let latest: Option<(String, String)> = sqlx::query_as(
             "SELECT id, content FROM messages
-             WHERE session_id = ? AND role = 'assistant'
-             ORDER BY created_at DESC
+             WHERE session_id = ? AND role = 'assistant' AND visibility = 'visible'
+             ORDER BY created_at DESC, rowid DESC
              LIMIT 1",
         )
         .bind(session_id)
@@ -631,6 +673,11 @@ impl ConnectorRouter {
             }
             if is_disp {
                 tags.push("dispatcher");
+            }
+            if s.session_kind
+                .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN)
+            {
+                tags.push("captain");
             }
             if running {
                 tags.push("running");
@@ -2794,11 +2841,13 @@ impl ConnectorRouter {
         } else {
             base_title
         };
-        let session = service::create_session(
+        let session = service::create_session_with_worker_and_kind(
             &self.db,
             None,
             title,
             record.default_agent_connection_id.clone(),
+            None,
+            Some(crate::models::SESSION_KIND_CAPTAIN.to_string()),
         )
         .await?;
         set_session_origin(&self.db, &session.id, &record.id, &record.platform).await?;

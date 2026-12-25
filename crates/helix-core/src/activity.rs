@@ -354,16 +354,18 @@ pub(crate) fn parse_ask_question_payload(content: &str) -> Option<Value> {
     if has_recorded_question_answer(parsed.get("output").and_then(Value::as_str)) {
         return None;
     }
-    let candidate = if let Some(cmd_str) = parsed.get("command").and_then(Value::as_str) {
-        serde_json::from_str::<Value>(cmd_str).ok()
-    } else if parsed.get("command").is_some_and(Value::is_object) {
-        parsed.get("command").cloned()
-    } else {
-        None
-    };
-    if let Some(cmd_val) = candidate {
-        if has_renderable_questions(&cmd_val) {
-            return Some(cmd_val);
+    for key in ["command", "rawInput", "args"] {
+        let candidate = if let Some(raw_str) = parsed.get(key).and_then(Value::as_str) {
+            serde_json::from_str::<Value>(raw_str).ok()
+        } else if parsed.get(key).is_some_and(Value::is_object) {
+            parsed.get(key).cloned()
+        } else {
+            None
+        };
+        if let Some(val) = candidate {
+            if has_renderable_questions(&val) {
+                return Some(val);
+            }
         }
     }
     if has_renderable_questions(&parsed) {

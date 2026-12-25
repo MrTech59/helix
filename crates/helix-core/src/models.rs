@@ -88,6 +88,34 @@ pub fn normalize_remote_sync_mode(value: Option<&str>) -> Result<Option<String>,
     }
 }
 
+pub const SESSION_KIND_STANDARD: &str = "standard";
+pub const SESSION_KIND_CAPTAIN: &str = "captain";
+
+pub fn default_session_kind() -> String {
+    SESSION_KIND_STANDARD.to_string()
+}
+
+pub fn normalize_session_kind(value: Option<&str>) -> Result<String, String> {
+    let Some(raw) = value.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(SESSION_KIND_STANDARD.to_string());
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "standard" => Ok(SESSION_KIND_STANDARD.to_string()),
+        "captain" => Ok(SESSION_KIND_CAPTAIN.to_string()),
+        other => Err(format!(
+            "Invalid session_kind '{}'. Expected 'standard' or 'captain'.",
+            other
+        )),
+    }
+}
+
+pub const MESSAGE_VISIBILITY_VISIBLE: &str = "visible";
+pub const MESSAGE_VISIBILITY_INTERNAL: &str = "internal";
+
+pub fn default_message_visibility() -> String {
+    MESSAGE_VISIBILITY_VISIBLE.to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Session {
     pub id: String,
@@ -112,6 +140,8 @@ pub struct Session {
     pub origin_connector_id: Option<String>,
     #[serde(default)]
     pub origin_platform: Option<String>,
+    #[serde(default = "default_session_kind")]
+    pub session_kind: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -183,6 +213,10 @@ pub struct Message {
     pub role: String,
     pub content: String,
     pub attachments: String,
+    #[serde(default = "default_message_visibility")]
+    pub visibility: String,
+    #[serde(default)]
+    pub metadata_json: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 

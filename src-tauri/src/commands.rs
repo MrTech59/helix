@@ -329,6 +329,7 @@ pub async fn create_session(
     remote_working_dir: Option<String>,
     remote_sync_mode: Option<String>,
     save_project_mapping: Option<bool>,
+    session_kind: Option<String>,
 ) -> Result<Session, String> {
     let worker_opts = if worker_node_id.is_some()
         || remote_working_dir.is_some()
@@ -344,8 +345,15 @@ pub async fn create_session(
     } else {
         None
     };
-    service::create_session_with_worker(&db, project_id, title, agent_connection_id, worker_opts)
-        .await
+    service::create_session_with_worker_and_kind(
+        &db,
+        project_id,
+        title,
+        agent_connection_id,
+        worker_opts,
+        session_kind,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -602,8 +610,32 @@ pub async fn update_storage_retention_config(
 pub async fn list_messages_for_session(
     db: State<'_, Db>,
     session_id: String,
+    include_internal: Option<bool>,
 ) -> Result<Vec<Message>, String> {
-    service::list_messages_for_session(&db, session_id).await
+    service::list_messages_for_session_with_options(
+        &db,
+        session_id,
+        include_internal.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn get_captain_live_state(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<helix_core::captain::CaptainLiveState, String> {
+    service::get_captain_live_state(&db, &acp_manager, session_id).await
+}
+
+#[tauri::command]
+pub async fn list_captain_workstreams(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<Vec<helix_core::captain::CaptainWorkstreamSummary>, String> {
+    service::list_captain_workstreams(&db, &acp_manager, session_id).await
 }
 
 #[tauri::command]
@@ -2533,8 +2565,16 @@ pub async fn respond_permission(
         .as_ref()
         .map(|(_, sid)| sid.clone())
         .filter(|s| !s.is_empty());
-    service::respond_permission(&db, &acp_manager, request_id, option_id, scope).await?;
     let sink = sink_for(&app);
+    service::respond_permission_with_sink(
+        Some(&sink),
+        &db,
+        &acp_manager,
+        request_id,
+        option_id,
+        scope,
+    )
+    .await?;
     helix_core::notifications::emit_inbox_updated(
         Some(&sink),
         "permission_resolved",

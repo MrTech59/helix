@@ -5,6 +5,7 @@ pub mod attachments;
 pub mod auth;
 pub mod automations;
 pub mod browser;
+pub mod captain;
 pub mod connectors;
 pub mod db;
 pub mod events;

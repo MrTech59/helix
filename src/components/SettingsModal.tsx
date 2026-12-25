@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Bot,
   Brain,
   CalendarClock,
   ChevronDown,
   ChevronRight,
+  Compass,
   Download,
   FolderGit2,
   GitBranch,
@@ -318,6 +320,10 @@ export default function SettingsModal({
   const [perfCopied, setPerfCopied] = useState(false);
   const [showRemoteBrowserExePicker, setShowRemoteBrowserExePicker] =
     useState(false);
+  const [showCaptainPromptModal, setShowCaptainPromptModal] = useState(false);
+  const [captainPromptDraft, setCaptainPromptDraft] = useState(
+    settings.captainCustomInstructions,
+  );
   useEffect(() => {
     setActiveTab(resolveTab(initialTab));
   }, [initialTab, isDesktopApp]);
@@ -956,6 +962,93 @@ export default function SettingsModal({
                         onUpdateSettings({ showSidebarIssues: v })
                       }
                     />
+                  </div>
+                </div>
+
+                <div className="pt-3 space-y-2 border-t border-border/60">
+                  <div>
+                    <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                      <Compass className="h-4 w-4 text-primary" />
+                      Captain Mode
+                    </h3>
+                    <p className="text-xs text-muted-foreground">
+                      Configure One-Thread Captain orchestration defaults and optional custom instructions.
+                    </p>
+                  </div>
+
+                  <div className="divide-y divide-border/60">
+                    <ToggleRow
+                      id="setting-captain-auto-open-workstreams"
+                      label="Auto-expand Active Workstreams drawer"
+                      description="Automatically show the Active Workstreams drawer when opening a Captain thread."
+                      checked={settings.captainAutoOpenWorkstreams}
+                      onChange={(v) =>
+                        onUpdateSettings({ captainAutoOpenWorkstreams: v })
+                      }
+                    />
+
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3">
+                      <div className="min-w-0 space-y-0.5">
+                        <label
+                          htmlFor="setting-captain-default-scope"
+                          className="block text-sm font-medium text-foreground"
+                        >
+                          Default Captain scope
+                        </label>
+                        <p className="text-xs text-muted-foreground">
+                          Preferred scope when starting a new Captain session.
+                        </p>
+                      </div>
+                      <SearchableConfigSelect
+                        id="setting-captain-default-scope"
+                        ariaLabel="Default Captain scope"
+                        optionName="Default Captain scope"
+                        value={settings.captainDefaultScope}
+                        choices={[
+                          {
+                            value: "project",
+                            name: "Project-scoped (worktree branches)",
+                          },
+                          {
+                            value: "workspace",
+                            name: "Workspace-wide (cross-project)",
+                          },
+                        ]}
+                        onChange={(val) =>
+                          onUpdateSettings({
+                            captainDefaultScope:
+                              val === "workspace" ? "workspace" : "project",
+                          })
+                        }
+                        triggerClassName="w-full sm:w-64"
+                      />
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-sm font-medium text-foreground">
+                          Captain prompt customization
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {settings.captainCustomInstructions.trim()
+                            ? `Custom instructions configured (${settings.captainCustomInstructions.trim().length} chars).`
+                            : "Add optional style or workflow rules for Captain threads."}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setCaptainPromptDraft(
+                            settings.captainCustomInstructions,
+                          );
+                          setShowCaptainPromptModal(true);
+                        }}
+                      >
+                        Customize Prompt
+                      </Button>
+                    </div>
                   </div>
                 </div>
 
@@ -2542,6 +2635,88 @@ export default function SettingsModal({
           onClose={() => setShowRemoteBrowserExePicker(false)}
         />
       )}
+      {showCaptainPromptModal &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Customize Captain Prompt"
+            className="fixed inset-0 z-[65] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+            onClick={() => setShowCaptainPromptModal(false)}
+          >
+            <div
+              className="w-full max-w-lg rounded-xl border border-border bg-card text-foreground shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+                <div className="flex items-center gap-2">
+                  <Compass className="h-4 w-4 text-primary" />
+                  <h4 className="text-sm font-semibold">
+                    Customize Captain Instructions
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close Captain prompt dialog"
+                  onClick={() => setShowCaptainPromptModal(false)}
+                  className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="p-4 space-y-2">
+                <p className="text-xs text-muted-foreground">
+                  Optional guidance appended to your Captain workflow preferences
+                  (e.g., communication tone, preferred review criteria, or branch
+                  naming conventions).
+                </p>
+                <textarea
+                  aria-label="Captain custom instructions"
+                  rows={6}
+                  maxLength={8000}
+                  value={captainPromptDraft}
+                  onChange={(e) => setCaptainPromptDraft(e.target.value)}
+                  placeholder="Example: Keep updates to 3 bullets max. Always use feat/ branch prefixes for new workstreams."
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/50 resize-y"
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2 px-4 py-3 border-t border-border bg-card/60">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setCaptainPromptDraft("")}
+                >
+                  Reset to Default
+                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setShowCaptainPromptModal(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => {
+                      onUpdateSettings({
+                        captainCustomInstructions: captainPromptDraft.trim(),
+                      });
+                      setShowCaptainPromptModal(false);
+                    }}
+                  >
+                    Save Instructions
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

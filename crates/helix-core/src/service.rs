@@ -210,6 +210,7 @@ pub struct AcpSessionManager {
     pub provider_quota: Arc<crate::provider_quota::ProviderQuotaService>,
     pub pending_messages: Arc<crate::pending_messages::PendingMessageStore>,
     pub connector_manager: Arc<crate::connectors::ConnectorManager>,
+    pub captain_manager: Arc<crate::captain::CaptainManager>,
 }
 
 impl Default for AcpSessionManager {
@@ -268,6 +269,7 @@ impl Default for AcpSessionManager {
             provider_quota: Arc::new(crate::provider_quota::ProviderQuotaService::default()),
             pending_messages: Arc::new(crate::pending_messages::PendingMessageStore::default()),
             connector_manager: Arc::new(crate::connectors::ConnectorManager::default()),
+            captain_manager: Arc::new(crate::captain::CaptainManager::default()),
         }
     }
 }
@@ -1265,6 +1267,26 @@ pub async fn create_session_with_worker(
     agent_connection_id: Option<String>,
     worker_opts: Option<crate::worker::CreateSessionWorkerOptions>,
 ) -> Result<Session, String> {
+    create_session_with_worker_and_kind(
+        db,
+        project_id,
+        title,
+        agent_connection_id,
+        worker_opts,
+        None,
+    )
+    .await
+}
+
+pub async fn create_session_with_worker_and_kind(
+    db: &Db,
+    project_id: Option<String>,
+    title: String,
+    agent_connection_id: Option<String>,
+    worker_opts: Option<crate::worker::CreateSessionWorkerOptions>,
+    session_kind: Option<String>,
+) -> Result<Session, String> {
+    let normalized_kind = crate::models::normalize_session_kind(session_kind.as_deref())?;
     let worker_node_id = worker_opts
         .as_ref()
         .and_then(|o| o.worker_node_id.as_deref())
@@ -1365,7 +1387,7 @@ pub async fn create_session_with_worker(
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
     query(
-        "INSERT INTO sessions (id, project_id, title, agent_connection_id, acp_session_id, worker_node_id, remote_session_id, remote_working_dir, remote_sync_mode, remote_agent_connection_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO sessions (id, project_id, title, agent_connection_id, acp_session_id, worker_node_id, remote_session_id, remote_working_dir, remote_sync_mode, remote_agent_connection_id, session_kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&project_id)
@@ -1377,6 +1399,7 @@ pub async fn create_session_with_worker(
     .bind(&remote_working_dir)
     .bind(&remote_sync_mode)
     .bind(&remote_agent_connection_id)
+    .bind(&normalized_kind)
     .bind(&now)
     .bind(&now)
     .execute(db)
@@ -2242,11 +2265,64 @@ pub async fn list_messages_for_session(
     db: &Db,
     session_id: String,
 ) -> Result<Vec<Message>, String> {
-    query_as::<_, Message>("SELECT * FROM messages WHERE session_id = ? ORDER BY created_at ASC")
+    list_messages_for_session_with_options(db, session_id, false).await
+}
+
+pub async fn list_messages_for_session_with_options(
+    db: &Db,
+    session_id: String,
+    include_internal: bool,
+) -> Result<Vec<Message>, String> {
+    if include_internal {
+        query_as::<_, Message>(
+            "SELECT * FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
+        )
         .bind(&session_id)
         .fetch_all(db)
         .await
         .map_err(|e| e.to_string())
+    } else {
+        query_as::<_, Message>(
+            "SELECT * FROM messages WHERE session_id = ? AND visibility = 'visible' ORDER BY created_at ASC, rowid ASC",
+        )
+        .bind(&session_id)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())
+    }
+}
+
+pub async fn get_captain_live_state(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> Result<crate::captain::CaptainLiveState, String> {
+    let active_children =
+        crate::captain::count_active_captain_children(db, acp_manager, &session_id).await;
+    let mut state = acp_manager
+        .captain_manager
+        .get_live_state(&session_id, active_children);
+    if !matches!(
+        state.state,
+        crate::captain::CaptainState::Thinking | crate::captain::CaptainState::Delegating
+    ) {
+        if crate::captain::has_pending_visible_question(db, &session_id).await {
+            state.state = crate::captain::CaptainState::AwaitingUser;
+            state.summary = "Waiting for your reply".to_string();
+        } else if crate::captain::has_pending_child_permission(acp_manager, &session_id).await {
+            state.state = crate::captain::CaptainState::AwaitingUser;
+            state.summary = "Workstream awaiting your permission".to_string();
+        }
+    }
+    Ok(state)
+}
+
+pub async fn list_captain_workstreams(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> Result<Vec<crate::captain::CaptainWorkstreamSummary>, String> {
+    crate::captain::list_captain_workstreams(db, acp_manager, &session_id).await
 }
 
 pub async fn delete_message(
@@ -4767,6 +4843,17 @@ pub async fn respond_permission(
     option_id: Option<String>,
     scope: Option<String>,
 ) -> Result<(), String> {
+    respond_permission_with_sink(None, db, acp_manager, request_id, option_id, scope).await
+}
+
+pub async fn respond_permission_with_sink(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    request_id: String,
+    option_id: Option<String>,
+    scope: Option<String>,
+) -> Result<(), String> {
     if let Some(pending) = acp_manager
         .pending_permissions
         .lock()
@@ -4825,7 +4912,81 @@ pub async fn respond_permission(
                 _ => {}
             }
         }
+        let parent_sid = pending
+            .event_payload
+            .get("parentSessionId")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let child_title = pending
+            .event_payload
+            .get("childSessionTitle")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let child_branch = pending
+            .event_payload
+            .get("childWorktreeBranch")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let child_project = pending
+            .event_payload
+            .get("childProjectName")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let child_sid = pending.session_id.clone();
+        let child_pid = pending.project_id.clone();
+
         let _ = pending.tx.send(option_id);
+
+        if let Some(captain_id) = parent_sid {
+            if crate::captain::is_captain_session(db, &captain_id).await {
+                crate::captain::emit_captain_child_event(
+                    sink,
+                    crate::captain::CaptainChildEventPayload {
+                        captain_session_id: captain_id.clone(),
+                        child_session_id: child_sid,
+                        child_title: child_title.unwrap_or_else(|| "Workstream".to_string()),
+                        project_id: child_pid,
+                        project_name: child_project,
+                        worktree_branch: child_branch,
+                        event_kind: "permission_resolved".to_string(),
+                        summary: Some(if is_allow {
+                            "Approved".to_string()
+                        } else {
+                            "Denied".to_string()
+                        }),
+                        timestamp: Utc::now().to_rfc3339(),
+                    },
+                );
+                if !acp_manager.captain_manager.is_in_turn(&captain_id) {
+                    let active_children =
+                        crate::captain::count_active_captain_children(db, acp_manager, &captain_id)
+                            .await;
+                    let (next_state, summary) = if active_children == 1 {
+                        (
+                            crate::captain::CaptainState::WaitingOnChildren,
+                            "Monitoring 1 active workstream".to_string(),
+                        )
+                    } else if active_children > 1 {
+                        (
+                            crate::captain::CaptainState::WaitingOnChildren,
+                            format!("Monitoring {} active workstreams", active_children),
+                        )
+                    } else {
+                        (crate::captain::CaptainState::Idle, String::new())
+                    };
+                    let status = acp_manager.captain_manager.set_status(
+                        &captain_id,
+                        next_state,
+                        summary,
+                        active_children,
+                    );
+                    crate::captain::emit_captain_status(sink, status);
+                }
+            }
+        }
+
         let conn_mgr = Arc::clone(&acp_manager.connector_manager);
         let req_id_sync = request_id.clone();
         let scope_sync = scope.clone();
@@ -5054,10 +5215,27 @@ pub struct PersistedToolCall {
 }
 
 pub async fn persist_turn_tool_calls(db: &Db, session_id: &str, calls: &[PersistedToolCall]) {
+    persist_turn_tool_calls_with_visibility(
+        db,
+        session_id,
+        calls,
+        crate::models::MESSAGE_VISIBILITY_VISIBLE,
+    )
+    .await;
+}
+
+async fn persist_turn_tool_calls_with_visibility(
+    db: &Db,
+    session_id: &str,
+    calls: &[PersistedToolCall],
+    visibility: &str,
+) {
     for tc in calls {
         let capped = crate::storage::cap_persisted_tool_call(tc);
         if let Ok(json) = serde_json::to_string(&capped) {
-            let _ = create_message_internal(db, session_id, "tool", &json).await;
+            let _ =
+                create_message_with_visibility(db, session_id, "tool", &json, "[]", visibility, None)
+                    .await;
         }
     }
 }
@@ -5067,12 +5245,36 @@ pub async fn persist_turn_file_changes(
     session_id: &str,
     changes: Vec<FileChangeEntry>,
 ) {
+    persist_turn_file_changes_with_visibility(
+        db,
+        session_id,
+        changes,
+        crate::models::MESSAGE_VISIBILITY_VISIBLE,
+    )
+    .await;
+}
+
+async fn persist_turn_file_changes_with_visibility(
+    db: &Db,
+    session_id: &str,
+    changes: Vec<FileChangeEntry>,
+    visibility: &str,
+) {
     if changes.is_empty() {
         return;
     }
     let capped = crate::storage::cap_file_change_entries(changes);
     if let Ok(json) = serde_json::to_string(&capped) {
-        let _ = create_message_internal(db, session_id, "changes", &json).await;
+        let _ = create_message_with_visibility(
+            db,
+            session_id,
+            "changes",
+            &json,
+            "[]",
+            visibility,
+            None,
+        )
+        .await;
     }
 }
 
@@ -5262,9 +5464,33 @@ pub fn append_subagent_output(
 }
 
 pub async fn persist_turn_subagents(db: &Db, session_id: &str, subagents: &[PersistedSubagent]) {
+    persist_turn_subagents_with_visibility(
+        db,
+        session_id,
+        subagents,
+        crate::models::MESSAGE_VISIBILITY_VISIBLE,
+    )
+    .await;
+}
+
+async fn persist_turn_subagents_with_visibility(
+    db: &Db,
+    session_id: &str,
+    subagents: &[PersistedSubagent],
+    visibility: &str,
+) {
     for sub in subagents {
         if let Ok(json) = serde_json::to_string(sub) {
-            let _ = create_message_internal(db, session_id, "subagent", &json).await;
+            let _ = create_message_with_visibility(
+                db,
+                session_id,
+                "subagent",
+                &json,
+                "[]",
+                visibility,
+                None,
+            )
+            .await;
         }
     }
 }
@@ -5370,20 +5596,40 @@ pub fn append_compaction_summary_chunk(
     item
 }
 
-async fn persist_turn_compactions(db: &Db, session_id: &str, compactions: &[PersistedCompaction]) {
+async fn persist_turn_compactions_with_visibility(
+    db: &Db,
+    session_id: &str,
+    compactions: &[PersistedCompaction],
+    visibility: &str,
+) {
     for compaction in compactions {
         if let Ok(json) = serde_json::to_string(compaction) {
-            let _ = create_message_internal(db, session_id, "compaction", &json).await;
+            let _ = create_message_with_visibility(
+                db,
+                session_id,
+                "compaction",
+                &json,
+                "[]",
+                visibility,
+                None,
+            )
+            .await;
         }
     }
 }
 
-async fn persist_turn_plan(db: &Db, session_id: &str, entries: &[PlanEntry]) {
+async fn persist_turn_plan_with_visibility(
+    db: &Db,
+    session_id: &str,
+    entries: &[PlanEntry],
+    visibility: &str,
+) {
     if entries.is_empty() {
         return;
     }
     if let Ok(json) = serde_json::to_string(entries) {
-        let _ = create_message_internal(db, session_id, "plan", &json).await;
+        let _ = create_message_with_visibility(db, session_id, "plan", &json, "[]", visibility, None)
+            .await;
     }
 }
 
@@ -6085,9 +6331,10 @@ pub async fn switch_session_context(
     })
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct TurnCompletion {
     cancelled: bool,
+    final_content: String,
 }
 
 struct PendingDispatchGuard {
@@ -6205,7 +6452,7 @@ fn spawn_pending_message_drain_loop(
                 Some(msg.id.clone()),
             );
 
-            let outcome = send_prompt_inner(
+            let outcome = send_prompt_with_captain_policy(
                 sink.clone(),
                 &db,
                 &acp_manager,
@@ -6213,6 +6460,7 @@ fn spawn_pending_message_drain_loop(
                 prompt_text,
                 attachments_opt,
                 true,
+                crate::captain::CaptainTurnKind::UserInitiated,
             )
             .await;
 
@@ -6260,7 +6508,7 @@ fn handle_post_turn_pending_queue(
     session_id: String,
     outcome: &Result<TurnCompletion, String>,
 ) {
-    let turn_succeeded = matches!(outcome, Ok(TurnCompletion { cancelled: false }));
+    let turn_succeeded = matches!(outcome, Ok(TurnCompletion { cancelled: false, .. }));
     let (next_msg, next_state, changed) =
         acp_manager
             .pending_messages
@@ -6455,7 +6703,7 @@ pub async fn send_prompt(
     content: String,
     attachments: Option<Vec<PromptAttachment>>,
 ) -> Result<(), String> {
-    let outcome = send_prompt_inner(
+    let outcome = send_prompt_with_captain_policy(
         sink.clone(),
         db,
         acp_manager,
@@ -6463,6 +6711,7 @@ pub async fn send_prompt(
         content,
         attachments,
         true,
+        crate::captain::CaptainTurnKind::UserInitiated,
     )
     .await;
 
@@ -6477,6 +6726,190 @@ pub async fn send_prompt(
     outcome.map(|_| ())
 }
 
+/// Sends a Captain turn (user-initiated, autonomous wakeup, or auto-nudge) with
+/// two-tier fallback enforcement on user-initiated turns and strict silence on wakeups.
+pub async fn send_captain_turn(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: String,
+    content: String,
+    attachments: Option<Vec<PromptAttachment>>,
+    turn_kind: crate::captain::CaptainTurnKind,
+) -> Result<(), String> {
+    send_prompt_with_captain_policy(
+        sink,
+        db,
+        acp_manager,
+        session_id,
+        content,
+        attachments,
+        true,
+        turn_kind,
+    )
+    .await
+    .map(|_| ())
+}
+
+async fn finalize_captain_status(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: &str,
+) {
+    let active_children =
+        crate::captain::count_active_captain_children(db, acp_manager, session_id).await;
+    let has_question = crate::captain::has_pending_visible_question(db, session_id).await;
+    let has_child_perm =
+        crate::captain::has_pending_child_permission(acp_manager, session_id).await;
+    let (next_state, summary) = if has_question {
+        (
+            crate::captain::CaptainState::AwaitingUser,
+            "Waiting for your reply".to_string(),
+        )
+    } else if has_child_perm {
+        (
+            crate::captain::CaptainState::AwaitingUser,
+            "Workstream awaiting your permission".to_string(),
+        )
+    } else if active_children == 1 {
+        (
+            crate::captain::CaptainState::WaitingOnChildren,
+            "Monitoring 1 active workstream".to_string(),
+        )
+    } else if active_children > 1 {
+        (
+            crate::captain::CaptainState::WaitingOnChildren,
+            format!("Monitoring {} active workstreams", active_children),
+        )
+    } else {
+        (crate::captain::CaptainState::Idle, String::new())
+    };
+    let status = acp_manager
+        .captain_manager
+        .end_turn(session_id, next_state, summary, active_children);
+    crate::captain::emit_captain_status(sink, status);
+    acp_manager.captain_manager.flush_deferred_wakeups_if_any(
+        db.clone(),
+        Arc::downgrade(acp_manager),
+        sink.cloned(),
+        session_id,
+    );
+}
+
+async fn send_prompt_with_captain_policy(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: String,
+    content: String,
+    attachments: Option<Vec<PromptAttachment>>,
+    allow_remote_routing: bool,
+    turn_kind: crate::captain::CaptainTurnKind,
+) -> Result<TurnCompletion, String> {
+    let is_captain = crate::captain::is_captain_session(db, &session_id).await;
+    let captain_kind_opt = if is_captain { Some(turn_kind) } else { None };
+
+    let outcome = send_prompt_inner(
+        sink.clone(),
+        db,
+        acp_manager,
+        session_id.clone(),
+        content,
+        attachments,
+        allow_remote_routing,
+        captain_kind_opt,
+    )
+    .await;
+
+    if !is_captain {
+        return outcome;
+    }
+
+    let completion = match outcome {
+        Ok(c) => c,
+        Err(err) => {
+            finalize_captain_status(sink.as_ref(), db, acp_manager, &session_id).await;
+            return Err(err);
+        }
+    };
+
+    // Two-tier fallback policy:
+    // - User-initiated turns without a comms tool call: nudge ONCE, then fall back to visible text.
+    // - Autonomous wakeups: NEVER nudge and NEVER surface plain text.
+    if turn_kind == crate::captain::CaptainTurnKind::UserInitiated
+        && !completion.cancelled
+        && !acp_manager.captain_manager.comms_tool_called(&session_id)
+    {
+        let nudge_prompt = crate::captain::build_captain_nudge_prompt();
+        let nudge_res = send_prompt_inner(
+            sink.clone(),
+            db,
+            acp_manager,
+            session_id.clone(),
+            nudge_prompt,
+            None,
+            allow_remote_routing,
+            Some(crate::captain::CaptainTurnKind::AutoNudge),
+        )
+        .await;
+
+        let nudge_text = nudge_res
+            .as_ref()
+            .ok()
+            .map(|c| c.final_content.clone())
+            .unwrap_or_default();
+
+        if !acp_manager.captain_manager.comms_tool_called(&session_id) {
+            let fallback_text = if !nudge_text.trim().is_empty() {
+                Some(nudge_text.trim().to_string())
+            } else if !completion.final_content.trim().is_empty() {
+                Some(completion.final_content.trim().to_string())
+            } else {
+                None
+            };
+
+            if let Some(text) = fallback_text {
+                let meta = serde_json::json!({
+                    "captainMessageKind": "fallback",
+                    "turnKind": "nudge",
+                })
+                .to_string();
+                if let Ok(msg) = create_message_with_visibility(
+                    db,
+                    &session_id,
+                    "assistant",
+                    &text,
+                    "[]",
+                    crate::models::MESSAGE_VISIBILITY_VISIBLE,
+                    Some(&meta),
+                )
+                .await
+                {
+                    crate::captain::emit_captain_message(sink.as_ref(), &session_id, msg);
+                    crate::captain::emit_captain_trace(
+                        sink.as_ref(),
+                        &acp_manager.captain_manager,
+                        crate::captain::CaptainInternalTraceEvent {
+                            session_id: session_id.clone(),
+                            turn_id: Uuid::new_v4().to_string(),
+                            turn_kind: crate::captain::CaptainTurnKind::AutoNudge,
+                            trace_type: "fallback".to_string(),
+                            summary: "Surfaced fallback text after nudge without comms tool call"
+                                .to_string(),
+                            payload: serde_json::json!({ "length": text.len() }),
+                            timestamp: Utc::now().to_rfc3339(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    finalize_captain_status(sink.as_ref(), db, acp_manager, &session_id).await;
+    Ok(completion)
+}
+
 /// Sends a prompt directly through the local ACP session, bypassing remote-bound
 /// worker routing (used by local Teamwork coordinator planner/synthesis phases when
 /// falling back to local orchestration for container/ephemeral worker sessions).
@@ -6488,7 +6921,7 @@ pub async fn send_local_prompt(
     content: String,
     attachments: Option<Vec<PromptAttachment>>,
 ) -> Result<(), String> {
-    send_prompt_inner(
+    send_prompt_with_captain_policy(
         sink,
         db,
         acp_manager,
@@ -6496,6 +6929,7 @@ pub async fn send_local_prompt(
         content,
         attachments,
         false,
+        crate::captain::CaptainTurnKind::UserInitiated,
     )
     .await
     .map(|_| ())
@@ -6509,6 +6943,7 @@ async fn send_prompt_inner(
     content: String,
     attachments: Option<Vec<PromptAttachment>>,
     allow_remote_routing: bool,
+    captain_turn_kind: Option<crate::captain::CaptainTurnKind>,
 ) -> Result<TurnCompletion, String> {
     let prompt_lock = {
         let mut locks = acp_manager.session_prompt_locks.lock().await;
@@ -6537,7 +6972,65 @@ async fn send_prompt_inner(
             attachments,
         )
         .await?;
-        return Ok(TurnCompletion { cancelled });
+        return Ok(TurnCompletion {
+            cancelled,
+            final_content: String::new(),
+        });
+    }
+    let is_captain = session
+        .session_kind
+        .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN);
+    let effective_captain_turn_kind = if is_captain {
+        Some(captain_turn_kind.unwrap_or(crate::captain::CaptainTurnKind::UserInitiated))
+    } else {
+        None
+    };
+    let turn_visibility = if is_captain {
+        crate::models::MESSAGE_VISIBILITY_INTERNAL
+    } else {
+        crate::models::MESSAGE_VISIBILITY_VISIBLE
+    };
+    let captain_turn_id = Uuid::new_v4().to_string();
+    if let Some(turn_kind) = effective_captain_turn_kind {
+        let active_children =
+            crate::captain::count_active_captain_children(db, acp_manager, &session_id).await;
+        let status = acp_manager.captain_manager.begin_turn(
+            &session_id,
+            captain_turn_id.clone(),
+            turn_kind,
+            active_children,
+        );
+        crate::captain::emit_captain_status(sink.as_ref(), status);
+        if matches!(
+            turn_kind,
+            crate::captain::CaptainTurnKind::AutonomousWakeup
+                | crate::captain::CaptainTurnKind::AutoNudge
+        ) {
+            let meta = serde_json::json!({ "turnKind": turn_kind.as_str() }).to_string();
+            let _ = create_message_with_visibility(
+                db,
+                &session_id,
+                "system",
+                &content,
+                "[]",
+                crate::models::MESSAGE_VISIBILITY_INTERNAL,
+                Some(&meta),
+            )
+            .await;
+            crate::captain::emit_captain_trace(
+                sink.as_ref(),
+                &acp_manager.captain_manager,
+                crate::captain::CaptainInternalTraceEvent {
+                    session_id: session_id.clone(),
+                    turn_id: captain_turn_id.clone(),
+                    turn_kind,
+                    trace_type: turn_kind.as_str().to_string(),
+                    summary: content.chars().take(160).collect(),
+                    payload: serde_json::json!({ "content": content }),
+                    timestamp: Utc::now().to_rfc3339(),
+                },
+            );
+        }
     }
     if let Some(ref s) = sink {
         if let Some(ref srv) = *acp_manager.app_control_mcp.lock().await {
@@ -6783,6 +7276,12 @@ async fn send_prompt_inner(
         String::new()
     };
 
+    let captain_system_context = if is_captain && needs_initial_context {
+        crate::captain::build_captain_system_prompt(&session, project_opt.as_ref())
+    } else {
+        String::new()
+    };
+
     let full_content = if is_slash {
         if let Some(activated) = activated_body {
             if needs_initial_context {
@@ -6819,7 +7318,8 @@ async fn send_prompt_inner(
                     String::new()
                 };
                 format!(
-                    "{}{}{}{}{}{}",
+                    "{}{}{}{}{}{}{}",
+                    captain_system_context,
                     terminal_context,
                     proj_context,
                     skills_catalog_context,
@@ -6869,7 +7369,8 @@ async fn send_prompt_inner(
             String::new()
         };
         format!(
-            "{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}",
+            captain_system_context,
             terminal_context,
             proj_context,
             skills_catalog_context,
@@ -6921,6 +7422,9 @@ async fn send_prompt_inner(
     let sink_cb = sink.clone();
     let session_id_cb = session_id.clone();
     let console_logs_cb = acp_manager.session_console_logs.clone();
+    let captain_manager_cb = acp_manager.captain_manager.clone();
+    let captain_turn_id_cb = captain_turn_id.clone();
+    let captain_turn_kind_cb = effective_captain_turn_kind;
 
     let sink_log = sink.clone();
     let session_id_log = session_id.clone();
@@ -7200,6 +7704,28 @@ async fn send_prompt_inner(
                         obj.insert("taskKey".to_string(), Value::String(task_key));
                         obj.insert("workerRole".to_string(), Value::String(role));
                     }
+                } else if let Some(meta) = crate::captain::enrich_child_permission_payload(
+                    &db_pool,
+                    &session_id_perm,
+                    &mut event_payload,
+                )
+                .await
+                {
+                    parent_session_id_for_wake = Some(meta.captain_session_id.clone());
+                    crate::captain::emit_captain_child_event(
+                        sink_perm.as_ref(),
+                        crate::captain::CaptainChildEventPayload {
+                            captain_session_id: meta.captain_session_id,
+                            child_session_id: meta.child_session_id,
+                            child_title: meta.child_title,
+                            project_id: meta.project_id,
+                            project_name: meta.project_name,
+                            worktree_branch: meta.worktree_branch,
+                            event_kind: "permission_requested".to_string(),
+                            summary: Some(title.clone()),
+                            timestamp: Utc::now().to_rfc3339(),
+                        },
+                    );
                 }
 
                 pending_perms.lock().await.insert(
@@ -7707,14 +8233,30 @@ async fn send_prompt_inner(
                         if let Ok(mut buf) = assistant_content_cb.lock() {
                             buf.push_str(&delta);
                         }
-                        emit_event(
-                            sink_cb.as_ref(),
-                            "prompt-update",
-                            PromptUpdateEvent {
-                                session_id: session_id_cb.clone(),
-                                update: PromptUpdate::Delta { delta },
-                            },
-                        );
+                        if let Some(turn_kind) = captain_turn_kind_cb {
+                            crate::captain::emit_captain_trace(
+                                sink_cb.as_ref(),
+                                &captain_manager_cb,
+                                crate::captain::CaptainInternalTraceEvent {
+                                    session_id: session_id_cb.clone(),
+                                    turn_id: captain_turn_id_cb.clone(),
+                                    turn_kind,
+                                    trace_type: "text_delta".to_string(),
+                                    summary: delta.chars().take(120).collect(),
+                                    payload: serde_json::json!({ "delta": delta }),
+                                    timestamp: Utc::now().to_rfc3339(),
+                                },
+                            );
+                        } else {
+                            emit_event(
+                                sink_cb.as_ref(),
+                                "prompt-update",
+                                PromptUpdateEvent {
+                                    session_id: session_id_cb.clone(),
+                                    update: PromptUpdate::Delta { delta },
+                                },
+                            );
+                        }
                     }
                 }
                 SessionUpdate::UserTextDelta { .. } => {}
@@ -7726,16 +8268,32 @@ async fn send_prompt_inner(
                         if let Ok(mut thought_buf) = streaming_thought_cb.lock() {
                             thought_buf.push_str(&delta);
                         }
-                        emit_event(
-                            sink_cb.as_ref(),
-                            "prompt-update",
-                            PromptUpdateEvent {
-                                session_id: session_id_cb.clone(),
-                                update: PromptUpdate::ThoughtDelta {
-                                    delta: delta.clone(),
+                        if let Some(turn_kind) = captain_turn_kind_cb {
+                            crate::captain::emit_captain_trace(
+                                sink_cb.as_ref(),
+                                &captain_manager_cb,
+                                crate::captain::CaptainInternalTraceEvent {
+                                    session_id: session_id_cb.clone(),
+                                    turn_id: captain_turn_id_cb.clone(),
+                                    turn_kind,
+                                    trace_type: "thought_delta".to_string(),
+                                    summary: delta.chars().take(120).collect(),
+                                    payload: serde_json::json!({ "delta": delta }),
+                                    timestamp: Utc::now().to_rfc3339(),
                                 },
-                            },
-                        );
+                            );
+                        } else {
+                            emit_event(
+                                sink_cb.as_ref(),
+                                "prompt-update",
+                                PromptUpdateEvent {
+                                    session_id: session_id_cb.clone(),
+                                    update: PromptUpdate::ThoughtDelta {
+                                        delta: delta.clone(),
+                                    },
+                                },
+                            );
+                        }
                         emit_console(
                             sink_cb.as_ref(),
                             Some(&console_logs_cb),
@@ -7924,22 +8482,59 @@ async fn send_prompt_inner(
                             format!("{} ({})", title, effective_status),
                         );
                     }
-                    emit_event(
-                        sink_cb.as_ref(),
-                        "prompt-update",
-                        PromptUpdateEvent {
-                            session_id: session_id_cb.clone(),
-                            update: PromptUpdate::ToolCall {
-                                tool_call_id,
-                                title,
-                                name,
-                                status: effective_status,
-                                kind,
-                                command,
-                                output,
+                    if let Some(turn_kind) = captain_turn_kind_cb {
+                        let tool_label = name.as_deref().unwrap_or(&title);
+                        if tool_label.contains("app_create_session")
+                            || tool_label.contains("app_send_prompt")
+                        {
+                            let live = captain_manager_cb.get_live_state(&session_id_cb, 0);
+                            let st = captain_manager_cb.set_status(
+                                &session_id_cb,
+                                crate::captain::CaptainState::Delegating,
+                                "Delegating workstreams…".to_string(),
+                                live.active_child_count,
+                            );
+                            crate::captain::emit_captain_status(sink_cb.as_ref(), st);
+                        }
+                        crate::captain::emit_captain_trace(
+                            sink_cb.as_ref(),
+                            &captain_manager_cb,
+                            crate::captain::CaptainInternalTraceEvent {
+                                session_id: session_id_cb.clone(),
+                                turn_id: captain_turn_id_cb.clone(),
+                                turn_kind,
+                                trace_type: "tool_call".to_string(),
+                                summary: format!("{} ({})", tool_label, effective_status),
+                                payload: serde_json::json!({
+                                    "toolCallId": tool_call_id,
+                                    "title": title,
+                                    "name": name,
+                                    "status": effective_status,
+                                    "kind": kind,
+                                    "command": command,
+                                    "output": output,
+                                }),
+                                timestamp: Utc::now().to_rfc3339(),
                             },
-                        },
-                    );
+                        );
+                    } else {
+                        emit_event(
+                            sink_cb.as_ref(),
+                            "prompt-update",
+                            PromptUpdateEvent {
+                                session_id: session_id_cb.clone(),
+                                update: PromptUpdate::ToolCall {
+                                    tool_call_id,
+                                    title,
+                                    name,
+                                    status: effective_status,
+                                    kind,
+                                    command,
+                                    output,
+                                },
+                            },
+                        );
+                    }
                 }
                 SessionUpdate::Usage { usage } => {
                     if let Ok(mut tr) = metric_tracker_cb.lock() {
@@ -8036,14 +8631,30 @@ async fn send_prompt_inner(
                     if let Ok(mut guard) = turn_plan_cb.lock() {
                         *guard = entries.clone();
                     }
-                    emit_event(
-                        sink_cb.as_ref(),
-                        "prompt-update",
-                        PromptUpdateEvent {
-                            session_id: session_id_cb.clone(),
-                            update: PromptUpdate::Plan { entries },
-                        },
-                    );
+                    if let Some(turn_kind) = captain_turn_kind_cb {
+                        crate::captain::emit_captain_trace(
+                            sink_cb.as_ref(),
+                            &captain_manager_cb,
+                            crate::captain::CaptainInternalTraceEvent {
+                                session_id: session_id_cb.clone(),
+                                turn_id: captain_turn_id_cb.clone(),
+                                turn_kind,
+                                trace_type: "plan".to_string(),
+                                summary: format!("Updated plan ({} entries)", entries.len()),
+                                payload: serde_json::json!({ "entries": entries }),
+                                timestamp: Utc::now().to_rfc3339(),
+                            },
+                        );
+                    } else {
+                        emit_event(
+                            sink_cb.as_ref(),
+                            "prompt-update",
+                            PromptUpdateEvent {
+                                session_id: session_id_cb.clone(),
+                                update: PromptUpdate::Plan { entries },
+                            },
+                        );
+                    }
                 }
                 SessionUpdate::SubagentUpdate {
                     session_id,
@@ -8093,14 +8704,37 @@ async fn send_prompt_inner(
                         None
                     };
                     if let Some(subagent) = subagent {
-                        emit_event(
-                            sink_cb.as_ref(),
-                            "prompt-update",
-                            PromptUpdateEvent {
-                                session_id: session_id_cb.clone(),
-                                update: PromptUpdate::SubagentUpdate { subagent },
-                            },
-                        );
+                        if let Some(turn_kind) = captain_turn_kind_cb {
+                            crate::captain::emit_captain_trace(
+                                sink_cb.as_ref(),
+                                &captain_manager_cb,
+                                crate::captain::CaptainInternalTraceEvent {
+                                    session_id: session_id_cb.clone(),
+                                    turn_id: captain_turn_id_cb.clone(),
+                                    turn_kind,
+                                    trace_type: "subagent".to_string(),
+                                    summary: format!(
+                                        "Subagent {} ({})",
+                                        subagent
+                                            .title
+                                            .as_deref()
+                                            .unwrap_or(&subagent.session_id),
+                                        subagent.status
+                                    ),
+                                    payload: serde_json::to_value(&subagent).unwrap_or(Value::Null),
+                                    timestamp: Utc::now().to_rfc3339(),
+                                },
+                            );
+                        } else {
+                            emit_event(
+                                sink_cb.as_ref(),
+                                "prompt-update",
+                                PromptUpdateEvent {
+                                    session_id: session_id_cb.clone(),
+                                    update: PromptUpdate::SubagentUpdate { subagent },
+                                },
+                            );
+                        }
                     }
                 }
                 SessionUpdate::Unknown { kind, .. } => {
@@ -8122,14 +8756,30 @@ async fn send_prompt_inner(
                         None,
                         message.clone(),
                     );
-                    emit_event(
-                        sink_cb.as_ref(),
-                        "prompt-update",
-                        PromptUpdateEvent {
-                            session_id: session_id_cb.clone(),
-                            update: PromptUpdate::Error { message },
-                        },
-                    );
+                    if let Some(turn_kind) = captain_turn_kind_cb {
+                        crate::captain::emit_captain_trace(
+                            sink_cb.as_ref(),
+                            &captain_manager_cb,
+                            crate::captain::CaptainInternalTraceEvent {
+                                session_id: session_id_cb.clone(),
+                                turn_id: captain_turn_id_cb.clone(),
+                                turn_kind,
+                                trace_type: "error".to_string(),
+                                summary: message.chars().take(160).collect(),
+                                payload: serde_json::json!({ "message": message }),
+                                timestamp: Utc::now().to_rfc3339(),
+                            },
+                        );
+                    } else {
+                        emit_event(
+                            sink_cb.as_ref(),
+                            "prompt-update",
+                            PromptUpdateEvent {
+                                session_id: session_id_cb.clone(),
+                                update: PromptUpdate::Error { message },
+                            },
+                        );
+                    }
                 }
                 _ => {}
                 }
@@ -8170,35 +8820,60 @@ async fn send_prompt_inner(
                 .map(|g| g.clone())
                 .unwrap_or_default();
             finalize_turn_tool_calls(&mut recorded_calls, "failed");
-            persist_turn_tool_calls(db, &session_id, &recorded_calls).await;
+            persist_turn_tool_calls_with_visibility(db, &session_id, &recorded_calls, turn_visibility)
+                .await;
             let recorded_plan = turn_plan
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_default();
-            persist_turn_plan(db, &session_id, &recorded_plan).await;
+            persist_turn_plan_with_visibility(db, &session_id, &recorded_plan, turn_visibility)
+                .await;
             let mut recorded_subagents = turn_subagents
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_default();
             let finalized_subagents =
                 finalize_turn_subagents(&mut recorded_subagents, "failed", Some(&err_msg));
-            for subagent in finalized_subagents {
-                emit_event(
-                    sink.as_ref(),
-                    "prompt-update",
-                    PromptUpdateEvent {
-                        session_id: session_id.clone(),
-                        update: PromptUpdate::SubagentUpdate { subagent },
-                    },
-                );
+            if !is_captain {
+                for subagent in finalized_subagents {
+                    emit_event(
+                        sink.as_ref(),
+                        "prompt-update",
+                        PromptUpdateEvent {
+                            session_id: session_id.clone(),
+                            update: PromptUpdate::SubagentUpdate { subagent },
+                        },
+                    );
+                }
             }
-            persist_turn_subagents(db, &session_id, &recorded_subagents).await;
+            persist_turn_subagents_with_visibility(
+                db,
+                &session_id,
+                &recorded_subagents,
+                turn_visibility,
+            )
+            .await;
             let recorded_compactions = turn_compactions
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_default();
-            persist_turn_compactions(db, &session_id, &recorded_compactions).await;
-            let _ = create_message_internal(db, &session_id, "error", &err_msg).await;
+            persist_turn_compactions_with_visibility(
+                db,
+                &session_id,
+                &recorded_compactions,
+                turn_visibility,
+            )
+            .await;
+            let _ = create_message_with_visibility(
+                db,
+                &session_id,
+                "error",
+                &err_msg,
+                "[]",
+                turn_visibility,
+                None,
+            )
+            .await;
             if let Some(stale) = acp_manager.sessions.lock().await.remove(&session_id) {
                 let _ = stale.client.close().await;
             }
@@ -8289,14 +8964,16 @@ async fn send_prompt_inner(
     if final_content.is_empty() {
         if let Some(c) = prompt_result.content.filter(|s| !s.is_empty()) {
             final_content = c.clone();
-            emit_event(
-                sink.as_ref(),
-                "prompt-update",
-                PromptUpdateEvent {
-                    session_id: session_id.clone(),
-                    update: PromptUpdate::Delta { delta: c },
-                },
-            );
+            if !is_captain {
+                emit_event(
+                    sink.as_ref(),
+                    "prompt-update",
+                    PromptUpdateEvent {
+                        session_id: session_id.clone(),
+                        update: PromptUpdate::Delta { delta: c },
+                    },
+                );
+            }
         }
     }
 
@@ -8316,7 +8993,7 @@ async fn send_prompt_inner(
         format!("Turn finished (stopReason: {})", stop_reason),
     );
 
-    if final_content.is_empty() && !compacted_this_turn && !was_cancelled {
+    if !is_captain && final_content.is_empty() && !compacted_this_turn && !was_cancelled {
         emit_event(
             sink.as_ref(),
             "prompt-update",
@@ -8492,10 +9169,12 @@ async fn send_prompt_inner(
         .map(|g| g.clone())
         .unwrap_or_default();
     finalize_turn_tool_calls(&mut recorded_calls, turn_terminal_status);
-    persist_turn_tool_calls(db, &session_id, &recorded_calls).await;
-    if recorded_calls
-        .iter()
-        .any(|c| is_ask_question_tool_call(c) && is_non_terminal_tool_or_subagent_status(&c.status))
+    persist_turn_tool_calls_with_visibility(db, &session_id, &recorded_calls, turn_visibility)
+        .await;
+    if !is_captain
+        && recorded_calls
+            .iter()
+            .any(|c| is_ask_question_tool_call(c) && is_non_terminal_tool_or_subagent_status(&c.status))
     {
         let project_id: Option<String> = sqlx::query_scalar::<_, Option<String>>(
             "SELECT project_id FROM sessions WHERE id = ?",
@@ -8521,32 +9200,77 @@ async fn send_prompt_inner(
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
-    persist_turn_plan(db, &session_id, &recorded_plan).await;
+    persist_turn_plan_with_visibility(db, &session_id, &recorded_plan, turn_visibility).await;
     let mut recorded_subagents = turn_subagents
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
     let finalized_subagents =
         finalize_turn_subagents(&mut recorded_subagents, turn_terminal_status, None);
-    for subagent in finalized_subagents {
-        emit_event(
-            sink.as_ref(),
-            "prompt-update",
-            PromptUpdateEvent {
-                session_id: session_id.clone(),
-                update: PromptUpdate::SubagentUpdate { subagent },
-            },
-        );
+    if !is_captain {
+        for subagent in finalized_subagents {
+            emit_event(
+                sink.as_ref(),
+                "prompt-update",
+                PromptUpdateEvent {
+                    session_id: session_id.clone(),
+                    update: PromptUpdate::SubagentUpdate { subagent },
+                },
+            );
+        }
     }
-    persist_turn_subagents(db, &session_id, &recorded_subagents).await;
+    persist_turn_subagents_with_visibility(db, &session_id, &recorded_subagents, turn_visibility)
+        .await;
     let recorded_compactions = turn_compactions
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
-    persist_turn_compactions(db, &session_id, &recorded_compactions).await;
+    persist_turn_compactions_with_visibility(
+        db,
+        &session_id,
+        &recorded_compactions,
+        turn_visibility,
+    )
+    .await;
+
+    if is_captain {
+        let thought_text = streaming_thought
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        if !thought_text.trim().is_empty() {
+            let meta = effective_captain_turn_kind
+                .map(|tk| serde_json::json!({ "turnKind": tk.as_str() }).to_string());
+            let _ = create_message_with_visibility(
+                db,
+                &session_id,
+                "thought",
+                &thought_text,
+                "[]",
+                crate::models::MESSAGE_VISIBILITY_INTERNAL,
+                meta.as_deref(),
+            )
+            .await;
+        }
+    }
 
     if !final_content.is_empty() {
-        create_message_internal(db, &session_id, "assistant", &final_content).await?;
+        let turn_meta = if is_captain {
+            effective_captain_turn_kind
+                .map(|tk| serde_json::json!({ "turnKind": tk.as_str() }).to_string())
+        } else {
+            None
+        };
+        create_message_with_visibility(
+            db,
+            &session_id,
+            "assistant",
+            &final_content,
+            "[]",
+            turn_visibility,
+            turn_meta.as_deref(),
+        )
+        .await?;
         let should_try_auto_retain = mem_cfg.auto_retain
             && helix_memory_active
             && !is_slash
@@ -8634,7 +9358,8 @@ async fn send_prompt_inner(
             .unwrap_or(TurnFileChangeScope::FullWorkspace);
         if scope != TurnFileChangeScope::None {
             let changes = compute_turn_file_changes_scoped(snapshot, &scope);
-            persist_turn_file_changes(db, &session_id, changes).await;
+            persist_turn_file_changes_with_visibility(db, &session_id, changes, turn_visibility)
+                .await;
         }
     }
 
@@ -8682,6 +9407,7 @@ async fn send_prompt_inner(
 
     Ok(TurnCompletion {
         cancelled: was_cancelled,
+        final_content,
     })
 }
 
@@ -9125,6 +9851,27 @@ async fn create_message_internal_with_attachments(
     content: &str,
     attachments: &str,
 ) -> Result<Message, String> {
+    create_message_with_visibility(
+        db,
+        session_id,
+        role,
+        content,
+        attachments,
+        crate::models::MESSAGE_VISIBILITY_VISIBLE,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn create_message_with_visibility(
+    db: &Db,
+    session_id: &str,
+    role: &str,
+    content: &str,
+    attachments: &str,
+    visibility: &str,
+    metadata_json: Option<&str>,
+) -> Result<Message, String> {
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
     query("UPDATE sessions SET updated_at = ? WHERE id = ?")
@@ -9133,17 +9880,19 @@ async fn create_message_internal_with_attachments(
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
-    query("INSERT INTO messages (id, session_id, role, content, attachments, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+    query("INSERT INTO messages (id, session_id, role, content, attachments, visibility, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
         .bind(&id)
         .bind(session_id)
         .bind(role)
         .bind(content)
         .bind(attachments)
+        .bind(visibility)
+        .bind(metadata_json)
         .bind(&now)
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
-    if role == "user" {
+    if role == "user" && visibility == crate::models::MESSAGE_VISIBILITY_VISIBLE {
         mark_pending_ask_question_messages_completed(db, session_id).await;
     }
     query_as::<_, Message>("SELECT * FROM messages WHERE id = ?")
@@ -15823,7 +16572,8 @@ pub async fn resolve_app_control_mcp_descriptor(
 ) -> Option<Value> {
     let app_ctrl_cfg = crate::app_control::load_app_control_config(db).await;
     let is_dispatcher = crate::connectors::is_dispatcher_session(db, session_id).await;
-    if !app_ctrl_cfg.enabled && !is_dispatcher {
+    let is_captain = crate::captain::is_captain_session(db, session_id).await;
+    if !app_ctrl_cfg.enabled && !is_dispatcher && !is_captain {
         return None;
     }
 

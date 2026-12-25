@@ -1,0 +1,1597 @@
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex as StdMutex, Weak};
+use std::time::Duration;
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use tokio::sync::{broadcast, Mutex as TokioMutex};
+use tokio::task::JoinHandle;
+use uuid::Uuid;
+
+use crate::app_control::AppControlError;
+use crate::db::Db;
+use crate::events::EventSink;
+use crate::models::{Message, Project, Session, MESSAGE_VISIBILITY_VISIBLE, SESSION_KIND_CAPTAIN};
+use crate::service::AcpSessionManager;
+
+pub const CAPTAIN_TOOL_NAMES: &[&str] = &["captain_post_message", "captain_ask_user"];
+pub const DEFAULT_WAKEUP_DEBOUNCE_MS: u64 = 3000;
+pub const DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS: usize = 10;
+pub const MAX_RECENT_TRACES_PER_SESSION: usize = 500;
+
+pub fn is_captain_tool(name: &str) -> bool {
+    CAPTAIN_TOOL_NAMES.contains(&name)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptainTurnKind {
+    #[serde(rename = "user")]
+    UserInitiated,
+    #[serde(rename = "wakeup")]
+    AutonomousWakeup,
+    #[serde(rename = "nudge")]
+    AutoNudge,
+}
+
+impl CaptainTurnKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CaptainTurnKind::UserInitiated => "user",
+            CaptainTurnKind::AutonomousWakeup => "wakeup",
+            CaptainTurnKind::AutoNudge => "nudge",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptainState {
+    Idle,
+    Thinking,
+    Delegating,
+    WaitingOnChildren,
+    AwaitingUser,
+}
+
+impl CaptainState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CaptainState::Idle => "idle",
+            CaptainState::Thinking => "thinking",
+            CaptainState::Delegating => "delegating",
+            CaptainState::WaitingOnChildren => "waiting_on_children",
+            CaptainState::AwaitingUser => "awaiting_user",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptainMessageEvent {
+    pub session_id: String,
+    pub message: Message,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptainStatusEvent {
+    pub session_id: String,
+    pub state: CaptainState,
+    pub summary: String,
+    pub active_child_count: usize,
+    pub active_turn_kind: Option<CaptainTurnKind>,
+    pub consecutive_wakeups: usize,
+    pub loop_guard_paused: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptainInternalTraceEvent {
+    pub session_id: String,
+    pub turn_id: String,
+    pub turn_kind: CaptainTurnKind,
+    pub trace_type: String,
+    pub summary: String,
+    pub payload: Value,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptainChildEventPayload {
+    pub captain_session_id: String,
+    pub child_session_id: String,
+    pub child_title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
+    pub event_kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptainWorkstreamSummary {
+    pub session_id: String,
+    pub title: String,
+    pub project_id: Option<String>,
+    pub project_name: Option<String>,
+    pub agent_connection_id: Option<String>,
+    pub worktree_path: Option<String>,
+    pub worktree_branch: Option<String>,
+    pub is_running: bool,
+    pub has_pending_permission: bool,
+    pub has_pending_question: bool,
+    pub last_message_preview: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptainLiveState {
+    pub session_id: String,
+    pub state: CaptainState,
+    pub summary: String,
+    pub active_child_count: usize,
+    pub active_turn_kind: Option<CaptainTurnKind>,
+    pub consecutive_wakeups: usize,
+    pub loop_guard_paused: bool,
+    pub recent_traces: Vec<CaptainInternalTraceEvent>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone)]
+struct CaptainSessionRuntime {
+    active_turn_id: Option<String>,
+    active_turn_kind: Option<CaptainTurnKind>,
+    comms_tool_called: bool,
+    state: CaptainState,
+    summary: String,
+    active_child_count: usize,
+    consecutive_autonomous_wakeups: usize,
+    loop_guard_paused: bool,
+    recent_traces: VecDeque<CaptainInternalTraceEvent>,
+    updated_at: String,
+}
+
+impl Default for CaptainSessionRuntime {
+    fn default() -> Self {
+        Self {
+            active_turn_id: None,
+            active_turn_kind: None,
+            comms_tool_called: false,
+            state: CaptainState::Idle,
+            summary: String::new(),
+            active_child_count: 0,
+            consecutive_autonomous_wakeups: 0,
+            loop_guard_paused: false,
+            recent_traces: VecDeque::new(),
+            updated_at: Utc::now().to_rfc3339(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptainChildEventKind {
+    TurnCompleted,
+    Error,
+    PermissionRequested,
+    QuestionAsked,
+    Cancelled,
+}
+
+impl CaptainChildEventKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CaptainChildEventKind::TurnCompleted => "turn_completed",
+            CaptainChildEventKind::Error => "error",
+            CaptainChildEventKind::PermissionRequested => "permission_requested",
+            CaptainChildEventKind::QuestionAsked => "question_asked",
+            CaptainChildEventKind::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn ui_event_kind(&self) -> &'static str {
+        match self {
+            CaptainChildEventKind::TurnCompleted => "completed",
+            CaptainChildEventKind::Error => "failed",
+            CaptainChildEventKind::PermissionRequested => "permission_requested",
+            CaptainChildEventKind::QuestionAsked => "question",
+            CaptainChildEventKind::Cancelled => "cancelled",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CaptainPendingChildEvent {
+    pub captain_session_id: String,
+    pub child_session_id: String,
+    pub child_title: String,
+    pub project_id: Option<String>,
+    pub project_name: Option<String>,
+    pub worktree_branch: Option<String>,
+    pub event_kind: CaptainChildEventKind,
+    pub summary: Option<String>,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WakeupGateDecision {
+    Allowed { consecutive_wakeups: usize },
+    LoopGuardTripped { cap: usize },
+    AlreadyPaused,
+}
+
+#[derive(Debug, Default)]
+struct PendingWakeupBatch {
+    events: BTreeMap<(String, CaptainChildEventKind), CaptainPendingChildEvent>,
+    timer_scheduled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CaptainChildPermissionMeta {
+    pub captain_session_id: String,
+    pub child_session_id: String,
+    pub child_title: String,
+    pub project_id: Option<String>,
+    pub project_name: Option<String>,
+    pub worktree_branch: Option<String>,
+}
+
+pub struct CaptainManager {
+    sessions: StdMutex<HashMap<String, CaptainSessionRuntime>>,
+    pending_wakeups: StdMutex<HashMap<String, PendingWakeupBatch>>,
+    max_consecutive_autonomous_wakeups: StdMutex<usize>,
+    wakeup_debounce_ms: StdMutex<u64>,
+    watcher_handle: TokioMutex<Option<JoinHandle<()>>>,
+}
+
+impl Default for CaptainManager {
+    fn default() -> Self {
+        Self {
+            sessions: StdMutex::new(HashMap::new()),
+            pending_wakeups: StdMutex::new(HashMap::new()),
+            max_consecutive_autonomous_wakeups: StdMutex::new(
+                DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS,
+            ),
+            wakeup_debounce_ms: StdMutex::new(DEFAULT_WAKEUP_DEBOUNCE_MS),
+            watcher_handle: TokioMutex::new(None),
+        }
+    }
+}
+
+impl CaptainManager {
+    pub fn max_consecutive_autonomous_wakeups(&self) -> usize {
+        self.max_consecutive_autonomous_wakeups
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS)
+    }
+
+    pub fn set_max_consecutive_autonomous_wakeups(&self, cap: usize) {
+        if let Ok(mut g) = self.max_consecutive_autonomous_wakeups.lock() {
+            *g = cap.max(1);
+        }
+    }
+
+    pub fn wakeup_debounce_ms(&self) -> u64 {
+        self.wakeup_debounce_ms
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(DEFAULT_WAKEUP_DEBOUNCE_MS)
+    }
+
+    pub fn set_wakeup_debounce_ms(&self, ms: u64) {
+        if let Ok(mut g) = self.wakeup_debounce_ms.lock() {
+            *g = ms;
+        }
+    }
+
+    pub fn begin_turn(
+        &self,
+        session_id: &str,
+        turn_id: String,
+        turn_kind: CaptainTurnKind,
+        active_child_count: usize,
+    ) -> CaptainStatusEvent {
+        let now = Utc::now().to_rfc3339();
+        let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = map.entry(session_id.to_string()).or_default();
+        rt.active_turn_id = Some(turn_id);
+        rt.active_turn_kind = Some(turn_kind);
+        rt.comms_tool_called = false;
+        rt.active_child_count = active_child_count;
+        if turn_kind == CaptainTurnKind::UserInitiated {
+            rt.consecutive_autonomous_wakeups = 0;
+            rt.loop_guard_paused = false;
+        }
+        rt.state = CaptainState::Thinking;
+        rt.summary = match turn_kind {
+            CaptainTurnKind::UserInitiated => "Captain is planning…".to_string(),
+            CaptainTurnKind::AutonomousWakeup => "Reviewing workstream updates…".to_string(),
+            CaptainTurnKind::AutoNudge => "Preparing response…".to_string(),
+        };
+        rt.updated_at = now.clone();
+        Self::snapshot_status(session_id, rt)
+    }
+
+    pub fn mark_comms_tool_called(&self, session_id: &str) {
+        let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = map.entry(session_id.to_string()).or_default();
+        rt.comms_tool_called = true;
+    }
+
+    pub fn comms_tool_called(&self, session_id: &str) -> bool {
+        let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(session_id)
+            .map(|rt| rt.comms_tool_called)
+            .unwrap_or(false)
+    }
+
+    pub fn end_turn(
+        &self,
+        session_id: &str,
+        next_state: CaptainState,
+        summary: String,
+        active_child_count: usize,
+    ) -> CaptainStatusEvent {
+        let now = Utc::now().to_rfc3339();
+        let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = map.entry(session_id.to_string()).or_default();
+        rt.active_turn_id = None;
+        rt.active_turn_kind = None;
+        rt.state = next_state;
+        rt.summary = summary;
+        rt.active_child_count = active_child_count;
+        rt.updated_at = now;
+        Self::snapshot_status(session_id, rt)
+    }
+
+    pub fn set_status(
+        &self,
+        session_id: &str,
+        state: CaptainState,
+        summary: String,
+        active_child_count: usize,
+    ) -> CaptainStatusEvent {
+        let now = Utc::now().to_rfc3339();
+        let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = map.entry(session_id.to_string()).or_default();
+        rt.state = state;
+        rt.summary = summary;
+        rt.active_child_count = active_child_count;
+        rt.updated_at = now;
+        Self::snapshot_status(session_id, rt)
+    }
+
+    pub fn record_trace(&self, session_id: &str, trace: CaptainInternalTraceEvent) {
+        let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = map.entry(session_id.to_string()).or_default();
+        if rt.recent_traces.len() >= MAX_RECENT_TRACES_PER_SESSION {
+            rt.recent_traces.pop_front();
+        }
+        rt.recent_traces.push_back(trace);
+    }
+
+    pub fn current_turn_info(&self, session_id: &str) -> Option<(String, CaptainTurnKind)> {
+        let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = map.get(session_id)?;
+        Some((rt.active_turn_id.clone()?, rt.active_turn_kind?))
+    }
+
+    pub fn is_in_turn(&self, session_id: &str) -> bool {
+        let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(session_id)
+            .map(|rt| rt.active_turn_id.is_some())
+            .unwrap_or(false)
+    }
+
+    pub fn get_live_state(&self, session_id: &str, active_child_count: usize) -> CaptainLiveState {
+        let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rt) = map.get(session_id) {
+            CaptainLiveState {
+                session_id: session_id.to_string(),
+                state: rt.state,
+                summary: rt.summary.clone(),
+                active_child_count,
+                active_turn_kind: rt.active_turn_kind,
+                consecutive_wakeups: rt.consecutive_autonomous_wakeups,
+                loop_guard_paused: rt.loop_guard_paused,
+                recent_traces: rt.recent_traces.iter().cloned().collect(),
+                updated_at: rt.updated_at.clone(),
+            }
+        } else {
+            let state = if active_child_count > 0 {
+                CaptainState::WaitingOnChildren
+            } else {
+                CaptainState::Idle
+            };
+            let summary = if active_child_count == 1 {
+                "Monitoring 1 active workstream".to_string()
+            } else if active_child_count > 1 {
+                format!("Monitoring {} active workstreams", active_child_count)
+            } else {
+                String::new()
+            };
+            CaptainLiveState {
+                session_id: session_id.to_string(),
+                state,
+                summary,
+                active_child_count,
+                active_turn_kind: None,
+                consecutive_wakeups: 0,
+                loop_guard_paused: false,
+                recent_traces: Vec::new(),
+                updated_at: Utc::now().to_rfc3339(),
+            }
+        }
+    }
+
+    pub fn try_begin_autonomous_wakeup(&self, session_id: &str) -> WakeupGateDecision {
+        let cap = self.max_consecutive_autonomous_wakeups();
+        let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = map.entry(session_id.to_string()).or_default();
+        if rt.loop_guard_paused {
+            return WakeupGateDecision::AlreadyPaused;
+        }
+        let next = rt.consecutive_autonomous_wakeups + 1;
+        if next > cap {
+            rt.loop_guard_paused = true;
+            rt.state = CaptainState::AwaitingUser;
+            rt.summary = format!(
+                "Autonomous updates paused after {} cycles — reply to resume",
+                cap
+            );
+            rt.updated_at = Utc::now().to_rfc3339();
+            return WakeupGateDecision::LoopGuardTripped { cap };
+        }
+        rt.consecutive_autonomous_wakeups = next;
+        rt.updated_at = Utc::now().to_rfc3339();
+        WakeupGateDecision::Allowed {
+            consecutive_wakeups: next,
+        }
+    }
+
+    pub fn has_pending_wakeups(&self, captain_session_id: &str) -> bool {
+        let map = self
+            .pending_wakeups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.get(captain_session_id)
+            .map(|b| !b.events.is_empty())
+            .unwrap_or(false)
+    }
+
+    /// Buffer a child event into the per-Captain coalescer and schedule a debounced
+    /// flush task if one is not already active.
+    pub fn enqueue_child_event(
+        &self,
+        db: Db,
+        acp_manager: Weak<AcpSessionManager>,
+        sink: Option<Arc<dyn EventSink>>,
+        event: CaptainPendingChildEvent,
+    ) {
+        let captain_id = event.captain_session_id.clone();
+        let should_spawn = {
+            let mut map = self
+                .pending_wakeups
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let batch = map.entry(captain_id.clone()).or_default();
+            batch
+                .events
+                .insert((event.child_session_id.clone(), event.event_kind), event);
+            if batch.timer_scheduled {
+                false
+            } else {
+                batch.timer_scheduled = true;
+                true
+            }
+        };
+
+        if should_spawn {
+            let debounce_ms = self.wakeup_debounce_ms();
+            Self::spawn_wakeup_flush(db, acp_manager, sink, captain_id, debounce_ms);
+        }
+    }
+
+    /// Trigger an immediate flush if buffered child events were deferred while the
+    /// Captain was executing a turn.
+    pub fn flush_deferred_wakeups_if_any(
+        &self,
+        db: Db,
+        acp_manager: Weak<AcpSessionManager>,
+        sink: Option<Arc<dyn EventSink>>,
+        captain_session_id: &str,
+    ) {
+        let should_spawn = {
+            let mut map = self
+                .pending_wakeups
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(batch) = map.get_mut(captain_session_id) {
+                if !batch.events.is_empty() && !batch.timer_scheduled {
+                    batch.timer_scheduled = true;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if should_spawn {
+            Self::spawn_wakeup_flush(
+                db,
+                acp_manager,
+                sink,
+                captain_session_id.to_string(),
+                0,
+            );
+        }
+    }
+
+    fn spawn_wakeup_flush(
+        db: Db,
+        acp_manager: Weak<AcpSessionManager>,
+        sink: Option<Arc<dyn EventSink>>,
+        captain_session_id: String,
+        delay_ms: u64,
+    ) {
+        tokio::spawn(async move {
+            if delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            let Some(acp) = acp_manager.upgrade() else {
+                return;
+            };
+
+            // If Captain is currently executing a turn, defer flush until `finalize_captain_status`
+            // finishes and calls `flush_deferred_wakeups_if_any`.
+            if acp.captain_manager.is_in_turn(&captain_session_id) {
+                let mut map = acp
+                    .captain_manager
+                    .pending_wakeups
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(batch) = map.get_mut(&captain_session_id) {
+                    batch.timer_scheduled = false;
+                }
+                return;
+            }
+
+            let drained: Vec<CaptainPendingChildEvent> = {
+                let mut map = acp
+                    .captain_manager
+                    .pending_wakeups
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(batch) = map.get_mut(&captain_session_id) {
+                    batch.timer_scheduled = false;
+                    let evs: Vec<_> = batch.events.values().cloned().collect();
+                    batch.events.clear();
+                    evs
+                } else {
+                    Vec::new()
+                }
+            };
+
+            if drained.is_empty() {
+                return;
+            }
+
+            if !is_captain_session(&db, &captain_session_id).await {
+                return;
+            }
+
+            match acp
+                .captain_manager
+                .try_begin_autonomous_wakeup(&captain_session_id)
+            {
+                WakeupGateDecision::Allowed { .. } => {
+                    let wakeup_prompt = build_captain_wakeup_prompt(&drained);
+                    let _ = crate::service::send_captain_turn(
+                        sink,
+                        &db,
+                        &acp,
+                        captain_session_id,
+                        wakeup_prompt,
+                        None,
+                        CaptainTurnKind::AutonomousWakeup,
+                    )
+                    .await;
+                }
+                WakeupGateDecision::LoopGuardTripped { cap } => {
+                    let alert_text = format!(
+                        "Autonomous background updates paused after {} consecutive wakeups without user input. Send any message to resume Captain monitoring.",
+                        cap
+                    );
+                    let meta = json!({
+                        "captainMessageKind": "loop_guard",
+                        "turnKind": "wakeup",
+                        "cap": cap,
+                    })
+                    .to_string();
+                    if let Ok(msg) = crate::service::create_message_with_visibility(
+                        &db,
+                        &captain_session_id,
+                        "assistant",
+                        &alert_text,
+                        "[]",
+                        MESSAGE_VISIBILITY_VISIBLE,
+                        Some(&meta),
+                    )
+                    .await
+                    {
+                        emit_captain_message(sink.as_ref(), &captain_session_id, msg);
+                    }
+                    let active_children =
+                        count_active_captain_children(&db, &acp, &captain_session_id).await;
+                    let live = acp
+                        .captain_manager
+                        .get_live_state(&captain_session_id, active_children);
+                    emit_captain_status(
+                        sink.as_ref(),
+                        CaptainStatusEvent {
+                            session_id: captain_session_id.clone(),
+                            state: live.state,
+                            summary: live.summary,
+                            active_child_count: active_children,
+                            active_turn_kind: live.active_turn_kind,
+                            consecutive_wakeups: live.consecutive_wakeups,
+                            loop_guard_paused: true,
+                            updated_at: live.updated_at,
+                        },
+                    );
+                    emit_captain_trace(
+                        sink.as_ref(),
+                        &acp.captain_manager,
+                        CaptainInternalTraceEvent {
+                            session_id: captain_session_id.clone(),
+                            turn_id: Uuid::new_v4().to_string(),
+                            turn_kind: CaptainTurnKind::AutonomousWakeup,
+                            trace_type: "loop_guard".to_string(),
+                            summary: format!(
+                                "Autonomous wakeup loop-guard tripped after {} consecutive wakeups",
+                                cap
+                            ),
+                            payload: json!({ "cap": cap, "droppedEvents": drained.len() }),
+                            timestamp: Utc::now().to_rfc3339(),
+                        },
+                    );
+                    let project_id: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+                        "SELECT project_id FROM sessions WHERE id = ?",
+                    )
+                    .bind(&captain_session_id)
+                    .fetch_optional(&db)
+                    .await
+                    .ok()
+                    .flatten()
+                    .flatten();
+                    crate::notifications::emit_inbox_updated(
+                        sink.as_ref(),
+                        "captain_loop_guard",
+                        project_id.as_deref(),
+                        Some(&captain_session_id),
+                    );
+                }
+                WakeupGateDecision::AlreadyPaused => {}
+            }
+        });
+    }
+
+    /// Start the background [`EventHub`](crate::events::EventHub) subscriber that monitors
+    /// child sessions of Captain threads and drives debounced `[Workspace Update]` wakeups.
+    pub async fn start_event_watcher(
+        &self,
+        db: Db,
+        acp_manager: Arc<AcpSessionManager>,
+        mut event_rx: broadcast::Receiver<String>,
+        event_sink: Option<Arc<dyn EventSink>>,
+    ) {
+        let mut guard = self.watcher_handle.lock().await;
+        if let Some(prev) = guard.take() {
+            prev.abort();
+        }
+        let acp_weak = Arc::downgrade(&acp_manager);
+        let handle = tokio::spawn(async move {
+            loop {
+                match event_rx.recv().await {
+                    Ok(raw) => {
+                        let Ok(envelope) = serde_json::from_str::<Value>(&raw) else {
+                            continue;
+                        };
+                        let Some(event_name) = envelope.get("event").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        let payload = envelope.get("payload").cloned().unwrap_or(Value::Null);
+                        let Some(acp) = acp_weak.upgrade() else {
+                            break;
+                        };
+                        acp.captain_manager
+                            .handle_hub_event(&db, &acp, event_sink.as_ref(), event_name, &payload)
+                            .await;
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+        *guard = Some(handle);
+    }
+
+    /// Process a single [`EventHub`](crate::events::EventHub) event for Captain child monitoring.
+    pub async fn handle_hub_event(
+        &self,
+        db: &Db,
+        acp_manager: &Arc<AcpSessionManager>,
+        sink: Option<&Arc<dyn EventSink>>,
+        event_name: &str,
+        payload: &Value,
+    ) {
+        match event_name {
+            "prompt-update" => {
+                let kind = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                if kind != "stop" && kind != "error" {
+                    return;
+                }
+                let Some(child_id) = payload
+                    .get("session_id")
+                    .or_else(|| payload.get("sessionId"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return;
+                };
+                let Some(meta) = resolve_captain_child_meta(db, child_id).await else {
+                    return;
+                };
+
+                let (event_kind, summary) = if kind == "error" {
+                    let msg = payload
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .map(|s| truncate_preview(s, 300));
+                    (CaptainChildEventKind::Error, msg)
+                } else {
+                    let stop_reason = payload
+                        .get("stop_reason")
+                        .or_else(|| payload.get("stopReason"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if stop_reason.eq_ignore_ascii_case("cancelled")
+                        || stop_reason.eq_ignore_ascii_case("canceled")
+                    {
+                        (
+                            CaptainChildEventKind::Cancelled,
+                            Some("Turn cancelled".to_string()),
+                        )
+                    } else if has_pending_visible_question(db, child_id).await {
+                        let q_preview = fetch_pending_question_preview(db, child_id).await;
+                        (CaptainChildEventKind::QuestionAsked, q_preview)
+                    } else {
+                        let reply_preview = fetch_latest_visible_assistant_preview(db, child_id).await;
+                        (CaptainChildEventKind::TurnCompleted, reply_preview)
+                    }
+                };
+
+                let now = Utc::now().to_rfc3339();
+                emit_captain_child_event(
+                    sink,
+                    CaptainChildEventPayload {
+                        captain_session_id: meta.captain_session_id.clone(),
+                        child_session_id: meta.child_session_id.clone(),
+                        child_title: meta.child_title.clone(),
+                        project_id: meta.project_id.clone(),
+                        project_name: meta.project_name.clone(),
+                        worktree_branch: meta.worktree_branch.clone(),
+                        event_kind: event_kind.ui_event_kind().to_string(),
+                        summary: summary.clone(),
+                        timestamp: now.clone(),
+                    },
+                );
+
+                self.enqueue_child_event(
+                    db.clone(),
+                    Arc::downgrade(acp_manager),
+                    sink.cloned(),
+                    CaptainPendingChildEvent {
+                        captain_session_id: meta.captain_session_id,
+                        child_session_id: meta.child_session_id,
+                        child_title: meta.child_title,
+                        project_id: meta.project_id,
+                        project_name: meta.project_name,
+                        worktree_branch: meta.worktree_branch,
+                        event_kind,
+                        summary,
+                        timestamp: now,
+                    },
+                );
+            }
+            "inbox:updated" => {
+                let reason = payload.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+                if reason != "question_asked" {
+                    return;
+                }
+                let Some(child_id) = payload
+                    .get("sessionId")
+                    .or_else(|| payload.get("session_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return;
+                };
+                let Some(meta) = resolve_captain_child_meta(db, child_id).await else {
+                    return;
+                };
+                let q_preview = fetch_pending_question_preview(db, child_id).await;
+                let now = Utc::now().to_rfc3339();
+                emit_captain_child_event(
+                    sink,
+                    CaptainChildEventPayload {
+                        captain_session_id: meta.captain_session_id.clone(),
+                        child_session_id: meta.child_session_id.clone(),
+                        child_title: meta.child_title.clone(),
+                        project_id: meta.project_id.clone(),
+                        project_name: meta.project_name.clone(),
+                        worktree_branch: meta.worktree_branch.clone(),
+                        event_kind: CaptainChildEventKind::QuestionAsked
+                            .ui_event_kind()
+                            .to_string(),
+                        summary: q_preview.clone(),
+                        timestamp: now.clone(),
+                    },
+                );
+                self.enqueue_child_event(
+                    db.clone(),
+                    Arc::downgrade(acp_manager),
+                    sink.cloned(),
+                    CaptainPendingChildEvent {
+                        captain_session_id: meta.captain_session_id,
+                        child_session_id: meta.child_session_id,
+                        child_title: meta.child_title,
+                        project_id: meta.project_id,
+                        project_name: meta.project_name,
+                        worktree_branch: meta.worktree_branch,
+                        event_kind: CaptainChildEventKind::QuestionAsked,
+                        summary: q_preview,
+                        timestamp: now,
+                    },
+                );
+            }
+            "acp-permission-request" => {
+                // Child permission requests are forwarded directly to the user inline
+                // in the Captain thread. Update Captain status / workstreams UI without
+                // burning an LLM wakeup turn.
+                let Some(parent_id) = payload
+                    .get("parentSessionId")
+                    .or_else(|| payload.get("parent_session_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return;
+                };
+                if !is_captain_session(db, parent_id).await {
+                    return;
+                }
+                let active_children =
+                    count_active_captain_children(db, acp_manager, parent_id).await;
+                if !self.is_in_turn(parent_id) {
+                    let status = self.set_status(
+                        parent_id,
+                        CaptainState::AwaitingUser,
+                        "Workstream awaiting your permission".to_string(),
+                        active_children,
+                    );
+                    emit_captain_status(sink, status);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn snapshot_status(session_id: &str, rt: &CaptainSessionRuntime) -> CaptainStatusEvent {
+        CaptainStatusEvent {
+            session_id: session_id.to_string(),
+            state: rt.state,
+            summary: rt.summary.clone(),
+            active_child_count: rt.active_child_count,
+            active_turn_kind: rt.active_turn_kind,
+            consecutive_wakeups: rt.consecutive_autonomous_wakeups,
+            loop_guard_paused: rt.loop_guard_paused,
+            updated_at: rt.updated_at.clone(),
+        }
+    }
+}
+
+pub fn emit_captain_message(sink: Option<&Arc<dyn EventSink>>, session_id: &str, message: Message) {
+    if let Some(s) = sink {
+        let payload = CaptainMessageEvent {
+            session_id: session_id.to_string(),
+            message,
+        };
+        if let Ok(val) = serde_json::to_value(payload) {
+            s.emit("captain-message", val);
+        }
+    }
+}
+
+pub fn emit_captain_status(sink: Option<&Arc<dyn EventSink>>, status: CaptainStatusEvent) {
+    if let Some(s) = sink {
+        if let Ok(val) = serde_json::to_value(status) {
+            s.emit("captain-status", val);
+        }
+    }
+}
+
+pub fn emit_captain_trace(
+    sink: Option<&Arc<dyn EventSink>>,
+    captain_manager: &CaptainManager,
+    trace: CaptainInternalTraceEvent,
+) {
+    captain_manager.record_trace(&trace.session_id, trace.clone());
+    if let Some(s) = sink {
+        if let Ok(val) = serde_json::to_value(trace) {
+            s.emit("captain-internal-trace", val);
+        }
+    }
+}
+
+pub fn emit_captain_child_event(
+    sink: Option<&Arc<dyn EventSink>>,
+    event: CaptainChildEventPayload,
+) {
+    if let Some(s) = sink {
+        if let Ok(val) = serde_json::to_value(event) {
+            s.emit("captain-child-event", val);
+        }
+    }
+}
+
+pub async fn is_captain_session(db: &Db, session_id: &str) -> bool {
+    sqlx::query_scalar::<_, String>("SELECT session_kind FROM sessions WHERE id = ? LIMIT 1")
+        .bind(session_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .map(|kind| kind.eq_ignore_ascii_case(SESSION_KIND_CAPTAIN))
+        .unwrap_or(false)
+}
+
+pub async fn has_pending_visible_question(db: &Db, session_id: &str) -> bool {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM pending_session_questions WHERE session_id = ?",
+    )
+    .bind(session_id)
+    .fetch_one(db)
+    .await
+    .map(|c| c > 0)
+    .unwrap_or(false)
+}
+
+pub async fn has_pending_child_permission(
+    acp_manager: &AcpSessionManager,
+    captain_session_id: &str,
+) -> bool {
+    let perms = acp_manager.pending_permissions.lock().await;
+    perms.values().any(|p| {
+        p.event_payload
+            .get("parentSessionId")
+            .and_then(|v| v.as_str())
+            == Some(captain_session_id)
+    })
+}
+
+pub async fn count_active_captain_children(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    captain_session_id: &str,
+) -> usize {
+    let child_ids: Vec<String> = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM sessions WHERE parent_session_id = ?",
+    )
+    .bind(captain_session_id)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    if child_ids.is_empty() {
+        return 0;
+    }
+
+    let active_turns = acp_manager
+        .active_turns
+        .lock()
+        .map(|g| g.keys().cloned().collect::<std::collections::HashSet<_>>())
+        .unwrap_or_default();
+
+    child_ids
+        .into_iter()
+        .filter(|id| active_turns.contains(id))
+        .count()
+}
+
+pub fn build_captain_system_prompt(session: &Session, project_opt: Option<&Project>) -> String {
+    let scope_block = if let Some(project) = project_opt {
+        format!(
+            "You are a **Project-Scoped Captain** for project **\"{}\"** (`projectId`: `{}`, working dir: `{}`). Child sessions you create default to this project; use `useWorktree: true` to isolate parallel feature/fix branches within this repository.",
+            project.name, project.id, project.working_dir
+        )
+    } else if let Some(ref pid) = session.project_id {
+        format!(
+            "You are a **Project-Scoped Captain** for project `{}`. Child sessions you create default to this project; use `useWorktree: true` to isolate parallel feature/fix branches within this repository.",
+            pid
+        )
+    } else {
+        "You are a **Workspace-Wide Captain** spanning all Helix projects. Use `app_list_projects` to discover available projects and always pass `projectId` or `projectName` (plus `useWorktree: true` for coding tasks) when spawning child workstreams across repositories.".to_string()
+    };
+
+    format!(
+        "<captain_mode>\n\
+You are the **Helix Captain** — an autonomous engineering coordinator managing a clean, single-thread conversation with the user while delegating implementation work to parallel child sessions (workstreams).\n\n\
+### 1. HARD RULE — TOOL-ONLY USER COMMUNICATION\n\
+- The user **CANNOT** see your raw assistant text, thinking, or tool call logs. Your raw output is hidden in an internal trace log.\n\
+- To speak to the user, you **MUST** call `captain_post_message(content, kind?, title?, relatedSessionIds?)`.\n\
+- To ask the user a question or request a decision, you **MUST** call `captain_ask_user(question, header?, options?, multiSelect?, relatedSessionId?)`.\n\
+- When the user sends you a direct message, ALWAYS respond via `captain_post_message` or `captain_ask_user` (for example, acknowledging a plan you just kicked off, answering a question, or asking for clarification).\n\
+- Never repeat the same update twice in one turn.\n\n\
+### 2. DELEGATION DISCIPLINE\n\
+- You are an **orchestrator**, not a direct coder. Do NOT edit project source files, run long builds/tests, or do heavy implementation directly in this Captain session.\n\
+- If the user's request is ambiguous, exploratory, or has important architectural tradeoffs, align conversationally first via `captain_post_message` / `captain_ask_user` rather than prematurely spawning multiple child sessions.\n\
+- Once the plan is clear, decompose the goal into focused, parallelizable workstreams and spawn child sessions using `app_create_session`:\n\
+  - Pass `useWorktree: true` (and a clear `branchName` when helpful) whenever spawning coding workstreams in a git repository so parallel workers never collide.\n\
+  - Give each child session a crisp, descriptive `title` and a self-contained `prompt` with exact requirements, file paths, and verification criteria.\n\
+  - Use `app_list_agents` if you need to select a specific `agentId` or `model`.\n\
+- Use `app_list_sessions(childrenOnly: true)` and `app_get_session_status(sessionId)` to inspect your workstreams.\n\
+- Use `app_send_prompt` or `app_answer_question` to steer a child session or answer routine technical questions it asks without bothering the user.\n\
+- **Stuck-child escalation**: If a child session gets stuck or fails, nudge/steer it once with a concrete hint; if it remains stuck or hits a genuine ambiguity, escalate cleanly to the user via `captain_ask_user` instead of spinning.\n\n\
+### 3. AUTONOMOUS WAKEUPS & SILENCE DISCIPLINE\n\
+- When child workstreams finish, fail, or ask a question, the system wakes you with a `[Captain Event Batch]` message.\n\
+- On an autonomous wakeup:\n\
+  1. Inspect the affected child session(s) using `app_get_session_status` if needed.\n\
+  2. If a child has a routine follow-up or minor error you can fix, steer it with `app_send_prompt` / `app_answer_question`.\n\
+  3. **STAY SILENT** (do NOT call `captain_post_message` or `captain_ask_user`) if work is still in progress and nothing needs the user's attention.\n\
+  4. Call `captain_post_message` ONLY for meaningful milestones: all workstreams completed, a deliverable/PR/summary is ready for review, or an unrecoverable blocker occurred.\n\
+  5. Call `captain_ask_user` ONLY when a product/design decision or human input is genuinely required.\n\
+- Note: Child permission requests are forwarded directly to the user in this thread as inline approval cards — you do not need to relay permission prompts manually.\n\n\
+### 4. CLEAN \"ONE THREAD\" COMMUNICATION STYLE\n\
+- Write in natural, warm, concise teammate prose (not stiff ticket boilerplate). Use short bullet lists or compact tables when summarizing parallel workstreams.\n\
+- Always pass `relatedSessionIds` in `captain_post_message` when referencing child workstreams so the UI renders clickable workstream chips.\n\
+- Never narrate internal tool calls (\"I will now call app_list_sessions...\"). Act first, then report outcomes cleanly.\n\n\
+### 5. YOUR CURRENT SCOPE\n\
+{}\n\
+</captain_mode>\n\n",
+        scope_block
+    )
+}
+
+pub fn build_captain_nudge_prompt() -> String {
+    "[System Reminder] You completed your turn for the user's message without calling captain_post_message or captain_ask_user. The user cannot see your raw text output. Call captain_post_message with your reply (or captain_ask_user if you need input) right now.".to_string()
+}
+
+pub fn build_captain_wakeup_prompt(events: &[CaptainPendingChildEvent]) -> String {
+    let mut lines = vec![
+        "[Workspace Update] Captain Event Batch".to_string(),
+        "The following child workstream events occurred:".to_string(),
+    ];
+    for ev in events {
+        let mut details = vec![format!("sessionId={}", ev.child_session_id)];
+        if let Some(ref pname) = ev.project_name {
+            details.push(format!("project={}", pname));
+        }
+        if let Some(ref branch) = ev.worktree_branch {
+            details.push(format!("branch={}", branch));
+        }
+        let summary_suffix = ev
+            .summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!(" — {}", s))
+            .unwrap_or_default();
+        lines.push(format!(
+            "- [{}] \"{}\" ({}){}",
+            ev.event_kind.as_str(),
+            ev.child_title,
+            details.join(", "),
+            summary_suffix
+        ));
+    }
+    lines.push(String::new());
+    lines.push(
+        "Review these updates (call app_get_session_status if you need details). \
+         Steer child sessions directly if needed. STAY SILENT unless a milestone is ready, \
+         an unrecoverable blocker occurred, or you genuinely need a user decision via \
+         captain_post_message / captain_ask_user."
+            .to_string(),
+    );
+    lines.join("\n")
+}
+
+fn truncate_preview(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    let mut chars = trimmed.chars();
+    let collected: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", collected)
+    } else {
+        collected
+    }
+}
+
+async fn fetch_latest_visible_assistant_preview(db: &Db, session_id: &str) -> Option<String> {
+    let content: Option<String> = sqlx::query_scalar(
+        "SELECT content FROM messages \
+         WHERE session_id = ? AND role = 'assistant' AND visibility = 'visible' \
+         ORDER BY created_at DESC, rowid DESC LIMIT 1",
+    )
+    .bind(session_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    content
+        .map(|c| truncate_preview(&c, 240))
+        .filter(|s| !s.is_empty())
+}
+
+async fn fetch_pending_question_preview(db: &Db, session_id: &str) -> Option<String> {
+    let content: Option<String> = sqlx::query_scalar(
+        "SELECT content FROM pending_session_questions \
+         WHERE session_id = ? ORDER BY created_at DESC, message_rowid DESC LIMIT 1",
+    )
+    .bind(session_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    let raw = content?;
+    if let Some(parsed) = crate::activity::parse_ask_question_payload(&raw) {
+        let questions_arr = parsed
+            .as_array()
+            .or_else(|| parsed.get("questions").and_then(|v| v.as_array()));
+        if let Some(q) = questions_arr
+            .and_then(|a| a.first())
+            .and_then(|q| q.get("question"))
+            .and_then(|v| v.as_str())
+        {
+            return Some(truncate_preview(q, 240));
+        }
+    }
+    Some(truncate_preview(&raw, 240))
+}
+
+pub async fn resolve_captain_child_meta(
+    db: &Db,
+    child_session_id: &str,
+) -> Option<CaptainChildPermissionMeta> {
+    let row: Option<(Option<String>, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT parent_session_id, title, project_id, worktree_branch FROM sessions WHERE id = ? LIMIT 1",
+    )
+    .bind(child_session_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+
+    let (parent_opt, child_title, project_id, worktree_branch) = row?;
+    let captain_session_id = parent_opt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+
+    if !is_captain_session(db, &captain_session_id).await {
+        return None;
+    }
+
+    let project_name = if let Some(ref pid) = project_id {
+        sqlx::query_scalar::<_, String>("SELECT name FROM projects WHERE id = ? LIMIT 1")
+            .bind(pid)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+
+    Some(CaptainChildPermissionMeta {
+        captain_session_id,
+        child_session_id: child_session_id.to_string(),
+        child_title,
+        project_id,
+        project_name,
+        worktree_branch,
+    })
+}
+
+/// Enrich a permission request's `event_payload` with Captain parent & child workstream
+/// metadata when `child_session_id` has a `parent_session_id` pointing to a Captain session.
+pub async fn enrich_child_permission_payload(
+    db: &Db,
+    child_session_id: &str,
+    event_payload: &mut Value,
+) -> Option<CaptainChildPermissionMeta> {
+    let meta = resolve_captain_child_meta(db, child_session_id).await?;
+    if let Some(obj) = event_payload.as_object_mut() {
+        obj.insert(
+            "parentSessionId".to_string(),
+            Value::String(meta.captain_session_id.clone()),
+        );
+        obj.insert(
+            "childSessionTitle".to_string(),
+            Value::String(meta.child_title.clone()),
+        );
+        if let Some(ref branch) = meta.worktree_branch {
+            if !branch.trim().is_empty() {
+                obj.insert(
+                    "childWorktreeBranch".to_string(),
+                    Value::String(branch.clone()),
+                );
+            }
+        }
+        if let Some(ref pname) = meta.project_name {
+            if !pname.trim().is_empty() {
+                obj.insert(
+                    "childProjectName".to_string(),
+                    Value::String(pname.clone()),
+                );
+            }
+        }
+    }
+    Some(meta)
+}
+
+pub async fn list_captain_workstreams(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    captain_session_id: &str,
+) -> Result<Vec<CaptainWorkstreamSummary>, String> {
+    let children: Vec<Session> = sqlx::query_as(
+        "SELECT * FROM sessions WHERE parent_session_id = ? ORDER BY updated_at DESC",
+    )
+    .bind(captain_session_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if children.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let projects = crate::service::list_projects(db).await.unwrap_or_default();
+    let project_names: HashMap<String, String> =
+        projects.into_iter().map(|p| (p.id, p.name)).collect();
+
+    let active_ids: HashSet<String> = acp_manager
+        .active_turns
+        .lock()
+        .map(|g| g.keys().cloned().collect())
+        .unwrap_or_default();
+
+    let pending_perm_sessions: HashSet<String> = {
+        let perms = acp_manager.pending_permissions.lock().await;
+        perms.values().map(|p| p.session_id.clone()).collect()
+    };
+
+    let pending_q_sessions: HashSet<String> = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT session_id FROM pending_session_questions",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .collect();
+
+    let mut out = Vec::with_capacity(children.len());
+    for child in children {
+        let project_name = child
+            .project_id
+            .as_deref()
+            .and_then(|pid| project_names.get(pid))
+            .cloned();
+        let last_message_preview = fetch_latest_visible_assistant_preview(db, &child.id).await;
+        out.push(CaptainWorkstreamSummary {
+            is_running: active_ids.contains(&child.id),
+            has_pending_permission: pending_perm_sessions.contains(&child.id),
+            has_pending_question: pending_q_sessions.contains(&child.id),
+            session_id: child.id,
+            title: child.title,
+            project_id: child.project_id,
+            project_name,
+            agent_connection_id: child.agent_connection_id,
+            worktree_path: child.worktree_path,
+            worktree_branch: child.worktree_branch,
+            last_message_preview,
+            created_at: child.created_at.to_rfc3339(),
+            updated_at: child.updated_at.to_rfc3339(),
+        });
+    }
+
+    Ok(out)
+}
+
+/// Format a tool-curated visible Captain message (`captain_post_message` or `captain_ask_user`)
+/// into clean Markdown suitable for external messaging connectors (Telegram, etc.).
+pub fn format_captain_message_for_connector(msg: &Message) -> Option<String> {
+    if msg.visibility != MESSAGE_VISIBILITY_VISIBLE {
+        return None;
+    }
+
+    if msg.role == "assistant" {
+        let content = msg.content.trim();
+        if content.is_empty() {
+            return None;
+        }
+        let title = msg
+            .metadata_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .and_then(|v| {
+                v.get("title")
+                    .and_then(|t| t.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+            });
+        return match title {
+            Some(t) => Some(format!("**{}**\n\n{}", t, content)),
+            None => Some(content.to_string()),
+        };
+    }
+
+    if msg.role == "tool" {
+        let parsed = crate::activity::parse_ask_question_payload(&msg.content)?;
+        let questions = parsed
+            .as_array()
+            .or_else(|| parsed.get("questions").and_then(|v| v.as_array()))?;
+        let first = questions.first()?;
+        let question = first
+            .get("question")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let header = first
+            .get("header")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let mut lines = Vec::new();
+        if let Some(h) = header {
+            lines.push(format!("**{}**", h));
+        }
+        lines.push(question.to_string());
+        if let Some(opts) = first.get("options").and_then(|v| v.as_array()) {
+            if !opts.is_empty() {
+                lines.push(String::new());
+                for (idx, opt) in opts.iter().enumerate() {
+                    if let Some(label) = opt.get("label").and_then(|v| v.as_str()) {
+                        let desc = opt
+                            .get("description")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        match desc {
+                            Some(d) => lines.push(format!("{}. **{}** — {}", idx + 1, label, d)),
+                            None => lines.push(format!("{}. **{}**", idx + 1, label)),
+                        }
+                    }
+                }
+            }
+        }
+        return Some(lines.join("\n"));
+    }
+
+    None
+}
+
+pub async fn handle_captain_post_message(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let content = args
+        .get("content")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'content'."))?;
+    let kind = args
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("update");
+    let title = args
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let related_session_ids: Vec<String> = args
+        .get("relatedSessionIds")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let turn_kind = acp_manager
+        .captain_manager
+        .current_turn_info(session_id)
+        .map(|(_, k)| k.as_str().to_string());
+
+    let mut meta = Map::new();
+    meta.insert("captainMessageKind".to_string(), json!(kind));
+    if let Some(t) = title {
+        meta.insert("title".to_string(), json!(t));
+    }
+    if !related_session_ids.is_empty() {
+        meta.insert("relatedSessionIds".to_string(), json!(related_session_ids));
+    }
+    if let Some(tk) = turn_kind {
+        meta.insert("turnKind".to_string(), json!(tk));
+    }
+    let metadata_json = serde_json::to_string(&Value::Object(meta))
+        .map_err(|e| AppControlError::internal(format!("Failed to serialize metadata: {}", e)))?;
+
+    let msg = crate::service::create_message_with_visibility(
+        db,
+        session_id,
+        "assistant",
+        content,
+        "[]",
+        MESSAGE_VISIBILITY_VISIBLE,
+        Some(&metadata_json),
+    )
+    .await
+    .map_err(AppControlError::internal)?;
+
+    acp_manager.captain_manager.mark_comms_tool_called(session_id);
+    emit_captain_message(sink, session_id, msg.clone());
+
+    Ok(json!({
+        "messageId": msg.id,
+        "kind": kind,
+        "createdAt": msg.created_at,
+    }))
+}
+
+pub async fn handle_captain_ask_user(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let question = args
+        .get("question")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'question'."))?;
+    let header = args
+        .get("header")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let multi_select = args
+        .get("multiSelect")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let options = args
+        .get("options")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let related_session_id = args
+        .get("relatedSessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut q_obj = Map::new();
+    if let Some(h) = header {
+        q_obj.insert("header".to_string(), json!(h));
+    }
+    q_obj.insert("question".to_string(), json!(question));
+    if !options.is_empty() {
+        q_obj.insert("options".to_string(), Value::Array(options));
+    }
+    q_obj.insert("multiSelect".to_string(), json!(multi_select));
+
+    let raw_input_val = json!({
+        "questions": [Value::Object(q_obj)]
+    });
+    let command_str = serde_json::to_string(&raw_input_val).unwrap_or_default();
+    let tool_payload = json!({
+        "toolCallId": Uuid::new_v4().to_string(),
+        "name": "ask_question",
+        "title": "ask_question",
+        "status": "in_progress",
+        "kind": "other",
+        "command": command_str,
+        "rawInput": raw_input_val
+    });
+    let content_json = serde_json::to_string(&tool_payload)
+        .map_err(|e| AppControlError::internal(format!("Failed to serialize question: {}", e)))?;
+
+    let turn_kind = acp_manager
+        .captain_manager
+        .current_turn_info(session_id)
+        .map(|(_, k)| k.as_str().to_string());
+
+    let mut meta = Map::new();
+    meta.insert("captainMessageKind".to_string(), json!("question"));
+    if let Some(rid) = related_session_id {
+        meta.insert("relatedSessionId".to_string(), json!(rid));
+    }
+    if let Some(tk) = turn_kind {
+        meta.insert("turnKind".to_string(), json!(tk));
+    }
+    let metadata_json = serde_json::to_string(&Value::Object(meta))
+        .map_err(|e| AppControlError::internal(format!("Failed to serialize metadata: {}", e)))?;
+
+    let msg = crate::service::create_message_with_visibility(
+        db,
+        session_id,
+        "tool",
+        &content_json,
+        "[]",
+        MESSAGE_VISIBILITY_VISIBLE,
+        Some(&metadata_json),
+    )
+    .await
+    .map_err(AppControlError::internal)?;
+
+    acp_manager.captain_manager.mark_comms_tool_called(session_id);
+    emit_captain_message(sink, session_id, msg.clone());
+
+    let active_children = count_active_captain_children(db, acp_manager, session_id).await;
+    let status = acp_manager.captain_manager.set_status(
+        session_id,
+        CaptainState::AwaitingUser,
+        "Waiting for your reply".to_string(),
+        active_children,
+    );
+    emit_captain_status(sink, status);
+
+    let project_id: Option<String> =
+        sqlx::query_scalar::<_, Option<String>>("SELECT project_id FROM sessions WHERE id = ?")
+            .bind(session_id)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+    crate::notifications::emit_inbox_updated(
+        sink,
+        "question_asked",
+        project_id.as_deref(),
+        Some(session_id),
+    );
+    if let Some(ref pid) = project_id {
+        crate::activity::emit_project_activity_updated(db, acp_manager, sink, pid).await;
+    }
+
+    Ok(json!({
+        "messageId": msg.id,
+        "status": "awaiting_user_reply",
+    }))
+}

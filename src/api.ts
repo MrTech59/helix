@@ -30,6 +30,8 @@ import type {
   BrowserConfig,
   BrowserState,
   BulkAgentSpec,
+  CaptainLiveState,
+  CaptainWorkstreamSummary,
   ChatMacro,
   ContextTransferMode,
   CreateAutomationInput,
@@ -152,6 +154,7 @@ import type {
   SecretsAccessMode,
   Session,
   SessionConfigOption,
+  SessionKind,
   SessionLiveState,
   SessionSnoozeUpdatedEvent,
   SessionSourceControlLink,
@@ -379,6 +382,7 @@ export const createSession = (
   title: string,
   agentConnectionId?: string,
   workerOptions?: CreateSessionWorkerOptions,
+  sessionKind?: SessionKind,
 ): Promise<Session> =>
   invoke("create_session", {
     projectId,
@@ -396,6 +400,7 @@ export const createSession = (
     ...(workerOptions?.saveProjectMapping !== undefined
       ? { saveProjectMapping: workerOptions.saveProjectMapping }
       : {}),
+    ...(sessionKind !== undefined ? { sessionKind } : {}),
   });
 
 export const handoffSessionWorker = (
@@ -457,8 +462,27 @@ export const createMessage = (
       : { sessionId, role, content },
   );
 
-export const listMessagesForSession = (sessionId: string): Promise<Message[]> =>
-  invoke("list_messages_for_session", { sessionId });
+export const listMessagesForSession = (
+  sessionId: string,
+  includeInternal?: boolean,
+): Promise<Message[]> =>
+  invoke(
+    "list_messages_for_session",
+    includeInternal !== undefined
+      ? { sessionId, includeInternal }
+      : { sessionId },
+  );
+
+// Captain Mode
+export const getCaptainLiveState = (
+  sessionId: string,
+): Promise<CaptainLiveState> =>
+  invoke("get_captain_live_state", { sessionId });
+
+export const listCaptainWorkstreams = (
+  sessionId: string,
+): Promise<CaptainWorkstreamSummary[]> =>
+  invoke("list_captain_workstreams", { sessionId });
 
 // Attachments (content-addressed disk store + generated thumbnails)
 export const uploadAttachmentFile = async (

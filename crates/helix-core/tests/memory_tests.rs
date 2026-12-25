@@ -1130,6 +1130,8 @@ fn prompt_hygiene_and_utf8_auto_retain_helpers() {
             role: "user".to_string(),
             content: "/help".to_string(),
             attachments: "[]".to_string(),
+            visibility: helix_core::models::MESSAGE_VISIBILITY_VISIBLE.to_string(),
+            metadata_json: None,
             created_at: now,
         },
         Message {
@@ -1138,6 +1140,8 @@ fn prompt_hygiene_and_utf8_auto_retain_helpers() {
             role: "user".to_string(),
             content: format!("{}Build the memory overhaul 🚀 {}", block, "あ".repeat(6000)),
             attachments: "[]".to_string(),
+            visibility: helix_core::models::MESSAGE_VISIBILITY_VISIBLE.to_string(),
+            metadata_json: None,
             created_at: now,
         },
         Message {
@@ -1146,6 +1150,8 @@ fn prompt_hygiene_and_utf8_auto_retain_helpers() {
             role: "assistant".to_string(),
             content: "Implemented tagged scoping and vault secrets.".to_string(),
             attachments: "[]".to_string(),
+            visibility: helix_core::models::MESSAGE_VISIBILITY_VISIBLE.to_string(),
+            metadata_json: None,
             created_at: now,
         },
     ];

@@ -28,6 +28,8 @@ fn make_msg(role: &str, content: &str) -> Message {
         role: role.to_string(),
         content: content.to_string(),
         attachments: "[]".to_string(),
+        visibility: helix_core::models::MESSAGE_VISIBILITY_VISIBLE.to_string(),
+        metadata_json: None,
         created_at: Utc::now(),
     }
 }
@@ -1027,6 +1029,8 @@ fn build_transfer_context_deduplicates_teamwork_planner_goal_prompt() {
         role: "user".into(),
         content: goal.into(),
         attachments: "[]".into(),
+        visibility: helix_core::models::MESSAGE_VISIBILITY_VISIBLE.into(),
+        metadata_json: None,
         created_at: now,
     }];
     assert_eq!(
@@ -1052,6 +1056,8 @@ fn build_transfer_context_deduplicates_teamwork_planner_goal_prompt() {
             role: "user".into(),
             content: "We use Tailwind CSS".into(),
             attachments: "[]".into(),
+            visibility: helix_core::models::MESSAGE_VISIBILITY_VISIBLE.into(),
+            metadata_json: None,
             created_at: now,
         },
         helix_core::models::Message {
@@ -1060,6 +1066,8 @@ fn build_transfer_context_deduplicates_teamwork_planner_goal_prompt() {
             role: "assistant".into(),
             content: "Noted!".into(),
             attachments: "[]".into(),
+            visibility: helix_core::models::MESSAGE_VISIBILITY_VISIBLE.into(),
+            metadata_json: None,
             created_at: now,
         },
         helix_core::models::Message {
@@ -1068,6 +1076,8 @@ fn build_transfer_context_deduplicates_teamwork_planner_goal_prompt() {
             role: "user".into(),
             content: goal.into(),
             attachments: "[]".into(),
+            visibility: helix_core::models::MESSAGE_VISIBILITY_VISIBLE.into(),
+            metadata_json: None,
             created_at: now,
         },
     ];

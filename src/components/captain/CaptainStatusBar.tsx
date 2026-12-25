@@ -1,0 +1,165 @@
+import {
+  Compass,
+  GitFork,
+  Loader2,
+  PauseCircle,
+  Terminal,
+  AlertCircle,
+} from "lucide-react";
+import type { CaptainLiveState, CaptainState } from "../../types";
+import { cn } from "../../lib/utils";
+
+interface CaptainStatusBarProps {
+  liveState: CaptainLiveState | null;
+  workstreamCount: number;
+  runningWorkstreamCount: number;
+  pendingAttentionCount?: number;
+  isBusy?: boolean;
+  onToggleWorkstreams: () => void;
+  onToggleInternalLog: () => void;
+  internalLogOpen?: boolean;
+}
+
+function defaultSummaryForState(
+  state: CaptainState,
+  runningWorkstreamCount: number,
+): string {
+  switch (state) {
+    case "thinking":
+      return "Captain is working…";
+    case "delegating":
+      return "Delegating to workstreams…";
+    case "waiting_on_children":
+      return runningWorkstreamCount === 1
+        ? "Monitoring 1 active workstream…"
+        : `Monitoring ${runningWorkstreamCount} active workstreams…`;
+    case "awaiting_user":
+      return "Waiting for your input";
+    case "idle":
+    default:
+      return "Captain is ready";
+  }
+}
+
+export default function CaptainStatusBar({
+  liveState,
+  workstreamCount,
+  runningWorkstreamCount,
+  pendingAttentionCount = 0,
+  isBusy = false,
+  onToggleWorkstreams,
+  onToggleInternalLog,
+  internalLogOpen = false,
+}: CaptainStatusBarProps) {
+  const effectiveState: CaptainState =
+    liveState?.state ??
+    (isBusy
+      ? "thinking"
+      : runningWorkstreamCount > 0
+        ? "waiting_on_children"
+        : "idle");
+
+  const isActive =
+    isBusy ||
+    effectiveState === "thinking" ||
+    effectiveState === "delegating" ||
+    effectiveState === "waiting_on_children";
+
+  const summary =
+    liveState?.summary?.trim() ||
+    defaultSummaryForState(effectiveState, runningWorkstreamCount);
+
+  const loopGuardPaused = Boolean(liveState?.loopGuardPaused);
+
+  // Only render when there is something informative to show (active work, loop guard, attention, or existing workstreams)
+  if (
+    !isActive &&
+    !loopGuardPaused &&
+    pendingAttentionCount === 0 &&
+    workstreamCount === 0 &&
+    effectiveState === "idle"
+  ) {
+    return null;
+  }
+
+  return (
+    <div data-testid="captain-status-bar" className="space-y-1.5">
+      {loopGuardPaused && (
+        <div
+          role="status"
+          data-testid="captain-loop-guard-banner"
+          className="flex items-center gap-2 px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200"
+        >
+          <PauseCircle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span className="flex-1 min-w-0">
+            Autonomous background updates paused after{" "}
+            {liveState?.consecutiveWakeups ?? 10} wakeups without user input.
+            Send any message to resume Captain monitoring.
+          </span>
+        </div>
+      )}
+
+      <div
+        className={cn(
+          "flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border text-xs transition-colors",
+          effectiveState === "awaiting_user" || pendingAttentionCount > 0
+            ? "border-amber-500/35 bg-amber-500/[0.06] text-foreground"
+            : isActive
+              ? "border-primary/25 bg-primary/[0.05] text-foreground"
+              : "border-border/70 bg-muted/30 text-muted-foreground",
+        )}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          {isActive ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-primary shrink-0" />
+          ) : effectiveState === "awaiting_user" || pendingAttentionCount > 0 ? (
+            <AlertCircle className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+          ) : (
+            <Compass className="h-3.5 w-3.5 text-primary/80 shrink-0" />
+          )}
+          <span className="truncate font-medium" title={summary}>
+            {summary}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={onToggleWorkstreams}
+            aria-label="Toggle active workstreams"
+            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-border/80 bg-background/70 hover:bg-accent text-[11px] font-medium text-foreground transition-colors cursor-pointer"
+          >
+            <GitFork className="h-3 w-3 text-muted-foreground" />
+            <span>
+              {workstreamCount === 1
+                ? "1 workstream"
+                : `${workstreamCount} workstreams`}
+            </span>
+            {runningWorkstreamCount > 0 && (
+              <span
+                className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleInternalLog}
+            aria-label="Toggle Captain Internal Log"
+            aria-pressed={internalLogOpen}
+            className={cn(
+              "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer",
+              internalLogOpen
+                ? "border-primary/40 bg-primary/15 text-primary"
+                : "border-border/80 bg-background/70 hover:bg-accent text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <Terminal className="h-3 w-3" />
+            <span>Log</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

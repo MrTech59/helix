@@ -2802,6 +2802,37 @@ function App() {
     });
   };
 
+  const handleCreateCaptainSession = async (projectId: string | null) => {
+    await runGuardedSessionCreate(async () => {
+      try {
+        const proj = projectId
+          ? projects.find((p) => p.id === projectId)
+          : undefined;
+        const title = proj ? `Captain · ${proj.name}` : "Workspace Captain";
+        const created = await createSession(
+          projectId,
+          title,
+          proj?.default_agent_connection_id ?? undefined,
+          undefined,
+          "captain",
+        );
+        if (projectId) {
+          await refreshProjectSessions(projectId);
+        } else {
+          try {
+            const standalone = await listStandaloneSessions();
+            setStandaloneSessions(standalone);
+          } catch {
+            setStandaloneSessions((prev) => [created, ...prev]);
+          }
+        }
+        openSession(created, "focus");
+      } catch (err) {
+        console.error("Failed to create Captain session:", err);
+      }
+    });
+  };
+
   const handleCreateQuickChat = async () => {
     writeLastNewChatProjectId(null);
     const existingEmptyQuickChat = openSessions.find(
@@ -4778,6 +4809,7 @@ function App() {
       onCreateSession={handleQuickCreateSession}
       onCreateStandaloneSession={handleCreateStandaloneSession}
       onCreateQuickChat={handleCreateQuickChat}
+      onCreateCaptainSession={handleCreateCaptainSession}
       isCreatingSession={isCreatingSession}
       onDeleteSession={handleDeleteSession}
       onOpenSession={openSession}

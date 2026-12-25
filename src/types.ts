@@ -321,12 +321,109 @@ export interface Skill {
 
 export type RemoteSyncMode = "existing_path" | "git_bundle" | "none";
 
+export type SessionKind = "standard" | "captain";
+
+export type MessageVisibility = "visible" | "internal";
+
+export type CaptainMessageKind =
+  | "update"
+  | "summary"
+  | "alert"
+  | "milestone"
+  | "question"
+  | "fallback"
+  | "loop_guard";
+
+export type CaptainTurnKind = "user" | "wakeup" | "nudge";
+
+export type CaptainState =
+  | "idle"
+  | "thinking"
+  | "delegating"
+  | "waiting_on_children"
+  | "awaiting_user";
+
+export interface CaptainMessageMetadata {
+  captainMessageKind?: CaptainMessageKind;
+  title?: string | null;
+  relatedSessionIds?: string[];
+  relatedSessionId?: string | null;
+  turnKind?: CaptainTurnKind;
+}
+
+export interface CaptainMessageEvent {
+  sessionId: string;
+  message: Message;
+}
+
+export interface CaptainStatusEvent {
+  sessionId: string;
+  state: CaptainState;
+  summary: string;
+  activeChildCount: number;
+  activeTurnKind: CaptainTurnKind | null;
+  consecutiveWakeups: number;
+  loopGuardPaused: boolean;
+  updatedAt: string;
+}
+
+export interface CaptainInternalTraceEvent {
+  sessionId: string;
+  turnId: string;
+  turnKind: CaptainTurnKind;
+  traceType: string;
+  summary: string;
+  payload: unknown;
+  timestamp: string;
+}
+
+export interface CaptainChildEventPayload {
+  captainSessionId: string;
+  childSessionId: string;
+  childTitle: string;
+  projectId?: string | null;
+  projectName?: string | null;
+  worktreeBranch?: string | null;
+  eventKind: string;
+  summary?: string | null;
+  timestamp: string;
+}
+
+export interface CaptainWorkstreamSummary {
+  sessionId: string;
+  title: string;
+  projectId: string | null;
+  projectName: string | null;
+  agentConnectionId: string | null;
+  worktreePath: string | null;
+  worktreeBranch: string | null;
+  isRunning: boolean;
+  hasPendingPermission: boolean;
+  hasPendingQuestion: boolean;
+  lastMessagePreview: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CaptainLiveState {
+  sessionId: string;
+  state: CaptainState;
+  summary: string;
+  activeChildCount: number;
+  activeTurnKind: CaptainTurnKind | null;
+  consecutiveWakeups: number;
+  loopGuardPaused: boolean;
+  recentTraces: CaptainInternalTraceEvent[];
+  updatedAt: string;
+}
+
 export interface Session {
   id: string;
   project_id: string | null;
   title: string;
   agent_connection_id: string | null;
   acp_session_id: string | null;
+  session_kind?: SessionKind;
   worktree_path?: string | null;
   worktree_branch?: string | null;
   parent_session_id?: string | null;
@@ -585,6 +682,8 @@ export interface Message {
   role: string;
   content: string;
   attachments?: string;
+  visibility?: MessageVisibility;
+  metadata_json?: string | null;
   created_at: string;
 }
 
@@ -765,6 +864,9 @@ export interface PermissionRequestEvent {
   rawInput?: unknown;
   options: PermissionOption[];
   parentSessionId?: string;
+  childSessionTitle?: string;
+  childWorktreeBranch?: string;
+  childProjectName?: string;
   teamworkRunId?: string;
   taskKey?: string;
   workerRole?: string;

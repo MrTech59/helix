@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, KeyRound } from "lucide-react";
+import { ArrowUpRight, ChevronDown, FolderGit2, GitBranch, GitFork, KeyRound } from "lucide-react";
 import type { PermissionRequestEvent, PermissionScope } from "../types";
 
 interface PermissionRequestCardProps {
@@ -10,12 +10,14 @@ interface PermissionRequestCardProps {
     optionId: string | null,
     scope?: PermissionScope,
   ) => void;
+  onOpenSession?: (sessionId: string) => void;
 }
 
 export default function PermissionRequestCard({
   perm,
   hasProject,
   onRespond,
+  onOpenSession,
 }: PermissionRequestCardProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -128,6 +130,50 @@ export default function PermissionRequestCard({
               {perm.workerRole}
               {perm.taskKey ? ` · ${perm.taskKey}` : ""}
             </span>
+          )}
+          {perm.parentSessionId && !perm.workerRole && (
+            <div
+              data-testid="permission-workstream-attribution"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {onOpenSession ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenSession(perm.sessionId)}
+                  title={`Open workstream: ${perm.childSessionTitle || perm.sessionId}`}
+                  className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-primary/15 hover:bg-primary/25 text-primary font-medium transition-colors cursor-pointer"
+                >
+                  <GitFork className="h-3 w-3 shrink-0" />
+                  <span className="max-w-[180px] truncate">
+                    Workstream: {perm.childSessionTitle || perm.sessionId.slice(0, 8)}
+                  </span>
+                  <ArrowUpRight className="h-2.5 w-2.5 shrink-0" />
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-primary/15 text-primary font-medium">
+                  <GitFork className="h-3 w-3 shrink-0" />
+                  <span className="max-w-[180px] truncate">
+                    Workstream: {perm.childSessionTitle || perm.sessionId.slice(0, 8)}
+                  </span>
+                </span>
+              )}
+              {perm.childWorktreeBranch && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-200/70 dark:bg-amber-900/70 text-amber-950 dark:text-amber-100">
+                  <GitBranch className="h-2.5 w-2.5 shrink-0" />
+                  <span className="max-w-[140px] truncate">
+                    {perm.childWorktreeBranch}
+                  </span>
+                </span>
+              )}
+              {perm.childProjectName && (
+                <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-200/70 dark:bg-amber-900/70 text-amber-950 dark:text-amber-100">
+                  <FolderGit2 className="h-2.5 w-2.5 shrink-0" />
+                  <span className="max-w-[120px] truncate">
+                    {perm.childProjectName}
+                  </span>
+                </span>
+              )}
+            </div>
           )}
         </div>
         {isSecretRequest ? (

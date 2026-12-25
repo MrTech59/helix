@@ -301,6 +301,10 @@ impl ConnectorManager {
                 self.handle_notification_created_event(db, event_sink, payload)
                     .await;
             }
+            "captain-message" => {
+                self.handle_captain_message_event(db, event_sink, payload)
+                    .await;
+            }
             "prompt-update" => {
                 let kind = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
                 if kind == "stop" {
@@ -343,9 +347,22 @@ impl ConnectorManager {
             return;
         };
 
-        let Some((connector_id, chat_id, thread_id)) =
-            self.resolve_session_target(db, session_id).await
-        else {
+        let target = match self.resolve_session_target(db, session_id).await {
+            Some(t) => Some(t),
+            None => {
+                let parent_sid = payload
+                    .get("parentSessionId")
+                    .or_else(|| payload.get("parent_session_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                match parent_sid {
+                    Some(pid) => self.resolve_session_target(db, pid).await,
+                    None => None,
+                }
+            }
+        };
+        let Some((connector_id, chat_id, thread_id)) = target else {
             return;
         };
         let Some(connector) = self.get_active_connector(&connector_id).await else {
@@ -590,6 +607,95 @@ impl ConnectorManager {
         }
     }
 
+    async fn handle_captain_message_event(
+        &self,
+        db: &Db,
+        event_sink: Option<&Arc<dyn EventSink>>,
+        payload: &Value,
+    ) {
+        let Some(session_id) = payload
+            .get("sessionId")
+            .or_else(|| payload.get("session_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+
+        if self.is_connector_turn_active(session_id).await {
+            return;
+        }
+
+        let Some(msg_val) = payload.get("message") else {
+            return;
+        };
+        let Ok(msg) = serde_json::from_value::<crate::models::Message>(msg_val.clone()) else {
+            return;
+        };
+        let Some(formatted) = crate::captain::format_captain_message_for_connector(&msg) else {
+            return;
+        };
+
+        let Some((connector_id, chat_id, thread_id)) =
+            self.resolve_session_target(db, session_id).await
+        else {
+            return;
+        };
+        let Ok(record) = get_connector(db, &connector_id).await else {
+            return;
+        };
+        if !record.enabled || !record.mirror_desktop_updates {
+            return;
+        }
+        let Some(connector) = self.get_active_connector(&connector_id).await else {
+            return;
+        };
+        if has_message_link_for_message_id(db, &connector_id, &msg.id).await {
+            return;
+        }
+
+        let html = markdown_to_telegram_html(formatted.trim());
+        if let Ok(sent) = connector
+            .send_message(OutboundMessage {
+                external_chat_id: chat_id.clone(),
+                external_thread_id: thread_id,
+                reply_to_message_id: None,
+                text: html,
+                parse_mode: Some("HTML".to_string()),
+                buttons: vec![],
+            })
+            .await
+        {
+            let _ = create_message_link(
+                db,
+                CreateMessageLinkInput {
+                    connector_id: connector_id.clone(),
+                    session_id: Some(session_id.to_string()),
+                    message_id: Some(msg.id.clone()),
+                    external_chat_id: chat_id.clone(),
+                    external_message_id: sent.external_message_id,
+                    direction: MESSAGE_DIRECTION_OUTBOUND.to_string(),
+                },
+            )
+            .await;
+            let _ = record_connector_event(
+                db,
+                event_sink,
+                &connector_id,
+                "captain_message_mirrored",
+                "info",
+                &format!("Mirrored Captain message for session {}", session_id),
+                json!({
+                    "sessionId": session_id,
+                    "messageId": msg.id,
+                    "chatId": chat_id,
+                }),
+            )
+            .await;
+        }
+    }
+
     async fn handle_desktop_turn_stop(
         &self,
         db: &Db,
@@ -597,6 +703,9 @@ impl ConnectorManager {
         session_id: &str,
     ) {
         if self.is_connector_turn_active(session_id).await {
+            return;
+        }
+        if crate::captain::is_captain_session(db, session_id).await {
             return;
         }
 
@@ -617,8 +726,8 @@ impl ConnectorManager {
 
         let latest: Option<(String, String)> = query_as(
             "SELECT id, content FROM messages
-             WHERE session_id = ? AND role = 'assistant'
-             ORDER BY created_at DESC
+             WHERE session_id = ? AND role = 'assistant' AND visibility = 'visible'
+             ORDER BY created_at DESC, rowid DESC
              LIMIT 1",
         )
         .bind(session_id)

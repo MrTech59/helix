@@ -249,6 +249,9 @@ export interface AppSettings {
   showSidebarPullRequests: boolean;
   showSidebarIssues: boolean;
   workspaceShortcuts: WorkspaceShortcuts;
+  captainDefaultScope: "project" | "workspace";
+  captainAutoOpenWorkstreams: boolean;
+  captainCustomInstructions: string;
 }
 
 export const SETTINGS_STORAGE_KEY = "helix_settings";
@@ -279,6 +282,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showSidebarPullRequests: true,
   showSidebarIssues: true,
   workspaceShortcuts: { ...DEFAULT_WORKSPACE_SHORTCUTS },
+  captainDefaultScope: "project",
+  captainAutoOpenWorkstreams: false,
+  captainCustomInstructions: "",
 };
 
 export function sanitizeSettings(raw: unknown): AppSettings {
@@ -377,6 +383,16 @@ export function sanitizeSettings(raw: unknown): AppSettings {
         ? parsed.showSidebarIssues
         : DEFAULT_SETTINGS.showSidebarIssues,
     workspaceShortcuts: parseWorkspaceShortcuts(parsed.workspaceShortcuts),
+    captainDefaultScope:
+      parsed.captainDefaultScope === "workspace" ? "workspace" : "project",
+    captainAutoOpenWorkstreams:
+      typeof parsed.captainAutoOpenWorkstreams === "boolean"
+        ? parsed.captainAutoOpenWorkstreams
+        : DEFAULT_SETTINGS.captainAutoOpenWorkstreams,
+    captainCustomInstructions:
+      typeof parsed.captainCustomInstructions === "string"
+        ? parsed.captainCustomInstructions.slice(0, 8000)
+        : DEFAULT_SETTINGS.captainCustomInstructions,
   };
 }
 

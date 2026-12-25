@@ -2080,6 +2080,7 @@ async fn dispatch_command_core(
             let remote_working_dir = opt_str_arg(args, "remoteWorkingDir");
             let remote_sync_mode = opt_str_arg(args, "remoteSyncMode");
             let save_project_mapping = args.get("saveProjectMapping").and_then(|v| v.as_bool());
+            let session_kind = opt_str_arg(args, "sessionKind");
             let worker_opts = if worker_node_id.is_some()
                 || remote_working_dir.is_some()
                 || remote_sync_mode.is_some()
@@ -2094,12 +2095,13 @@ async fn dispatch_command_core(
             } else {
                 None
             };
-            let res = service::create_session_with_worker(
+            let res = service::create_session_with_worker_and_kind(
                 db,
                 opt_str_arg(args, "projectId"),
                 str_arg(args, "title")?,
                 opt_str_arg(args, "agentConnectionId"),
                 worker_opts,
+                session_kind,
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
@@ -2343,7 +2345,25 @@ async fn dispatch_command_core(
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "list_messages_for_session" => {
-            let res = service::list_messages_for_session(db, str_arg(args, "sessionId")?).await?;
+            let include_internal = args
+                .get("includeInternal")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let res = service::list_messages_for_session_with_options(
+                db,
+                str_arg(args, "sessionId")?,
+                include_internal,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_captain_live_state" => {
+            let res = service::get_captain_live_state(db, acp, str_arg(args, "sessionId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_captain_workstreams" => {
+            let res =
+                service::list_captain_workstreams(db, acp, str_arg(args, "sessionId")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "delete_message" => {
@@ -2577,7 +2597,8 @@ async fn dispatch_command_core(
                 .as_ref()
                 .map(|(_, sid)| sid.clone())
                 .filter(|s| !s.is_empty());
-            service::respond_permission(
+            service::respond_permission_with_sink(
+                Some(&state.event_sink),
                 db,
                 acp,
                 request_id,

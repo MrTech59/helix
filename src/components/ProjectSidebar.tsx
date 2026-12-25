@@ -13,6 +13,7 @@ import {
   CircleDot,
   Clock,
   Columns2,
+  Compass,
   Download,
   EyeOff,
   FoldVertical,
@@ -261,6 +262,7 @@ interface ProjectSidebarProps {
   onCreateSession: (projectId: string) => void;
   onCreateStandaloneSession: () => void;
   onCreateQuickChat?: () => void;
+  onCreateCaptainSession?: (projectId: string | null) => void;
   isCreatingSession?: boolean;
   onDeleteSession: (session: Session) => void;
   onOpenSession: (session: Session, mode: "focus" | "tile") => void;
@@ -336,6 +338,7 @@ export default function ProjectSidebar({
   onCreateSession,
   onCreateStandaloneSession,
   onCreateQuickChat,
+  onCreateCaptainSession,
   isCreatingSession = false,
   onDeleteSession,
   onOpenSession,
@@ -1627,13 +1630,27 @@ export default function ProjectSidebar({
               >
                 <span
                   className={cn(
-                    "block truncate text-[13px] leading-snug",
+                    "flex items-center gap-1.5 min-w-0 text-[13px] leading-snug",
                     isFocused || isOpen
                       ? "font-medium text-foreground"
                       : "font-medium text-foreground/90",
                   )}
                 >
-                  {displayTitle}
+                  {session.session_kind === "captain" && (
+                    <Compass
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 text-primary shrink-0"
+                    />
+                  )}
+                  <span className="truncate">{displayTitle}</span>
+                  {session.session_kind === "captain" && (
+                    <span
+                      data-testid={`sidebar-captain-badge-${session.id}`}
+                      className="px-1.5 py-0 rounded-full bg-primary/15 text-primary text-[9.5px] font-semibold uppercase tracking-wide shrink-0"
+                    >
+                      Captain
+                    </span>
+                  )}
                 </span>
               </button>
 
@@ -1887,12 +1904,20 @@ export default function ProjectSidebar({
     const childOpen = Boolean(expandedChildGroups[s.id]);
     const hasFocusedChild = children.some((c) => c.id === focusedSessionId);
     const anyRunning = children.some((c) => sessionActivity[c.id]?.isLoading);
+    const isCaptainParent = s.session_kind === "captain";
+    const childNoun = isCaptainParent
+      ? children.length === 1
+        ? "workstream"
+        : "workstreams"
+      : children.length === 1
+        ? "agent run"
+        : "agent runs";
     return (
       <div className="pl-3 space-y-0.5">
         <button
           type="button"
           aria-expanded={childOpen}
-          aria-label={`${children.length} agent ${children.length === 1 ? "run" : "runs"}`}
+          aria-label={`${children.length} ${childNoun}`}
           onClick={() =>
             setExpandedChildGroups((prev) => ({
               ...prev,
@@ -1913,8 +1938,7 @@ export default function ProjectSidebar({
           )}
           <Users className="h-2.5 w-2.5 text-violet-400 shrink-0" />
           <span>
-            {children.length} agent{" "}
-            {children.length === 1 ? "run" : "runs"}
+            {children.length} {childNoun}
           </span>
           {anyRunning && (
             <Loader2 className="h-2.5 w-2.5 animate-spin text-violet-400" />
@@ -2247,6 +2271,18 @@ export default function ProjectSidebar({
                   <Server className="h-3.5 w-3.5" />
                 </button>
               )}
+              {onCreateCaptainSession && (
+                <button
+                  type="button"
+                  aria-label={`New Captain in ${project.name}`}
+                  title={`New Captain in ${project.name}`}
+                  disabled={isCreatingSession}
+                  onClick={() => onCreateCaptainSession(project.id)}
+                  className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-background text-primary/80 hover:text-primary shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
+                >
+                  <Compass className="h-3.5 w-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 aria-label={`New chat in ${project.name}`}
@@ -2323,6 +2359,18 @@ export default function ProjectSidebar({
             <Plus className="h-4 w-4 text-primary shrink-0" />
             <span className="truncate">New chat</span>
           </button>
+          {onCreateCaptainSession && (
+            <button
+              type="button"
+              aria-label="New Workspace Captain"
+              title="New Workspace Captain"
+              disabled={isCreatingSession}
+              onClick={() => onCreateCaptainSession(null)}
+              className="h-9 w-9 inline-flex items-center justify-center rounded-lg border border-primary/25 bg-primary/10 hover:bg-primary/15 text-primary transition-colors shrink-0 cursor-pointer disabled:opacity-60 disabled:pointer-events-none"
+            >
+              <Compass className="h-4 w-4" />
+            </button>
+          )}
           <button
             type="button"
             aria-label="New project"

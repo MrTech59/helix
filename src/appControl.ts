@@ -34,6 +34,7 @@ export type OpenableSidePanelTab =
   | "terminal"
   | "console"
   | "log"
+  | "captain-log"
   | "subagents";
 
 export type SidePanelTab = OpenableSidePanelTab | "launcher";
@@ -210,6 +211,7 @@ const VALID_OPENABLE_TABS = new Set<OpenableSidePanelTab>([
   "terminal",
   "console",
   "log",
+  "captain-log",
   "subagents",
 ]);
 const VALID_SIDE_PANEL_TABS = new Set<SidePanelTab>([
