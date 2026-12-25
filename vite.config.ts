@@ -25,8 +25,13 @@ export default defineConfig(() => ({
         }
       : undefined,
     watch: {
-      // 3. tell Vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**"],
+      // 3. tell Vite to ignore watching Rust sources, build targets, and git worktrees
+      ignored: [
+        "**/src-tauri/**",
+        "**/.helix-worktrees/**",
+        "**/crates/**",
+        "**/target/**",
+      ],
     },
   },
 }));

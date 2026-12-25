@@ -34,6 +34,7 @@ pub struct PendingPermission {
 
 pub const DEFAULT_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2 * 60);
 pub const NO_RESUME_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+pub const DEFAULT_SESSION_LOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
 pub const IDLE_REAPER_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 pub const MAX_SESSION_CONSOLE_ENTRIES: usize = 500;
 pub const MAX_SESSION_ACP_LOGS: usize = 200;
@@ -161,6 +162,7 @@ pub struct AcpSessionManager {
     pub session_config_overrides: TokioMutex<HashMap<String, HashMap<String, String>>>,
     pub idle_timeout: std::time::Duration,
     pub no_resume_idle_timeout: std::time::Duration,
+    pub session_load_timeout: std::time::Duration,
     pub session_allow_all: Arc<TokioMutex<HashSet<String>>>,
     pub session_allowed_tools: Arc<TokioMutex<HashMap<String, HashSet<String>>>>,
     pub active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
@@ -229,6 +231,7 @@ impl Default for AcpSessionManager {
             session_config_overrides: TokioMutex::new(HashMap::new()),
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             no_resume_idle_timeout: NO_RESUME_IDLE_TIMEOUT,
+            session_load_timeout: DEFAULT_SESSION_LOAD_TIMEOUT,
             session_allow_all: Arc::new(TokioMutex::new(HashSet::new())),
             session_allowed_tools: Arc::new(TokioMutex::new(HashMap::new())),
             active_turns: Arc::new(StdMutex::new(HashMap::new())),
@@ -304,6 +307,11 @@ impl AcpSessionManager {
     ) -> Self {
         self.idle_timeout = idle_timeout;
         self.no_resume_idle_timeout = no_resume_idle_timeout;
+        self
+    }
+
+    pub fn with_session_load_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.session_load_timeout = timeout;
         self
     }
 
@@ -434,6 +442,8 @@ impl AcpSessionManager {
             protected_sessions.extend(active.keys().cloned());
         }
 
+        protected_sessions.extend(self.captain_manager.protected_session_ids());
+
         {
             let perms = self.pending_permissions.lock().await;
             for p in perms.values() {
@@ -498,7 +508,9 @@ impl AcpSessionManager {
                         continue;
                     }
                 }
-                let timeout = if cached.can_resume() {
+                let timeout = if cached.can_resume()
+                    && !self.captain_manager.is_tracked_session(session_id)
+                {
                     self.idle_timeout
                 } else {
                     self.no_resume_idle_timeout
@@ -4078,25 +4090,30 @@ async fn ensure_acp_session(
         .filter(|s| !s.trim().is_empty())
     {
         if init_res.supports_session_resume() || init_res.supports_session_load() {
+            let load_timeout = acp_manager.session_load_timeout;
             let resumed = if init_res.supports_session_resume() {
-                client
-                    .session_resume_with_mcp(
+                tokio::time::timeout(
+                    load_timeout,
+                    client.session_resume_with_mcp(
                         existing_id.to_string(),
                         cwd.clone(),
                         mcp_servers.clone(),
-                    )
-                    .await
+                    ),
+                )
+                .await
             } else {
-                client
-                    .session_load_with_mcp(
+                tokio::time::timeout(
+                    load_timeout,
+                    client.session_load_with_mcp(
                         existing_id.to_string(),
                         cwd.clone(),
                         mcp_servers.clone(),
-                    )
-                    .await
+                    ),
+                )
+                .await
             };
             match resumed {
-                Ok(r) => {
+                Ok(Ok(r)) => {
                     context_sent = true;
                     emit_console(
                         sink,
@@ -4108,7 +4125,7 @@ async fn ensure_acp_session(
                     );
                     r
                 }
-                Err(err) => {
+                Ok(Err(err)) => {
                     emit_console(
                         sink,
                         Some(&acp_manager.session_console_logs),
@@ -4120,23 +4137,66 @@ async fn ensure_acp_session(
                             err
                         ),
                     );
-                    client
-                        .session_new_with_mcp(cwd.clone(), mcp_servers.clone())
-                        .await
-                        .map_err(|e| e.to_string())?
+                    tokio::time::timeout(
+                        load_timeout,
+                        client.session_new_with_mcp(cwd.clone(), mcp_servers.clone()),
+                    )
+                    .await
+                    .map_err(|_| {
+                        format!(
+                            "Timed out starting new ACP session after {}s",
+                            load_timeout.as_secs()
+                        )
+                    })?
+                    .map_err(|e| e.to_string())?
+                }
+                Err(_) => {
+                    let msg = format!(
+                        "Timed out resuming previous ACP session ({}) after {}s; closing hung agent process",
+                        existing_id,
+                        load_timeout.as_secs()
+                    );
+                    emit_console(
+                        sink,
+                        Some(&acp_manager.session_console_logs),
+                        session_id,
+                        "error",
+                        Some(agent.name.clone()),
+                        msg.clone(),
+                    );
+                    drop(client);
+                    return Err(msg);
                 }
             }
         } else {
-            client
-                .session_new_with_mcp(cwd.clone(), mcp_servers.clone())
-                .await
-                .map_err(|e| e.to_string())?
+            let load_timeout = acp_manager.session_load_timeout;
+            tokio::time::timeout(
+                load_timeout,
+                client.session_new_with_mcp(cwd.clone(), mcp_servers.clone()),
+            )
+            .await
+            .map_err(|_| {
+                format!(
+                    "Timed out starting new ACP session after {}s",
+                    load_timeout.as_secs()
+                )
+            })?
+            .map_err(|e| e.to_string())?
         }
     } else {
-        client
-            .session_new_with_mcp(cwd.clone(), mcp_servers)
-            .await
-            .map_err(|e| e.to_string())?
+        let load_timeout = acp_manager.session_load_timeout;
+        tokio::time::timeout(
+            load_timeout,
+            client.session_new_with_mcp(cwd.clone(), mcp_servers),
+        )
+        .await
+        .map_err(|_| {
+            format!(
+                "Timed out starting new ACP session after {}s",
+                load_timeout.as_secs()
+            )
+        })?
+        .map_err(|e| e.to_string())?
     };
 
     let acp_session_id = new_res.session_id.clone();

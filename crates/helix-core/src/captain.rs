@@ -338,6 +338,36 @@ impl CaptainManager {
             .unwrap_or(false)
     }
 
+    pub fn is_tracked_session(&self, session_id: &str) -> bool {
+        let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        map.contains_key(session_id)
+    }
+
+    /// Returns Captain session IDs that should not be evicted by the idle reaper
+    /// because they are in a turn, actively monitoring children, awaiting user input,
+    /// or holding queued child wakeup events.
+    pub fn protected_session_ids(&self) -> HashSet<String> {
+        let mut protected = HashSet::new();
+        if let Ok(map) = self.sessions.lock() {
+            for (sid, rt) in map.iter() {
+                if rt.active_turn_id.is_some()
+                    || rt.active_child_count > 0
+                    || !matches!(rt.state, CaptainState::Idle)
+                {
+                    protected.insert(sid.clone());
+                }
+            }
+        }
+        if let Ok(wakeups) = self.pending_wakeups.lock() {
+            for (sid, batch) in wakeups.iter() {
+                if !batch.events.is_empty() || batch.timer_scheduled {
+                    protected.insert(sid.clone());
+                }
+            }
+        }
+        protected
+    }
+
     pub fn end_turn(
         &self,
         session_id: &str,

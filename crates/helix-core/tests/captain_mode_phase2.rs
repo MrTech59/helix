@@ -1063,3 +1063,83 @@ async fn test_connector_captain_curated_mirroring_and_child_permission_forwardin
         assert!(msgs[1].text.contains("bash"));
     }
 }
+
+#[tokio::test]
+async fn test_captain_idle_eviction_protection_and_longer_timeout() {
+    let acp = Arc::new(
+        AcpSessionManager::default()
+            .with_idle_timeouts(Duration::from_secs(120), Duration::from_secs(1800))
+            .with_session_load_timeout(Duration::from_secs(5)),
+    );
+    assert_eq!(acp.session_load_timeout, Duration::from_secs(5));
+
+    let captain_id = "captain-evict-test".to_string();
+    let normal_id = "normal-evict-test".to_string();
+
+    let mut captain_cached = make_cached_session(
+        MockWakeupTransport::silent(captain_id.clone()) as Arc<dyn Transport>,
+        "agent-1",
+        "/tmp",
+    );
+    captain_cached.supports_session_load = true;
+
+    let mut normal_cached = make_cached_session(
+        MockWakeupTransport::silent(normal_id.clone()) as Arc<dyn Transport>,
+        "agent-1",
+        "/tmp",
+    );
+    normal_cached.supports_session_load = true;
+
+    {
+        let mut map = acp.sessions.lock().await;
+        map.insert(captain_id.clone(), captain_cached);
+        map.insert(normal_id.clone(), normal_cached);
+    }
+
+    // Mark captain as actively monitoring 2 child workstreams
+    acp.captain_manager.set_status(
+        &captain_id,
+        helix_core::captain::CaptainState::WaitingOnChildren,
+        "Monitoring 2 active workstreams".to_string(),
+        2,
+    );
+
+    let now = std::time::Instant::now();
+
+    // After 3 minutes (> 2m idle_timeout), normal resumable session is evicted,
+    // but active Captain monitoring children MUST stay alive.
+    let evicted = acp
+        .evict_idle_sessions_at(now + Duration::from_secs(180))
+        .await;
+    assert_eq!(evicted, 1);
+    assert!(acp.sessions.lock().await.contains_key(&captain_id));
+    assert!(!acp.sessions.lock().await.contains_key(&normal_id));
+
+    // Even after 40 minutes, Captain is STILL protected while WaitingOnChildren
+    let evicted_while_active = acp
+        .evict_idle_sessions_at(now + Duration::from_secs(2400))
+        .await;
+    assert_eq!(evicted_while_active, 0);
+    assert!(acp.sessions.lock().await.contains_key(&captain_id));
+
+    // Once Captain transitions to Idle with 0 children, it still uses the 30-minute
+    // no_resume_idle_timeout instead of the aggressive 2-minute timeout.
+    acp.captain_manager.set_status(
+        &captain_id,
+        helix_core::captain::CaptainState::Idle,
+        String::new(),
+        0,
+    );
+    let evicted_at_3m = acp
+        .evict_idle_sessions_at(now + Duration::from_secs(180))
+        .await;
+    assert_eq!(evicted_at_3m, 0);
+    assert!(acp.sessions.lock().await.contains_key(&captain_id));
+
+    // Past 30 minutes while Idle with 0 children, it can finally be evicted cleanly.
+    let evicted_at_31m = acp
+        .evict_idle_sessions_at(now + Duration::from_secs(1860))
+        .await;
+    assert_eq!(evicted_at_31m, 1);
+    assert!(!acp.sessions.lock().await.contains_key(&captain_id));
+}
