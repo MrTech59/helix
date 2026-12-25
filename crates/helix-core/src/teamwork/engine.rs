@@ -581,6 +581,28 @@ pub fn is_terminal_run_status(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "cancelled")
 }
 
+async fn emit_project_activity_for_session(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+) {
+    if sink.is_none() {
+        return;
+    }
+    let project_id: Option<String> =
+        sqlx::query_scalar::<_, Option<String>>("SELECT project_id FROM sessions WHERE id = ?")
+            .bind(session_id)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+    if let Some(pid) = project_id {
+        crate::activity::emit_project_activity_updated(db, acp_manager, sink, &pid).await;
+    }
+}
+
 async fn set_run_status(
     db: &Db,
     sink: Option<&Arc<dyn EventSink>>,
@@ -1003,6 +1025,7 @@ pub async fn start_teamwork_run(
 
     let run = get_teamwork_run(&db, &run_id).await?;
     emit_run_updated(sink.as_ref(), &run);
+    emit_project_activity_for_session(&db, &acp_manager, sink.as_ref(), &run.session_id).await;
 
     if let Some(note_content) = container_fallback_note {
         let _ = add_teamwork_note(
@@ -1385,6 +1408,7 @@ pub async fn resume_teamwork_run(
             return Err(e);
         }
     };
+    emit_project_activity_for_session(&db, &acp_manager, sink.as_ref(), &updated.session_id).await;
 
     tokio::spawn(async move {
         execute_teamwork_dag_inner(sink, db, acp_manager, run_id, run_notify, cancel_rx).await;
@@ -1459,6 +1483,7 @@ pub async fn approve_teamwork_run(
             return Err(e);
         }
     };
+    emit_project_activity_for_session(&db, &acp_manager, sink.as_ref(), &updated.session_id).await;
     tokio::spawn(async move {
         execute_teamwork_dag_inner(sink, db, acp_manager, run_id, run_notify, cancel_rx).await;
     });
@@ -2210,6 +2235,7 @@ pub async fn cancel_teamwork_run(
         .lock()
         .await
         .remove(&run.session_id);
+    emit_project_activity_for_session(&db, &acp_manager, sink.as_ref(), &run.session_id).await;
     Ok(run)
 }
 
@@ -2314,6 +2340,9 @@ pub async fn retry_teamwork_task(
 
     let updated = get_teamwork_task(&db, &task_id).await?;
     emit_task_updated(sink.as_ref(), &updated);
+    if let Ok(run) = get_teamwork_run(&db, &updated.run_id).await {
+        emit_project_activity_for_session(&db, &acp_manager, sink.as_ref(), &run.session_id).await;
+    }
 
     if was_in_progress {
         if let Some(handle) = acp_manager
@@ -2593,6 +2622,9 @@ pub async fn skip_teamwork_task(
         .map_err(|e| e.to_string())?;
     let updated = get_teamwork_task(&db, &task_id).await?;
     emit_task_updated(sink.as_ref(), &updated);
+    if let Ok(run) = get_teamwork_run(&db, &updated.run_id).await {
+        emit_project_activity_for_session(&db, &acp_manager, sink.as_ref(), &run.session_id).await;
+    }
 
     if was_in_progress {
         if let Some(handle) = acp_manager

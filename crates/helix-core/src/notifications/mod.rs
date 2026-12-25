@@ -251,7 +251,7 @@ pub async fn list_notifications(
                OR NOT EXISTS (
                    SELECT 1 FROM projects p
                    WHERE p.id = n.project_id
-                     AND p.lifecycle_status = 'archived'
+                     AND p.lifecycle_status IN ('archived', 'paused')
                )
            )
          ORDER BY n.created_at DESC

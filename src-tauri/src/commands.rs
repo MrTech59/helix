@@ -3432,6 +3432,7 @@ pub async fn review_pull_request(
 
 #[tauri::command]
 pub async fn merge_pull_request(
+    app: AppHandle,
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     project_id: String,
@@ -3439,7 +3440,17 @@ pub async fn merge_pull_request(
     method: Option<String>,
     commit_title: Option<String>,
 ) -> Result<(), String> {
-    service::merge_pull_request(&db, &acp_manager, project_id, number, method, commit_title).await
+    let sink = sink_for(&app);
+    service::merge_pull_request_with_events(
+        &db,
+        &acp_manager,
+        Some(&sink),
+        project_id,
+        number,
+        method,
+        commit_title,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -4748,8 +4759,8 @@ pub async fn delete_queued_task(
     let existing = helix_core::task_queue::get_queued_task(&db, &id).await.ok();
     let project_id = existing.as_ref().map(|t| t.project_id.clone());
     let session_id = existing.as_ref().and_then(|t| t.session_id.clone());
-    helix_core::task_queue::delete_queued_task(&db, &id).await?;
     let sink = sink_for(&app);
+    helix_core::task_queue::delete_queued_task_with_events(&db, Some(&sink), &id).await?;
     helix_core::notifications::emit_inbox_updated(
         Some(&sink),
         "task_deleted",

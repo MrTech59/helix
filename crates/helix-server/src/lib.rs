@@ -3774,7 +3774,12 @@ async fn dispatch_command_extended(
             let existing = helix_core::task_queue::get_queued_task(db, &id).await.ok();
             let project_id = existing.as_ref().map(|t| t.project_id.clone());
             let session_id = existing.as_ref().and_then(|t| t.session_id.clone());
-            helix_core::task_queue::delete_queued_task(db, &id).await?;
+            helix_core::task_queue::delete_queued_task_with_events(
+                db,
+                Some(&state.event_sink),
+                &id,
+            )
+            .await?;
             helix_core::notifications::emit_inbox_updated(
                 Some(&state.event_sink),
                 "task_deleted",
@@ -4741,9 +4746,10 @@ async fn dispatch_command_tail(
                 .get("number")
                 .and_then(|v| v.as_u64())
                 .ok_or_else(|| "Missing 'number'".to_string())?;
-            service::merge_pull_request(
+            service::merge_pull_request_with_events(
                 db,
                 acp,
+                Some(&state.event_sink),
                 str_arg(args, "projectId")?,
                 number,
                 opt_str_arg(args, "method"),

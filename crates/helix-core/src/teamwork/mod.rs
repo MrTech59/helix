@@ -1202,7 +1202,7 @@ pub fn emit_run_updated(sink: Option<&Arc<dyn EventSink>>, run: &TeamworkRun) {
     }
     if matches!(
         run.status.as_str(),
-        "paused" | "failed" | "completed" | "cancelled"
+        "planning" | "running" | "paused" | "failed" | "completed" | "cancelled"
     ) {
         crate::notifications::emit_inbox_updated(
             sink,
@@ -1224,7 +1224,7 @@ pub fn emit_task_updated(sink: Option<&Arc<dyn EventSink>>, task: &TeamworkTask)
     if has_merge_err
         || matches!(
             task.status.as_str(),
-            "failed" | "blocked" | "completed" | "cancelled"
+            "pending" | "failed" | "blocked" | "needs_rework" | "completed" | "cancelled"
         )
     {
         crate::notifications::emit_inbox_updated(
