@@ -310,6 +310,7 @@ import {
   getSessionDraftAttachments,
   setSessionDraft,
   setSessionDraftAttachments,
+  subscribeSessionDraftUpdate,
 } from "../utils/sessionDrafts";
 import {
   addPromptHistoryEntry,
@@ -912,6 +913,15 @@ export default function SessionView({
     () => captainWorkstreams.filter((w) => w.isRunning).length,
     [captainWorkstreams],
   );
+  useEffect(() => {
+    return subscribeSessionDraftUpdate((targetSessionId, nextText) => {
+      if (targetSessionId === session.id) {
+        setInput(nextText);
+        composerInputRef.current?.focus();
+      }
+    });
+  }, [session.id]);
+
   const refreshCaptainWorkstreams = useCallback(async () => {
     if (!isCaptainSession) return;
     setCaptainWorkstreamsLoading(true);

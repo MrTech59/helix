@@ -101,7 +101,7 @@ export interface InitialIssueProjectFilter {
 export interface AllIssuesViewProps {
   projects: Project[];
   initialProjectFilter?: InitialIssueProjectFilter | null;
-  onOpenIssueTab: (target: OpenIssueTabTarget) => void;
+  onOpenIssueTab?: (target: OpenIssueTabTarget) => void;
   onOpenPullRequest?: (
     projectId: string,
     projectName: string,
@@ -111,6 +111,7 @@ export interface AllIssuesViewProps {
   onOpenProject?: (projectId: string) => void;
   onOpenSettings?: () => void;
   onSessionCreated?: (sessionId: string) => void;
+  onSendToCaptain?: (projectId: string, prompt: string) => void | Promise<void>;
   onTaskQueued?: (projectId: string, taskId: string) => void;
 }
 
@@ -137,6 +138,7 @@ export default function AllIssuesView({
   onOpenProject,
   onOpenSettings,
   onSessionCreated,
+  onSendToCaptain,
   onTaskQueued,
 }: AllIssuesViewProps) {
   const [items, setItems] = useState<CrossProjectIssueItem[]>([]);
@@ -683,6 +685,10 @@ export default function AllIssuesView({
   };
 
   const handleRowStartChat = async (item: CrossProjectIssueItem) => {
+    if (onSendToCaptain) {
+      await onSendToCaptain(item.projectId, formatIssueDraftPrompt(item.issue));
+      return;
+    }
     const key = issueItemKey(item);
     setBusyRowKey(key);
     try {
@@ -773,7 +779,7 @@ export default function AllIssuesView({
         if (item) {
           e.preventDefault();
           if (previewKey === selectedKey) {
-            onOpenIssueTab({
+            onOpenIssueTab?.({
               projectId: item.projectId,
               projectName: item.projectName,
               issueScope: item.issueScope,
@@ -1323,7 +1329,7 @@ export default function AllIssuesView({
                                 setPreviewKey(key);
                               }}
                               onDoubleClick={() =>
-                                onOpenIssueTab({
+                                onOpenIssueTab?.({
                                   projectId: item.projectId,
                                   projectName: item.projectName,
                                   issueScope: item.issueScope,
@@ -1440,8 +1446,16 @@ export default function AllIssuesView({
                                   variant="ghost"
                                   size="sm"
                                   disabled={isBusy}
-                                  aria-label={`Start chat for ${item.issue.displayKey}`}
-                                  title="Start Chat (pre-fills composer draft)"
+                                  aria-label={
+                                    onSendToCaptain
+                                      ? `Send ${item.issue.displayKey} to Captain`
+                                      : `Start chat for ${item.issue.displayKey}`
+                                  }
+                                  title={
+                                    onSendToCaptain
+                                      ? "Send to Captain (appends to composer)"
+                                      : "Start Chat (pre-fills composer draft)"
+                                  }
                                   onClick={() => void handleRowStartChat(item)}
                                   className="h-6 px-1.5 text-[11px]"
                                 >
@@ -1463,24 +1477,26 @@ export default function AllIssuesView({
                                 >
                                   <ListTodo className="h-3 w-3" />
                                 </Button>
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  aria-label={`Open ${item.issue.displayKey} in tab`}
-                                  title="Open in Tab"
-                                  onClick={() =>
-                                    onOpenIssueTab({
-                                      projectId: item.projectId,
-                                      projectName: item.projectName,
-                                      issueScope: item.issueScope,
-                                      issue: item.issue,
-                                    })
-                                  }
-                                  className="h-6 px-1.5 text-[11px]"
-                                >
-                                  <ArrowUpRight className="h-3 w-3" />
-                                </Button>
+                                {onOpenIssueTab && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    aria-label={`Open ${item.issue.displayKey} in tab`}
+                                    title="Open in Tab"
+                                    onClick={() =>
+                                      onOpenIssueTab({
+                                        projectId: item.projectId,
+                                        projectName: item.projectName,
+                                        issueScope: item.issueScope,
+                                        issue: item.issue,
+                                      })
+                                    }
+                                    className="h-6 px-1.5 text-[11px]"
+                                  >
+                                    <ArrowUpRight className="h-3 w-3" />
+                                  </Button>
+                                )}
                               </div>
                             </div>
                           );
@@ -1534,13 +1550,16 @@ export default function AllIssuesView({
               issueKey={previewItem.issue.key}
               onBack={() => setPreviewKey(null)}
               backLabel="Close Preview"
-              onOpenInTab={(summary) =>
-                onOpenIssueTab({
-                  projectId: previewItem.projectId,
-                  projectName: previewItem.projectName,
-                  issueScope: previewItem.issueScope,
-                  issue: summary,
-                })
+              onOpenInTab={
+                onOpenIssueTab
+                  ? (summary) =>
+                      onOpenIssueTab({
+                        projectId: previewItem.projectId,
+                        projectName: previewItem.projectName,
+                        issueScope: previewItem.issueScope,
+                        issue: summary,
+                      })
+                  : undefined
               }
               onOpenProject={onOpenProject}
               onOpenSettings={onOpenSettings}

@@ -3,6 +3,7 @@ import { listen as tauriListen } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowUpRight,
   Bot,
   Download,
   GripVertical,
@@ -191,7 +192,8 @@ import {
   markPendingBrowserTransferOpen,
   notifyNativeBrowserLayoutChanged,
 } from "./components/BrowserPanel";
-import { clearSessionDraft } from "./utils/sessionDrafts";
+import { appendSessionDraft, clearSessionDraft } from "./utils/sessionDrafts";
+import { stripMarkdown } from "./utils/stripMarkdown";
 import { clearSessionScrollState } from "./utils/sessionScrollState";
 import { clearSessionSidePanelState } from "./utils/sessionSidePanelState";
 import { playSoundAlert, type SoundAlertEvent } from "./utils/soundAlerts";
@@ -424,8 +426,14 @@ function App() {
   const [uiPreferencesHydrated, setUiPreferencesHydrated] = useState(false);
   const [manualOnboardingOpen, setManualOnboardingOpen] = useState(false);
   const isSimpleMode = settings.uiMode === "simple";
-  const [simpleOverlaySession, setSimpleOverlaySession] =
-    useState<Session | null>(null);
+  type SimpleOverlayEntry =
+    | { kind: "session"; session: Session; backLabel: string }
+    | { kind: "project"; projectId: string; backLabel: string };
+  const [simpleOverlayStack, setSimpleOverlayStack] = useState<
+    SimpleOverlayEntry[]
+  >([]);
+  const topSimpleOverlay =
+    simpleOverlayStack[simpleOverlayStack.length - 1] ?? null;
   const [simpleShowInbox, setSimpleShowInbox] = useState(false);
   const [isMobile, setIsMobile] = useState<boolean>(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -2008,7 +2016,75 @@ function App() {
     }
   };
 
+  const getSimpleRootBackLabel = (): string => {
+    if (simpleShowInbox) return "Back to Inbox";
+    if (focusedPrTabId) return "Back to PRs";
+    if (focusedIssueTabId) return "Back to Issues";
+    if (showMissionControl) return "Back to Mission Control";
+    return "Back to Captain";
+  };
+
+  const getNextSimpleBackLabel = (
+    stack: SimpleOverlayEntry[],
+    explicit?: string,
+  ): string => {
+    if (explicit) return explicit;
+    const prevTop = stack[stack.length - 1];
+    if (!prevTop) return getSimpleRootBackLabel();
+    if (prevTop.kind === "project") {
+      const pname =
+        projects.find((p) => p.id === prevTop.projectId)?.name ?? "Project";
+      return `Back to ${pname}`;
+    }
+    return `Back to ${prevTop.session.title || "Session"}`;
+  };
+
+  const pushSimpleOverlaySession = (
+    session: Session,
+    explicitBackLabel?: string,
+  ) => {
+    if (session.session_kind === "captain") {
+      setSimpleOverlayStack([]);
+      setSimpleShowInbox(false);
+      setShowMissionControl(false);
+      setShowInbox(false);
+      setFocusedProjectTabId(null);
+      setFocusedPrTabId(null);
+      setFocusedIssueTabId(null);
+      openSession(session, "focus");
+      return;
+    }
+    setSimpleOverlayStack((prev) => [
+      ...prev,
+      {
+        kind: "session",
+        session,
+        backLabel: getNextSimpleBackLabel(prev, explicitBackLabel),
+      },
+    ]);
+  };
+
+  const pushSimpleOverlayProject = (
+    projectId: string,
+    explicitBackLabel?: string,
+  ) => {
+    setSelectedProjectId(projectId);
+    void refreshProjectSessions(projectId);
+    setSimpleOverlayStack((prev) => [
+      ...prev,
+      {
+        kind: "project",
+        projectId,
+        backLabel: getNextSimpleBackLabel(prev, explicitBackLabel),
+      },
+    ]);
+  };
+
   const openProjectTab = (projectId: string) => {
+    if (isSimpleMode) {
+      pushSimpleOverlayProject(projectId);
+      return;
+    }
     setSelectedProjectId(projectId);
     setOpenProjectTabIds((prev) =>
       prev.includes(projectId) ? prev : [...prev, projectId],
@@ -2305,7 +2381,11 @@ function App() {
     } else {
       await loadProjects();
     }
-    openSession(child, "split", { parentSessionId: parentSession.id });
+    if (isSimpleMode) {
+      pushSimpleOverlaySession(child, "Back to Captain");
+    } else {
+      openSession(child, "split", { parentSessionId: parentSession.id });
+    }
     await createMessage(child.id, "user", opts.prompt);
     void sendPrompt(child.id, opts.prompt).catch(() => {});
   };
@@ -2321,7 +2401,8 @@ function App() {
   ) => {
     const question = opts.question.trim();
     const quote = opts.quote?.trim() ?? "";
-    const titleSource = question || quote;
+    const cleanQuote = quote ? stripMarkdown(quote) : "";
+    const titleSource = stripMarkdown(question || cleanQuote);
     const words = titleSource.split(/\s+/).filter(Boolean).slice(0, 6).join(" ");
     const shortTitle = words
       ? `BTW: ${words.length > 36 ? `${words.slice(0, 35)}…` : words}`
@@ -2350,18 +2431,26 @@ function App() {
       setBtwDrafts((prev) => ({
         ...prev,
         [child.id]: {
-          quote,
+          quote: cleanQuote || quote,
           parentTitle: parentSession.title,
           parentContext: opts.context?.trim() || undefined,
         },
       }));
-      openSession(child, "split", {
-        parentSessionId: parentSession.id,
-        focusComposer: true,
-      });
+      if (isSimpleMode) {
+        pushSimpleOverlaySession(child, "Back to Captain");
+      } else {
+        openSession(child, "split", {
+          parentSessionId: parentSession.id,
+          focusComposer: true,
+        });
+      }
       return;
     }
-    openSession(child, "split", { parentSessionId: parentSession.id });
+    if (isSimpleMode) {
+      pushSimpleOverlaySession(child, "Back to Captain");
+    } else {
+      openSession(child, "split", { parentSessionId: parentSession.id });
+    }
     if (question) {
       const promptToSend = opts.context?.trim()
         ? `Context from the parent conversation "${parentSession.title}" (read-only background for this side question):\n\n${opts.context.trim()}\n\nSide question:\n${question}`
@@ -2668,18 +2757,46 @@ function App() {
       }
     }
     if (!target) return;
-    if (target.session_kind === "captain") {
-      setSimpleOverlaySession(null);
-      setSimpleShowInbox(false);
-      openSession(target, "focus");
+    pushSimpleOverlaySession(target);
+  };
+
+  const handleSendToCaptainInSimpleMode = async (
+    projectId: string | null,
+    prompt: string,
+  ) => {
+    setSimpleOverlayStack([]);
+    setSimpleShowInbox(false);
+    setShowMissionControl(false);
+    setShowInbox(false);
+    setFocusedProjectTabId(null);
+    setFocusedPrTabId(null);
+    setFocusedIssueTabId(null);
+
+    const existingCaptain =
+      (projectId
+        ? allSessions.find(
+            (s) => s.session_kind === "captain" && s.project_id === projectId,
+          )
+        : null) ??
+      allSessions.find((s) => s.session_kind === "captain" && !s.project_id) ??
+      allSessions.find((s) => s.session_kind === "captain") ??
+      null;
+
+    if (existingCaptain) {
+      appendSessionDraft(existingCaptain.id, prompt);
+      openSession(existingCaptain, "focus", { focusComposer: true });
       return;
     }
-    setSimpleOverlaySession(target);
+
+    const created = await handleCreateCaptainSession(projectId);
+    if (created) {
+      appendSessionDraft(created.id, prompt);
+    }
   };
 
   const handleChangeUiMode = (nextMode: UiMode) => {
     commitSettings((prev) => ({ ...prev, uiMode: nextMode }));
-    setSimpleOverlaySession(null);
+    setSimpleOverlayStack([]);
     setSimpleShowInbox(false);
     if (nextMode === "simple") {
       setShowMissionControl(false);
@@ -2744,7 +2861,7 @@ function App() {
       onboardingCompleted: true,
       uiMode: payload.uiMode,
     }));
-    setSimpleOverlaySession(null);
+    setSimpleOverlayStack([]);
     setSimpleShowInbox(false);
     void listAgentConnections()
       .then(setAgentConnections)
@@ -2965,6 +3082,24 @@ function App() {
   };
 
   const handleQuickCreateSession = async (projectId: string) => {
+    if (isSimpleMode) {
+      setSimpleOverlayStack([]);
+      setSimpleShowInbox(false);
+      setShowMissionControl(false);
+      setShowInbox(false);
+      setFocusedProjectTabId(null);
+      setFocusedPrTabId(null);
+      setFocusedIssueTabId(null);
+      const existingProjectCaptain = allSessions.find(
+        (s) => s.session_kind === "captain" && s.project_id === projectId,
+      );
+      if (existingProjectCaptain) {
+        openSession(existingProjectCaptain, "focus", { focusComposer: true });
+      } else {
+        await handleCreateCaptainSession(projectId);
+      }
+      return;
+    }
     writeLastNewChatProjectId(projectId);
     await runGuardedSessionCreate(async () => {
       try {
@@ -2985,7 +3120,10 @@ function App() {
     });
   };
 
-  const handleCreateCaptainSession = async (projectId: string | null) => {
+  const handleCreateCaptainSession = async (
+    projectId: string | null,
+  ): Promise<Session | null> => {
+    let createdSession: Session | null = null;
     await runGuardedSessionCreate(async () => {
       try {
         const proj = projectId
@@ -3012,6 +3150,7 @@ function App() {
           undefined,
           "captain",
         );
+        createdSession = created;
         if (projectId) {
           await refreshProjectSessions(projectId);
         } else {
@@ -3027,6 +3166,7 @@ function App() {
         console.error("Failed to create Captain session:", err);
       }
     });
+    return createdSession;
   };
 
   const handleCreateQuickChat = async () => {
@@ -3061,6 +3201,17 @@ function App() {
   };
 
   const handleCreateStandaloneSession = async () => {
+    if (isSimpleMode) {
+      setSimpleOverlayStack([]);
+      setSimpleShowInbox(false);
+      setShowMissionControl(false);
+      setShowInbox(false);
+      setFocusedProjectTabId(null);
+      setFocusedPrTabId(null);
+      setFocusedIssueTabId(null);
+      await handleCreateCaptainSession(null);
+      return;
+    }
     const rememberedProjectId = readLastNewChatProjectId();
     const rememberedProject = rememberedProjectId
       ? projects.find((p) => p.id === rememberedProjectId) ?? null
@@ -5330,7 +5481,7 @@ function App() {
             showIssues={settings.showSidebarIssues}
             isCreatingSession={isCreatingSession}
             onSelectView={(view) => {
-              setSimpleOverlaySession(null);
+              setSimpleOverlayStack([]);
               if (view === "inbox") {
                 setSimpleShowInbox(true);
                 return;
@@ -5374,7 +5525,7 @@ function App() {
             }}
             onSelectCaptainSession={(sess) => {
               setSimpleShowInbox(false);
-              setSimpleOverlaySession(null);
+              setSimpleOverlayStack([]);
               setShowMissionControl(false);
               setShowInbox(false);
               setFocusedProjectTabId(null);
@@ -5384,7 +5535,7 @@ function App() {
             }}
             onNewCaptainSession={(projectId) => {
               setSimpleShowInbox(false);
-              setSimpleOverlaySession(null);
+              setSimpleOverlayStack([]);
               setShowMissionControl(false);
               setShowInbox(false);
               setFocusedProjectTabId(null);
@@ -5393,7 +5544,7 @@ function App() {
               void handleCreateCaptainSession(projectId);
             }}
             onToggleInbox={() => {
-              setSimpleOverlaySession(null);
+              setSimpleOverlayStack([]);
               setSimpleShowInbox((v) => !v);
             }}
           />
@@ -5547,7 +5698,11 @@ function App() {
               activeBackendLabel={activeBackendLabel}
               isCreatingSession={isCreatingSession}
               onOpenProject={(pid) => openProjectTab(pid)}
-              onOpenSession={(sid, pid) => void handleOpenSessionById(sid, pid)}
+              onOpenSession={(sid, pid) =>
+                isSimpleMode
+                  ? void handleOpenSessionInSimpleOverlay(sid, pid)
+                  : void handleOpenSessionById(sid, pid)
+              }
               onCreateSession={handleQuickCreateSession}
               onCreateStandaloneSession={handleCreateStandaloneSession}
               onStartTeamworkSession={handleStartTeamworkSession}
@@ -5566,7 +5721,10 @@ function App() {
               <AllIssuesView
                 projects={projects}
                 initialProjectFilter={initialIssueProjectFilter}
-                onOpenIssueTab={openIssueDetailTab}
+                onOpenIssueTab={isSimpleMode ? undefined : openIssueDetailTab}
+                onSendToCaptain={
+                  isSimpleMode ? handleSendToCaptainInSimpleMode : undefined
+                }
                 onOpenPullRequest={(pid, pname, pr, provider) =>
                   openPullRequestDetailTab({
                     projectId: pid,
@@ -5662,7 +5820,9 @@ function App() {
             focusedPrTab.kind === "inbox" ? (
               <AllPullRequestsView
                 projects={projects}
-                onOpenPullRequestTab={openPullRequestDetailTab}
+                onOpenPullRequestTab={
+                  isSimpleMode ? undefined : openPullRequestDetailTab
+                }
                 onReviewCountChange={setPrReviewBadgeCount}
                 onOpenProject={(pid) => {
                   openProjectTab(pid);
@@ -5845,9 +6005,18 @@ function App() {
                         : undefined
                     }
                     onSessionUpdated={handleSessionUpdated}
-                    onSessionForked={(result) =>
-                      handleSessionForked(sess.id, result)
-                    }
+                    onSessionForked={(result) => {
+                      if (isSimpleMode) {
+                        if (result.session.project_id) {
+                          void refreshProjectSessions(result.session.project_id);
+                        } else {
+                          setStandaloneSessions((prev) => [result.session, ...prev]);
+                        }
+                        pushSimpleOverlaySession(result.session, "Back to Captain");
+                      } else {
+                        handleSessionForked(sess.id, result);
+                      }
+                    }}
                     scrollToMessageId={
                       scrollToMessageRequest?.sessionId === sess.id
                         ? scrollToMessageRequest.messageId
@@ -6016,7 +6185,11 @@ function App() {
                         return next;
                       })
                     }
-                    onClose={() => closeSession(sess.id)}
+                    onClose={
+                      isSimpleMode && sess.session_kind === "captain"
+                        ? undefined
+                        : () => closeSession(sess.id)
+                    }
                     onDraftActivity={() => markQuickChatActive(sess.id)}
                     onOpenAgents={() => openSettings("agents")}
                     onOpenSettingsTab={(tab) => openSettings(tab)}
@@ -6295,7 +6468,7 @@ function App() {
               />
             );
           })()}
-          {isSimpleMode && simpleOverlaySession && (
+          {isSimpleMode && topSimpleOverlay && (
             <div
               data-testid="simple-workstream-drawer"
               className="absolute inset-0 z-30 flex justify-end"
@@ -6303,8 +6476,8 @@ function App() {
               <button
                 type="button"
                 data-testid="simple-workstream-backdrop"
-                aria-label="Back to Captain"
-                onClick={() => setSimpleOverlaySession(null)}
+                aria-label={topSimpleOverlay.backLabel}
+                onClick={() => setSimpleOverlayStack([])}
                 className="flex-1 bg-black/35 backdrop-blur-[1px] cursor-default"
               />
               <div className="relative w-full max-w-3xl h-full bg-background border-l border-border shadow-2xl flex flex-col min-w-0">
@@ -6312,50 +6485,166 @@ function App() {
                   <button
                     type="button"
                     data-testid="simple-workstream-back"
-                    onClick={() => setSimpleOverlaySession(null)}
-                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-accent text-xs font-medium text-foreground transition-colors cursor-pointer"
+                    onClick={() =>
+                      setSimpleOverlayStack((prev) => prev.slice(0, -1))
+                    }
+                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-accent text-xs font-medium text-foreground transition-colors cursor-pointer shrink-0"
                   >
                     <ArrowLeft className="h-3.5 w-3.5" />
-                    <span>Back to Captain</span>
+                    <span>{topSimpleOverlay.backLabel}</span>
                   </button>
                   <span className="text-xs text-muted-foreground truncate">
-                    {simpleOverlaySession.title}
+                    {topSimpleOverlay.kind === "session"
+                      ? topSimpleOverlay.session.title
+                      : (projects.find((p) => p.id === topSimpleOverlay.projectId)
+                          ?.name ?? "Project")}
                   </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      data-testid="simple-overlay-open-advanced"
+                      title="Switch to Advanced Mode and open this in a full tab"
+                      onClick={() => {
+                        const entry = topSimpleOverlay;
+                        setSimpleOverlayStack([]);
+                        setSimpleShowInbox(false);
+                        commitSettings((prev) => ({
+                          ...prev,
+                          uiMode: "advanced",
+                        }));
+                        if (entry.kind === "session") {
+                          openSession(entry.session, "focus");
+                        } else {
+                          setSelectedProjectId(entry.projectId);
+                          setOpenProjectTabIds((prev) =>
+                            prev.includes(entry.projectId)
+                              ? prev
+                              : [...prev, entry.projectId],
+                          );
+                          setFocusedProjectTabId(entry.projectId);
+                          setFocusedPrTabId(null);
+                          setFocusedIssueTabId(null);
+                          setShowMissionControl(false);
+                          setShowInbox(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-accent text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                    >
+                      <span>Open in Advanced</span>
+                      <ArrowUpRight className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Close drawer"
+                      onClick={() => setSimpleOverlayStack([])}
+                      className="p-1 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
                 <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-                  <SessionView
-                    key={`simple-overlay-${simpleOverlaySession.id}`}
-                    session={simpleOverlaySession}
-                    projects={projects}
-                    projectName={
-                      simpleOverlaySession.project_id
-                        ? projects.find(
-                            (p) => p.id === simpleOverlaySession.project_id,
-                          )?.name
-                        : undefined
-                    }
-                    onSessionUpdated={(updated) => {
-                      handleSessionUpdated(updated);
-                      if (updated.id === simpleOverlaySession.id) {
-                        setSimpleOverlaySession(updated);
+                  {topSimpleOverlay.kind === "session" ? (
+                    <SessionView
+                      key={`simple-overlay-${topSimpleOverlay.session.id}`}
+                      session={topSimpleOverlay.session}
+                      projects={projects}
+                      projectName={
+                        topSimpleOverlay.session.project_id
+                          ? projects.find(
+                              (p) => p.id === topSimpleOverlay.session.project_id,
+                            )?.name
+                          : undefined
                       }
-                    }}
-                    onOpenSession={(sid) =>
-                      void handleOpenSessionInSimpleOverlay(
-                        sid,
-                        simpleOverlaySession.project_id,
-                      )
-                    }
-                    onOpenAgents={() => openSettings("agents")}
-                    onOpenUsageReport={() => setShowUsageReport(true)}
-                    settings={settings}
-                    onUpdateSettings={(patch) =>
-                      commitSettings((prev) => ({ ...prev, ...patch }))
-                    }
-                    isFocused={true}
-                    isVisible={true}
-                    hideParentBackButton={true}
-                  />
+                      onSessionUpdated={(updated) => {
+                        handleSessionUpdated(updated);
+                        setSimpleOverlayStack((prev) =>
+                          prev.map((item) =>
+                            item.kind === "session" &&
+                            item.session.id === updated.id
+                              ? { ...item, session: updated }
+                              : item,
+                          ),
+                        );
+                      }}
+                      onOpenSession={(sid) =>
+                        void handleOpenSessionInSimpleOverlay(
+                          sid,
+                          topSimpleOverlay.session.project_id,
+                        )
+                      }
+                      onOpenProject={
+                        topSimpleOverlay.session.project_id
+                          ? () =>
+                              pushSimpleOverlayProject(
+                                topSimpleOverlay.session.project_id!,
+                              )
+                          : undefined
+                      }
+                      onOpenAgents={() => openSettings("agents")}
+                      onOpenUsageReport={() => setShowUsageReport(true)}
+                      settings={settings}
+                      onUpdateSettings={(patch) =>
+                        commitSettings((prev) => ({ ...prev, ...patch }))
+                      }
+                      isFocused={true}
+                      isVisible={true}
+                      hideParentBackButton={true}
+                    />
+                  ) : (() => {
+                    const overlayProject = projects.find(
+                      (p) => p.id === topSimpleOverlay.projectId,
+                    );
+                    if (!overlayProject) return null;
+                    return (
+                      <ProjectDetail
+                        key={`simple-overlay-project-${overlayProject.id}`}
+                        project={overlayProject}
+                        onProjectUpdated={handleProjectUpdated}
+                        onProjectDeleted={(pid) => {
+                          setSimpleOverlayStack([]);
+                          handleProjectDeleted(pid);
+                        }}
+                        onSessionSelected={async (id) => {
+                          await refreshProjectSessions(overlayProject.id);
+                          const list = await listSessionsForProject(
+                            overlayProject.id,
+                          );
+                          const found = list.find((s) => s.id === id);
+                          if (found) pushSimpleOverlaySession(found);
+                        }}
+                        onSessionTiled={(session) =>
+                          pushSimpleOverlaySession(session)
+                        }
+                        onSessionDeleted={(id) => {
+                          clearSessionDraft(id);
+                          clearSessionScrollState(id);
+                          clearSessionCompletion(id);
+                          cleanupSessionNativeBrowser(id);
+                          setOpenSessions((prev) =>
+                            prev.filter((s) => s.id !== id),
+                          );
+                          refreshProjectSessions(overlayProject.id);
+                        }}
+                        onOpenMemory={(pid) => {
+                          setSelectedProjectId(pid);
+                          setShowMemory(true);
+                        }}
+                        onOpenWorkerSync={
+                          settings.experimentalProjectWorkerSync
+                            ? (proj) => setWorkerSyncProject(proj)
+                            : undefined
+                        }
+                        onOpenSourceControlSettings={() =>
+                          openSettings("source_control")
+                        }
+                        onStartTeamwork={(pid, initialPrompt) =>
+                          void handleStartProjectTeamwork(pid, initialPrompt)
+                        }
+                        isCreatingSession={isCreatingSession}
+                      />
+                    );
+                  })()}
                 </div>
               </div>
             </div>
@@ -6556,7 +6845,11 @@ function App() {
           onSelectProject={(id) => {
             openProjectTab(id);
           }}
-          onSelectSession={(sess) => openSession(sess, "focus")}
+          onSelectSession={(sess) =>
+            isSimpleMode
+              ? pushSimpleOverlaySession(sess)
+              : openSession(sess, "focus")
+          }
           onSelectSearchHit={(hit) => void handleSelectSearchHit(hit)}
           onMoveSessionToProject={handleMoveSessionToProject}
           onNewQuickChat={handleCreateStandaloneSession}

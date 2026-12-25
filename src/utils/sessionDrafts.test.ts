@@ -1,12 +1,14 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PromptAttachment } from "../types";
 import {
+  appendSessionDraft,
   clearAllSessionDrafts,
   clearSessionDraft,
   getSessionDraft,
   getSessionDraftAttachments,
   setSessionDraft,
   setSessionDraftAttachments,
+  subscribeSessionDraftUpdate,
 } from "./sessionDrafts";
 
 describe("sessionDrafts", () => {
@@ -72,5 +74,20 @@ describe("sessionDrafts", () => {
 
     clearSessionDraft("s2");
     expect(getSessionDraftAttachments("s2")).toEqual([]);
+  });
+
+  it("appends to existing unsent draft without clobbering it and notifies subscribers", () => {
+    const listener = vi.fn();
+    const unsub = subscribeSessionDraftUpdate(listener);
+
+    expect(appendSessionDraft("cap-1", "Fix issue #42")).toBe("Fix issue #42");
+    expect(listener).toHaveBeenCalledWith("cap-1", "Fix issue #42");
+
+    expect(appendSessionDraft("cap-1", "Also check PR #59")).toBe(
+      "Fix issue #42\n\nAlso check PR #59",
+    );
+    expect(getSessionDraft("cap-1")).toBe("Fix issue #42\n\nAlso check PR #59");
+
+    unsub();
   });
 });

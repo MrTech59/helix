@@ -89,7 +89,7 @@ export interface OpenPullRequestTabTarget {
 
 interface AllPullRequestsViewProps {
   projects: Project[];
-  onOpenPullRequestTab: (target: OpenPullRequestTabTarget) => void;
+  onOpenPullRequestTab?: (target: OpenPullRequestTabTarget) => void;
   onOpenProject?: (projectId: string) => void;
   onOpenSettings?: () => void;
   onSessionCreated?: (sessionId: string) => void;
@@ -731,7 +731,7 @@ export default function AllPullRequestsView({
       if (e.key === "o" || (e.key === "Enter" && e.shiftKey)) {
         if (selectedItem) {
           e.preventDefault();
-          onOpenPullRequestTab({
+          onOpenPullRequestTab?.({
             projectId: selectedItem.projectId,
             projectName: selectedItem.projectName,
             repoPath: selectedItem.repoPath,
@@ -1620,7 +1620,7 @@ export default function AllPullRequestsView({
                               }}
                               onClick={() => setSelectedKey(key)}
                               onDoubleClick={() =>
-                                onOpenPullRequestTab({
+                                onOpenPullRequestTab?.({
                                   projectId: item.projectId,
                                   projectName: item.projectName,
                                   repoPath: item.repoPath,
@@ -1829,25 +1829,27 @@ export default function AllPullRequestsView({
                                     </span>
                                   </div>
                                 )}
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon"
-                                  aria-label={`Open PR #${pr.number} in tab`}
-                                  title="Open in tab (o)"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onOpenPullRequestTab({
-                                      projectId: item.projectId,
-                                      projectName: item.projectName,
-                                      repoPath: item.repoPath,
-                                      pr,
-                                    });
-                                  }}
-                                  className="h-6 w-6 text-muted-foreground hover:text-foreground opacity-75 group-hover:opacity-100"
-                                >
-                                  <ArrowUpRight className="h-3.5 w-3.5" />
-                                </Button>
+                                {onOpenPullRequestTab && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    aria-label={`Open PR #${pr.number} in tab`}
+                                    title="Open in tab (o)"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onOpenPullRequestTab({
+                                        projectId: item.projectId,
+                                        projectName: item.projectName,
+                                        repoPath: item.repoPath,
+                                        pr,
+                                      });
+                                    }}
+                                    className="h-6 w-6 text-muted-foreground hover:text-foreground opacity-75 group-hover:opacity-100"
+                                  >
+                                    <ArrowUpRight className="h-3.5 w-3.5" />
+                                  </Button>
+                                )}
                               </div>
                             </div>
                           );
@@ -1897,13 +1899,16 @@ export default function AllPullRequestsView({
             prNumber={selectedItem.pr.number}
             onBack={() => setSelectedKey(null)}
             backLabel="Close Preview"
-            onOpenInTab={(summary) =>
-              onOpenPullRequestTab({
-                projectId: selectedItem.projectId,
-                projectName: selectedItem.projectName,
-                repoPath: selectedItem.repoPath,
-                pr: summary,
-              })
+            onOpenInTab={
+              onOpenPullRequestTab
+                ? (summary) =>
+                    onOpenPullRequestTab({
+                      projectId: selectedItem.projectId,
+                      projectName: selectedItem.projectName,
+                      repoPath: selectedItem.repoPath,
+                      pr: summary,
+                    })
+                : undefined
             }
             onOpenProject={onOpenProject}
             onSessionCreated={onSessionCreated}
@@ -1924,7 +1929,7 @@ export default function AllPullRequestsView({
             const proj =
               linkedProjects.find((lp) => lp.projectId === pid) ??
               projects.find((p) => p.id === pid);
-            onOpenPullRequestTab({
+            onOpenPullRequestTab?.({
               projectId: pid,
               projectName:
                 proj && "projectName" in proj
