@@ -4420,13 +4420,16 @@ export default function SessionView({
       return;
     }
 
-    const newMatch = text.match(/^\/(helix:new|new)$/i);
+    const newMatch = text.match(/^\/(helix:new|new|helix:clear|clear)$/i);
     if (newMatch && onNewSession) {
       const cmdName = newMatch[1].toLowerCase();
-      const agentHasNew = availableCommands.some(
-        (c) => c.name.toLowerCase() === "new",
+      const baseName = cmdName.startsWith("helix:")
+        ? cmdName.slice("helix:".length)
+        : cmdName;
+      const agentHasCmd = availableCommands.some(
+        (c) => c.name.toLowerCase() === baseName,
       );
-      if (cmdName === "helix:new" || !agentHasNew) {
+      if (cmdName.startsWith("helix:") || !agentHasCmd) {
         if (!usingOverride) {
           setInput("");
           setFileResults([]);

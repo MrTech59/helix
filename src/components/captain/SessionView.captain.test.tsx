@@ -701,4 +701,27 @@ describe("SessionView Captain Mode integration", () => {
       expect(screen.getByText(/Removed from memory/i)).toBeTruthy();
     });
   });
+
+  it("aliases /clear to onNewSession in Captain threads", async () => {
+    const onNewSession = vi.fn();
+    listMessagesMock.mockResolvedValue([]);
+
+    render(
+      <SessionView
+        session={captainSession}
+        projectName="helix-acp"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+        onOpenSession={vi.fn()}
+        onNewSession={onNewSession}
+      />,
+    );
+
+    const textarea = await screen.findByPlaceholderText("Type a message...");
+    fireEvent.change(textarea, { target: { value: "/clear" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(onNewSession).toHaveBeenCalledTimes(1);
+    });
+  });
 });

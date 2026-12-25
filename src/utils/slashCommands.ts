@@ -222,6 +222,15 @@ export function buildSlashCommands(params: {
       source: "helix",
       localAction: "new",
     });
+
+    const clearName = agentNames.has("clear") ? "helix:clear" : "clear";
+    claimed.add(clearName.toLowerCase());
+    helixItems.push({
+      name: clearName,
+      description: "Start a fresh session (alias for /new)",
+      source: "helix",
+      localAction: "new",
+    });
   }
 
   const copyName = agentNames.has("copy") ? "helix:copy" : "copy";

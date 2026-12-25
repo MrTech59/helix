@@ -124,6 +124,8 @@ describe("slashCommands", () => {
     expect(byName.has("switch")).toBe(false);
     expect(byName.get("rename")?.source).toBe("helix");
     expect(byName.get("helix:new")?.source).toBe("helix");
+    expect(byName.get("clear")?.source).toBe("helix");
+    expect(byName.get("clear")?.localAction).toBe("new");
     expect(byName.get("copy")?.source).toBe("helix");
     expect(byName.get("browse")?.source).toBe("helix");
     expect(byName.get("btw")?.source).toBe("helix");
