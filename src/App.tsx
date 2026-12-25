@@ -5324,10 +5324,18 @@ function App() {
                       : "chat"
             }
             prBadgeCount={prReviewBadgeCount}
+            showMissionControl={settings.showSidebarMissionControl}
+            showInbox={settings.showSidebarInbox}
+            showPullRequests={settings.showSidebarPullRequests}
+            showIssues={settings.showSidebarIssues}
             isCreatingSession={isCreatingSession}
             onSelectView={(view) => {
-              setSimpleShowInbox(false);
               setSimpleOverlaySession(null);
+              if (view === "inbox") {
+                setSimpleShowInbox(true);
+                return;
+              }
+              setSimpleShowInbox(false);
               if (view === "mission_control") {
                 openMissionControl();
                 return;

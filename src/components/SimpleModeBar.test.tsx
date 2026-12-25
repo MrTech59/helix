@@ -160,11 +160,11 @@ describe("SimpleModeBar", () => {
     expect(formatCompactRelativeTime("2026-12-23T14:00:00Z", now)).toBe("2d");
   });
 
-  it("renders centered view switcher (Chat | Mission Control | PRs | Issues) and highlights active view", async () => {
+  it("renders centered view switcher (Chat | Mission Control | Inbox | PRs | Issues), respects visibility flags, and highlights active view", async () => {
     const user = userEvent.setup();
     const onSelectView = vi.fn();
 
-    render(
+    const { rerender } = render(
       <SimpleModeBar
         captainSessions={captainSessions}
         activeCaptainSessionId="cap-1"
@@ -181,6 +181,7 @@ describe("SimpleModeBar", () => {
     );
 
     expect(screen.getByTestId("simple-view-switcher")).toBeInTheDocument();
+    expect(screen.getByTestId("simple-view-inbox")).toBeInTheDocument();
     expect(screen.getByTestId("simple-view-prs")).toHaveAttribute(
       "aria-current",
       "page",
@@ -195,7 +196,35 @@ describe("SimpleModeBar", () => {
     await user.click(screen.getByTestId("simple-view-mission-control"));
     expect(onSelectView).toHaveBeenCalledWith("mission_control");
 
+    await user.click(screen.getByTestId("simple-view-inbox"));
+    expect(onSelectView).toHaveBeenCalledWith("inbox");
+
     await user.click(screen.getByTestId("simple-view-issues"));
     expect(onSelectView).toHaveBeenCalledWith("issues");
+
+    // Respects sidebar visibility settings
+    rerender(
+      <SimpleModeBar
+        captainSessions={captainSessions}
+        activeCaptainSessionId="cap-1"
+        projects={projects}
+        inboxBadgeCount={0}
+        showingInbox={false}
+        activeView="chat"
+        showMissionControl={false}
+        showInbox={true}
+        showPullRequests={false}
+        showIssues={false}
+        onSelectView={onSelectView}
+        onSelectCaptainSession={vi.fn()}
+        onNewCaptainSession={vi.fn()}
+        onToggleInbox={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("simple-view-chat")).toBeInTheDocument();
+    expect(screen.getByTestId("simple-view-inbox")).toBeInTheDocument();
+    expect(screen.queryByTestId("simple-view-mission-control")).toBeNull();
+    expect(screen.queryByTestId("simple-view-prs")).toBeNull();
+    expect(screen.queryByTestId("simple-view-issues")).toBeNull();
   });
 });

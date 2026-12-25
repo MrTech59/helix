@@ -5109,8 +5109,8 @@ describe("App", () => {
       "Workspace Captain",
     );
 
-    // Open Inbox in Simple Mode and return to Captain in one click
-    await user.click(screen.getByTestId("simple-needs-attention-btn"));
+    // Open Inbox in Simple Mode via the center view switcher and return to Captain in one click
+    await user.click(screen.getByTestId("simple-view-inbox"));
     expect(await screen.findByTestId("simple-inbox-back")).toBeInTheDocument();
     await user.click(screen.getByTestId("simple-inbox-back"));
     await waitFor(() => {

@@ -46,8 +46,13 @@ function getProjectMonogram(name: string): string {
   return single.slice(0, 2).toUpperCase();
 }
 
-export type SimpleModeNavView = "chat" | "mission_control" | "prs" | "issues";
-export type SimpleModeActiveView = SimpleModeNavView | "inbox";
+export type SimpleModeNavView =
+  | "chat"
+  | "mission_control"
+  | "inbox"
+  | "prs"
+  | "issues";
+export type SimpleModeActiveView = SimpleModeNavView;
 
 export interface SimpleModeBarProps {
   captainSessions: Session[];
@@ -58,6 +63,10 @@ export interface SimpleModeBarProps {
   showingInbox: boolean;
   activeView?: SimpleModeActiveView;
   prBadgeCount?: number;
+  showMissionControl?: boolean;
+  showInbox?: boolean;
+  showPullRequests?: boolean;
+  showIssues?: boolean;
   isCreatingSession?: boolean;
   onSelectView?: (view: SimpleModeNavView) => void;
   onSelectCaptainSession: (session: Session) => void;
@@ -74,6 +83,10 @@ export default function SimpleModeBar({
   showingInbox,
   activeView = showingInbox ? "inbox" : "chat",
   prBadgeCount = 0,
+  showMissionControl = true,
+  showInbox = true,
+  showPullRequests = true,
+  showIssues = true,
   isCreatingSession = false,
   onSelectView,
   onSelectCaptainSession,
@@ -334,104 +347,147 @@ export default function SimpleModeBar({
         </div>
       </div>
 
-      {onSelectView && (
-        <nav
-          aria-label="Workspace views"
-          data-testid="simple-view-switcher"
-          className="justify-self-center inline-flex items-center rounded-lg border border-border/60 bg-muted/35 p-0.5 text-xs"
-        >
-          {(
-            [
-              {
-                id: "chat",
-                label: "Chat",
-                testId: "simple-view-chat",
-                icon: MessageSquare,
-              },
-              {
-                id: "mission_control",
-                label: "Mission Control",
-                testId: "simple-view-mission-control",
-                icon: LayoutGrid,
-              },
-              {
-                id: "prs",
-                label: "PRs",
-                testId: "simple-view-prs",
-                icon: GitPullRequest,
-                badge: prBadgeCount > 0 ? prBadgeCount : undefined,
-              },
-              {
-                id: "issues",
-                label: "Issues",
-                testId: "simple-view-issues",
-                icon: CircleDot,
-              },
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon;
-            const isActive = !showingInbox && activeView === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                data-testid={item.testId}
-                aria-current={isActive ? "page" : undefined}
-                onClick={() => {
-                  closeSwitcher();
-                  onSelectView(item.id);
-                }}
-                className={cn(
-                  "inline-flex items-center gap-1.5 h-6 px-2.5 rounded-md font-medium transition-colors cursor-pointer whitespace-nowrap",
-                  isActive
-                    ? "bg-background text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <Icon className="h-3 w-3 shrink-0 opacity-80 hidden sm:inline-block" />
-                <span>{item.label}</span>
-                {"badge" in item && item.badge !== undefined && (
-                  <span className="tabular-nums text-[10px] px-1 rounded-full bg-primary/15 text-primary font-semibold">
-                    {item.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-      )}
+      {onSelectView && (() => {
+        const navItems: Array<{
+          id: SimpleModeNavView;
+          label: string;
+          testId: string;
+          icon: typeof MessageSquare;
+          badge?: number;
+        }> = [
+          {
+            id: "chat",
+            label: "Chat",
+            testId: "simple-view-chat",
+            icon: MessageSquare,
+          },
+          ...(showMissionControl
+            ? [
+                {
+                  id: "mission_control" as const,
+                  label: "Mission Control",
+                  testId: "simple-view-mission-control",
+                  icon: LayoutGrid,
+                },
+              ]
+            : []),
+          ...(showInbox
+            ? [
+                {
+                  id: "inbox" as const,
+                  label: "Inbox",
+                  testId: "simple-view-inbox",
+                  icon: Bell,
+                  badge: inboxBadgeCount > 0 ? inboxBadgeCount : undefined,
+                },
+              ]
+            : []),
+          ...(showPullRequests
+            ? [
+                {
+                  id: "prs" as const,
+                  label: "PRs",
+                  testId: "simple-view-prs",
+                  icon: GitPullRequest,
+                  badge: prBadgeCount > 0 ? prBadgeCount : undefined,
+                },
+              ]
+            : []),
+          ...(showIssues
+            ? [
+                {
+                  id: "issues" as const,
+                  label: "Issues",
+                  testId: "simple-view-issues",
+                  icon: CircleDot,
+                },
+              ]
+            : []),
+        ];
+        if (navItems.length <= 1) return <div />;
+        return (
+          <nav
+            aria-label="Workspace views"
+            data-testid="simple-view-switcher"
+            className="justify-self-center inline-flex items-center rounded-lg border border-border/60 bg-muted/35 p-0.5 text-xs"
+          >
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive =
+                item.id === "inbox"
+                  ? showingInbox || activeView === "inbox"
+                  : !showingInbox && activeView === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-testid={item.testId}
+                  aria-current={isActive ? "page" : undefined}
+                  onClick={() => {
+                    closeSwitcher();
+                    onSelectView(item.id);
+                  }}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 h-6 px-2.5 rounded-md font-medium transition-colors cursor-pointer whitespace-nowrap",
+                    isActive
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <Icon className="h-3 w-3 shrink-0 opacity-80 hidden sm:inline-block" />
+                  <span>{item.label}</span>
+                  {item.badge !== undefined && (
+                    <span
+                      className={cn(
+                        "tabular-nums text-[10px] px-1 rounded-full font-semibold",
+                        item.id === "inbox"
+                          ? "bg-amber-500/20 text-amber-600 dark:text-amber-400"
+                          : "bg-primary/15 text-primary",
+                      )}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        );
+      })()}
 
       <div className="flex items-center gap-1.5 shrink-0 justify-self-end">
-        <button
-          type="button"
-          data-testid="simple-needs-attention-btn"
-          aria-pressed={showingInbox}
-          onClick={onToggleInbox}
-          title={
-            inboxBadgeCount > 0
-              ? `${inboxBadgeCount} item${inboxBadgeCount === 1 ? "" : "s"} needing attention`
-              : "Open Inbox"
-          }
-          className={cn(
-            "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-xs font-medium transition-colors cursor-pointer",
-            showingInbox
-              ? "border-primary/40 bg-primary/15 text-primary"
-              : inboxBadgeCount > 0
-                ? "border-amber-500/40 bg-amber-500/12 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20"
-                : "border-border/70 bg-muted/30 text-muted-foreground hover:bg-accent hover:text-foreground",
-          )}
-        >
-          <Bell className="h-3.5 w-3.5 shrink-0" />
-          <span>{inboxBadgeCount > 0 ? "Needs Attention" : "Inbox"}</span>
-          {inboxBadgeCount > 0 && (
-            <span
-              data-testid="simple-needs-attention-count"
-              className="tabular-nums text-[11px] px-1.5 py-0.25 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 font-semibold"
-            >
-              {inboxBadgeCount}
-            </span>
-          )}
-        </button>
+        {(inboxBadgeCount > 0 || !onSelectView) && (
+          <button
+            type="button"
+            data-testid="simple-needs-attention-btn"
+            aria-pressed={showingInbox}
+            onClick={onToggleInbox}
+            title={
+              inboxBadgeCount > 0
+                ? `${inboxBadgeCount} item${inboxBadgeCount === 1 ? "" : "s"} needing attention`
+                : "Open Inbox"
+            }
+            className={cn(
+              "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-xs font-medium transition-colors cursor-pointer",
+              showingInbox
+                ? "border-primary/40 bg-primary/15 text-primary"
+                : inboxBadgeCount > 0
+                  ? "border-amber-500/40 bg-amber-500/12 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20"
+                  : "border-border/70 bg-muted/30 text-muted-foreground hover:bg-accent hover:text-foreground",
+            )}
+          >
+            <Bell className="h-3.5 w-3.5 shrink-0" />
+            <span>{inboxBadgeCount > 0 ? "Needs Attention" : "Inbox"}</span>
+            {inboxBadgeCount > 0 && (
+              <span
+                data-testid="simple-needs-attention-count"
+                className="tabular-nums text-[11px] px-1.5 py-0.25 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 font-semibold"
+              >
+                {inboxBadgeCount}
+              </span>
+            )}
+          </button>
+        )}
       </div>
     </div>
   );
