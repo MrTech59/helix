@@ -330,7 +330,7 @@ async fn attachment_cleanup_protects_theme_background_assets_until_unreferenced(
 
 #[tokio::test]
 async fn export_and_import_custom_themes_round_trip_merges_without_overwriting_unrelated() {
-    use helix_core::service::{export_custom_themes, import_custom_themes, preview_custom_themes_import};
+    use helix_core::service::{export_custom_themes, import_custom_themes};
     use std::fs;
 
     let tmp_dir = std::env::temp_dir().join(format!(
@@ -352,20 +352,27 @@ async fn export_and_import_custom_themes_round_trip_merges_without_overwriting_u
     save_custom_themes(&export_db, vec![to_export.clone()])
         .await
         .expect("save export theme");
-    let exported = export_custom_themes(&export_db, &tmp_dir).await.expect("export themes");
+    let exported = export_custom_themes(&export_db, &tmp_dir)
+        .await
+        .expect("export themes");
     assert_eq!(exported.file_name, "helix-custom-themes.json");
     assert!(std::path::Path::new(&exported.saved_path).exists());
 
-    let preview = preview_custom_themes_import(std::path::Path::new(&exported.saved_path))
-        .await
-        .expect("preview import");
-    assert_eq!(preview.len(), 1);
-    assert_eq!(preview[0].id, "custom-exported");
+    let contents = fs::read_to_string(&exported.saved_path).expect("read export file");
+    let parsed: serde_json::Value = serde_json::from_str(&contents).expect("parse export json");
+    let themes: Vec<helix_core::theme_ai::CustomThemeRecord> =
+        serde_json::from_value(parsed["themes"].clone()).expect("deserialize themes");
+    assert_eq!(themes.len(), 1);
+    assert_eq!(themes[0].id, "custom-exported");
 
-    let merged = import_custom_themes(&db, preview, None)
+    let merged = import_custom_themes(&db, themes, None)
         .await
         .expect("import themes");
-    assert_eq!(merged.len(), 2, "import must merge with existing themes, not overwrite");
+    assert_eq!(
+        merged.len(),
+        2,
+        "import must merge with existing themes, not overwrite"
+    );
     assert!(merged.iter().any(|t| t.id == "custom-keep"));
     assert!(merged.iter().any(|t| t.id == "custom-exported"));
 

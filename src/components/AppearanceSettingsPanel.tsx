@@ -573,7 +573,7 @@ export default function AppearanceSettingsPanel({
         document.body.appendChild(link);
         link.click();
         link.remove();
-        URL.revokeObjectURL(url);
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
         setExportMessage(
           `Exported ${themes.length} custom theme(s) to helix-custom-themes.json`,
         );
@@ -626,7 +626,7 @@ export default function AppearanceSettingsPanel({
         document.body.appendChild(link);
         link.click();
         link.remove();
-        URL.revokeObjectURL(url);
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
         setExportMessage(`Exported "${theme.name}".`);
       }
     } catch (err) {
@@ -823,37 +823,37 @@ export default function AppearanceSettingsPanel({
             )}
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            {visibleCustomThemes.length > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={atCustomThemeLimit || exporting}
+                onClick={openCreateCustomTheme}
+                className="h-7 px-2.5 text-xs shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                New theme
+              </Button>
+            )}
             {customThemes.length > 0 && (
-              <>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={atCustomThemeLimit || exporting}
-                  onClick={openCreateCustomTheme}
-                  className="h-7 px-2.5 text-xs shrink-0"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  New theme
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={handleExportThemes}
-                  disabled={exporting}
-                  className="h-7 px-2.5 text-xs shrink-0"
-                >
-                  {exporting ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <>
-                      <Download className="h-3.5 w-3.5" />
-                      Export themes
-                    </>
-                  )}
-                </Button>
-              </>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={handleExportThemes}
+                disabled={exporting}
+                className="h-7 px-2.5 text-xs shrink-0"
+              >
+                {exporting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <>
+                    <Download className="h-3.5 w-3.5" />
+                    Export themes
+                  </>
+                )}
+              </Button>
             )}
             <Button
               type="button"
@@ -1020,6 +1020,7 @@ export default function AppearanceSettingsPanel({
                         size="icon"
                         aria-label={`Export ${theme.name}`}
                         title={`Export ${theme.name}`}
+                        disabled={exporting}
                         onClick={(e) => {
                           e.stopPropagation();
                           handleExportSingleTheme(theme);
@@ -1176,6 +1177,9 @@ export default function AppearanceSettingsPanel({
             role="dialog"
             aria-modal="true"
             aria-label="Import custom themes"
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setImportDialogOpen(false);
+            }}
           >
             <div
               className="fixed inset-0 bg-black/40 backdrop-blur-sm"

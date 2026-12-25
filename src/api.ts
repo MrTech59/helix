@@ -217,6 +217,7 @@ import type {
   PendingQueueState,
 } from "./utils/pendingMessages";
 import type { AppearanceSettings, CustomTheme } from "./themes";
+import { sanitizeCustomThemes } from "./themes";
 import type { AppSettings } from "./settings";
 
 // Projects
@@ -2344,32 +2345,39 @@ export type CustomThemesImportPreview = {
 };
 
 export const previewCustomThemesImport = async (
-  source: string | { filePath?: string; jsonText?: string; fileName?: string },
+  source: string | { jsonText?: string; fileName?: string },
 ): Promise<CustomThemesImportPreview> => {
-  if (typeof source === "string") {
-    const themes = await invoke<CustomTheme[]>("preview_custom_themes_import", { filePath: source });
-    return { themes, filePath: source };
+  const jsonText =
+    typeof source === "string"
+      ? source
+      : (source.jsonText ?? "");
+  if (!jsonText.trim()) {
+    throw new Error("Import file is empty.");
   }
-  if (source.filePath && isLocalBackend()) {
-    const themes = await invoke<CustomTheme[]>("preview_custom_themes_import", { filePath: source.filePath });
-    return { themes, filePath: source.filePath, fileName: source.fileName };
-  }
-  const jsonText = source.jsonText ?? "";
   let parsed: unknown;
   try {
     parsed = JSON.parse(jsonText);
   } catch (e) {
-    throw new Error(`Failed to parse JSON: ${e instanceof Error ? e.message : String(e)}`);
+    throw new Error(
+      `Failed to parse JSON: ${e instanceof Error ? e.message : String(e)}`,
+    );
   }
   const rawThemes = Array.isArray(parsed)
     ? parsed
-    : parsed && typeof parsed === "object" && Array.isArray((parsed as { themes?: unknown }).themes)
+    : parsed &&
+        typeof parsed === "object" &&
+        Array.isArray((parsed as { themes?: unknown }).themes)
       ? (parsed as { themes: unknown[] }).themes
       : null;
   if (!rawThemes) {
     throw new Error("Import file is missing a 'themes' array");
   }
-  return { themes: rawThemes as CustomTheme[], fileName: source.fileName, jsonText };
+  const themes = sanitizeCustomThemes(rawThemes);
+  return {
+    themes,
+    fileName: typeof source === "string" ? undefined : source.fileName,
+    jsonText,
+  };
 };
 
 export const importCustomThemes = (

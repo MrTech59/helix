@@ -9720,19 +9720,7 @@ pub fn read_workspace_file_at(
     let canonical = std::fs::canonicalize(&candidate)
         .map_err(|e| format!("Failed to open '{}': {}", norm_req, e))?;
 
-    // Allow files that resolve through a symlink located inside the workspace.
-    // The user-visible path must be lexically within the workspace root and must
-    // not contain traversal segments (e.g. "../escape.mp4").
-    let req_has_traversal = norm_req
-        .split(['/', '\\'])
-        .any(|p| p == "..");
-    let candidate_lexically_in_workspace = candidate.starts_with(&root)
-        && !req_has_traversal
-        && !candidate
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir));
     if !canonical.starts_with(&root)
-        && !candidate_lexically_in_workspace
         && !is_allowed_external_image_path(&canonical)
         && !is_allowed_teamwork_artifact_path(&canonical)
         && !is_allowed_agent_artifact_path(&canonical)
@@ -15475,29 +15463,6 @@ pub async fn export_single_custom_theme(
         format!("{}.json", safe_name)
     };
     write_bytes_to_dir_unique(&file_name, json_payload, dest_dir)
-}
-
-/// Read a theme export JSON file and return the list of themes it contains,
-/// without saving anything. Used to let the user choose which themes to import.
-pub async fn preview_custom_themes_import(
-    file_path: &std::path::Path,
-) -> Result<Vec<crate::theme_ai::CustomThemeRecord>, String> {
-    let contents = std::fs::read_to_string(file_path)
-        .map_err(|e| format!("Failed to read file '{}': {}", file_path.display(), e))?;
-
-    let payload: serde_json::Value = serde_json::from_str(&contents)
-        .map_err(|e| format!("Failed to parse JSON: {}", e))?;
-
-    let themes_array = payload
-        .get("themes")
-        .and_then(|t| t.as_array())
-        .ok_or_else(|| "Import file is missing a 'themes' array".to_string())?;
-
-    let theme_records: Vec<crate::theme_ai::CustomThemeRecord> =
-        serde_json::from_value(serde_json::Value::Array(themes_array.clone()))
-            .map_err(|e| format!("Failed to deserialize themes: {}", e))?;
-
-    Ok(theme_records)
 }
 
 /// Import selected custom themes into the database. Themes are validated and

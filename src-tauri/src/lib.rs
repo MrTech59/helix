@@ -610,7 +610,6 @@ pub fn run() {
             commands::save_custom_themes,
             commands::export_custom_themes,
             commands::export_single_custom_theme,
-            commands::preview_custom_themes_import,
             commands::import_custom_themes,
             commands::get_ui_preferences,
             commands::get_ui_settings,

@@ -252,9 +252,9 @@ describe("AllIssuesView", () => {
     fireEvent.keyDown(window, { key: "j" });
     fireEvent.keyDown(window, { key: "Enter" });
 
-    await waitFor(() => {
-      expect(screen.getByText("Stripe retry details")).toBeInTheDocument();
-    });
+    expect(
+      await screen.findByText("Stripe retry details"),
+    ).toBeInTheDocument();
 
     // Press 'Esc' to close preview
     fireEvent.keyDown(window, { key: "Escape" });
