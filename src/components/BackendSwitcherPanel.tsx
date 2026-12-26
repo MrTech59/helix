@@ -1,87 +1,4 @@
-                      <div className="flex items-center gap-1">
-                        {renamingRemoteId === d.id ? (
-                          <div className="flex items-center gap-2 min-w-0 flex-1">
-                            <Input
-                              value={newRemoteName}
-                              onChange={(e) => setNewRemoteName(e.target.value)}
-                              onBlur={() => {
-                                if (newRemoteName.trim()) {
-                                  void handleRenameRemoteDevice(
-                                    d.id,
-                                    newRemoteName.trim(),
-                                  );
-                                } else {
-                                  setRenamingRemoteId(null);
-                                }
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter" && newRemoteName.trim()) {
-                                  void handleRenameRemoteDevice(
-                                    d.id,
-                                    newRemoteName.trim(),
-                                  );
-                                }
-                                if (e.key === "Escape") {
-                                  setRenamingRemoteId(null);
-                                }
-                              }}
-                              className="w-full text-xs"
-                              autoFocus
-                              defaultValue={d.device_name}
-                            />
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-2 min-w-0">
-                            <Smartphone className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                            <span className="font-medium truncate">
-                              {d.device_name}
-                            </span>
-                            <span className="text-muted-foreground font-mono text-[11px]">
-                              (
-                              {typeof d.device_id === "string"
-                                ? d.device_id.slice(0, 8)
-                                : "unknown"}
-                              …)
-                            </span>
-                          </div>
-                        )}
-                        {renamingRemoteId === d.id ? (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                              setRenamingRemoteId(null);
-                              setNewRemoteName("");
-                            }}
-                            className="h-6 px-2 text-xs"
-                          >
-                            Cancel
-                          </Button>
-                        ) : (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                              setRenamingRemoteId(d.id);
-                              setNewRemoteName(d.device_name);
-                            }}
-                            className="h-6 px-2 text-xs"
-                          >
-                            Rename
-                          </Button>
-                        )}
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => handleRevokeDevice(d.id)}
-                          className="h-6 px-2 text-xs text-destructive hover:text-destructive"
-                        >
-                          Revoke
-                        </Button>
-                      </div>import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
@@ -492,7 +409,9 @@ export default function BackendSwitcherPanel({
     try {
       const updated = await renameRemoteDevice(activeRemote, id, name);
       setDevices((prev) =>
-        prev.map((d) => (d.id === id ? { ...d, device_name: updated.device_name } : d)),
+        prev.map((d) =>
+          d.id === id ? { ...d, device_name: updated.device_name } : d,
+        ),
       );
       setRenamingRemoteId(null);
       setNewRemoteName("");
@@ -1719,15 +1638,90 @@ export default function BackendSwitcherPanel({
                           …)
                         </span>
                       </div>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => handleRevokeDevice(d.id)}
-                        className="h-6 px-2 text-xs text-destructive hover:text-destructive"
-                      >
-                        Revoke
-                      </Button>
+                      <div className="flex items-center gap-1">
+                        {renamingRemoteId === d.id ? (
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <Input
+                              value={newRemoteName}
+                              onChange={(e) => setNewRemoteName(e.target.value)}
+                              onBlur={() => {
+                                if (newRemoteName.trim()) {
+                                  void handleRenameRemoteDevice(
+                                    d.id,
+                                    newRemoteName.trim(),
+                                  );
+                                } else {
+                                  setRenamingRemoteId(null);
+                                }
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" && newRemoteName.trim()) {
+                                  void handleRenameRemoteDevice(
+                                    d.id,
+                                    newRemoteName.trim(),
+                                  );
+                                }
+                                if (e.key === "Escape") {
+                                  setRenamingRemoteId(null);
+                                }
+                              }}
+                              className="w-full text-xs"
+                              autoFocus
+                              defaultValue={d.device_name}
+                            />
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Smartphone className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                            <span className="font-medium truncate">
+                              {d.device_name}
+                            </span>
+                            <span className="text-muted-foreground font-mono text-[11px]">
+                              (
+                              {typeof d.device_id === "string"
+                                ? d.device_id.slice(0, 8)
+                                : "unknown"}
+                              …)
+                            </span>
+                          </div>
+                        )}
+                        {renamingRemoteId === d.id ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setRenamingRemoteId(null);
+                              setNewRemoteName("");
+                            }}
+                            className="h-6 px-2 text-xs"
+                          >
+                            Cancel
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setRenamingRemoteId(d.id);
+                              setNewRemoteName(d.device_name);
+                            }}
+                            className="h-6 px-2 text-xs"
+                          >
+                            Rename
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleRevokeDevice(d.id)}
+                          className="h-6 px-2 text-xs text-destructive hover:text-destructive"
+                        >
+                          Revoke
+                        </Button>
+                      </div>
                     </div>
                   ))}
                 </div>
