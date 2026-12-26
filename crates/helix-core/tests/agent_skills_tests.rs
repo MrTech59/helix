@@ -641,6 +641,7 @@ async fn import_git_skills_clones_and_saves_global_skills() {
 
     // Run import against the seed repo path.
     let keys = helix_core::skills::import_git_skills(seed.path().to_str().unwrap())
+        .await
         .expect("import git skills");
 
     // Should have imported both skills.
@@ -658,17 +659,17 @@ async fn import_git_skills_clones_and_saves_global_skills() {
     assert!(global_root.join("release-notes/SKILL.md").exists());
 }
 
-#[test]
-fn import_git_skills_rejects_empty_url() {
-    let err = helix_core::skills::import_git_skills("").unwrap_err();
+#[tokio::test]
+async fn import_git_skills_rejects_empty_url() {
+    let err = helix_core::skills::import_git_skills("").await.unwrap_err();
     assert!(err.contains("cannot be empty"));
 
-    let err = helix_core::skills::import_git_skills("   ").unwrap_err();
+    let err = helix_core::skills::import_git_skills("   ").await.unwrap_err();
     assert!(err.contains("cannot be empty"));
 }
 
-#[test]
-fn import_git_skills_safety_scan_rejects_reverse_shell() {
+#[tokio::test]
+async fn import_git_skills_safety_scan_rejects_reverse_shell() {
     let seed = TempDir::new("helix-import-malicious");
     std::process::Command::new("git")
         .args(["init", seed.path().to_str().unwrap()])
@@ -708,7 +709,7 @@ fn import_git_skills_safety_scan_rejects_reverse_shell() {
         .output()
         .expect("git commit");
 
-    let err = helix_core::skills::import_git_skills(seed.path().to_str().unwrap())
+    let err = helix_core::skills::import_git_skills(seed.path().to_str().unwrap()).await
         .unwrap_err();
     assert!(
         err.contains("Safety scan rejected"),
@@ -717,8 +718,8 @@ fn import_git_skills_safety_scan_rejects_reverse_shell() {
     );
 }
 
-#[test]
-fn import_git_skills_safety_scan_rejects_path_traversal() {
+#[tokio::test]
+async fn import_git_skills_safety_scan_rejects_path_traversal() {
     let seed = TempDir::new("helix-import-traversal");
     std::process::Command::new("git")
         .args(["init", seed.path().to_str().unwrap()])
@@ -758,7 +759,7 @@ fn import_git_skills_safety_scan_rejects_path_traversal() {
         .output()
         .expect("git commit");
 
-    let err = helix_core::skills::import_git_skills(seed.path().to_str().unwrap())
+    let err = helix_core::skills::import_git_skills(seed.path().to_str().unwrap()).await
         .unwrap_err();
     assert!(
         err.contains("Safety scan rejected"),
@@ -767,8 +768,8 @@ fn import_git_skills_safety_scan_rejects_path_traversal() {
     );
 }
 
-#[test]
-fn import_git_skills_safety_scan_rejects_base64_payload() {
+#[tokio::test]
+async fn import_git_skills_safety_scan_rejects_base64_payload() {
     let seed = TempDir::new("helix-import-base64");
     std::process::Command::new("git")
         .args(["init", seed.path().to_str().unwrap()])
@@ -808,7 +809,7 @@ fn import_git_skills_safety_scan_rejects_base64_payload() {
         .output()
         .expect("git commit");
 
-    let err = helix_core::skills::import_git_skills(seed.path().to_str().unwrap())
+    let err = helix_core::skills::import_git_skills(seed.path().to_str().unwrap()).await
         .unwrap_err();
     assert!(
         err.contains("Safety scan rejected"),

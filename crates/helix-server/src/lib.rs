@@ -2106,6 +2106,11 @@ async fn dispatch_command_core(
                 .await?;
             Ok(Value::Null)
         }
+        "import_git_skills" => {
+            let git_url = str_arg(args, "gitUrl")?;
+            let res = helix_core::skills::import_git_skills(&git_url).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "create_session" => {
             let worker_node_id = opt_str_arg(args, "workerNodeId");
             let remote_working_dir = opt_str_arg(args, "remoteWorkingDir");

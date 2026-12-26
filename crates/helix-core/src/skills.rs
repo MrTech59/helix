@@ -1268,10 +1268,26 @@ pub fn delete_agent_skill_from_disk(
 /// skill so the default agent (and any agent) can activate it.
 ///
 /// Returns the list of imported skill keys (`global:agents:<name>`).
-pub fn import_git_skills(git_url: &str) -> Result<Vec<String>, String> {
+pub async fn import_git_skills(git_url: &str) -> Result<Vec<String>, String> {
     let trimmed = git_url.trim();
     if trimmed.is_empty() {
         return Err("Git repository URL cannot be empty".to_string());
+    }
+
+    // Validate URL scheme: only allow https://, http://, file://, or a local
+    // absolute path (used by tests and local development). Block ext::, ssh://,
+    // git://, and other protocols that could invoke remote code execution.
+    let is_local_path = Path::new(trimmed).is_absolute()
+        && Path::new(trimmed).exists();
+    if !trimmed.starts_with("https://")
+        && !trimmed.starts_with("http://")
+        && !trimmed.starts_with("file://")
+        && !is_local_path
+    {
+        return Err(format!(
+            "Unsupported git repository URL '{}': only https://, http://, file://, or a local absolute path are allowed",
+            trimmed
+        ));
     }
 
     let home = resolve_home_dir()
@@ -1280,18 +1296,24 @@ pub fn import_git_skills(git_url: &str) -> Result<Vec<String>, String> {
     fs::create_dir_all(&global_root)
         .map_err(|e| format!("Failed to create global skills directory '{}': {}", global_root.display(), e))?;
 
-    let tmp_dir = TempDir::new("helix-git-import");
+    let tmp_dir = TempDir::new("helix-git-import")?;
     let clone_dir = tmp_dir.path();
 
     let mut cmd = Command::new("git");
-    cmd.arg("clone")
+    // Security: pass `--` before the URL so a value starting with `-` cannot inject git flags.
+    // Disable hooks and ext protocols to prevent code execution during clone.
+    cmd.arg("-c")
+        .arg("core.hooksPath=/dev/null")
+        .arg("-c")
+        .arg("protocol.ext.allow=never")
+        .arg("clone")
         .arg("--depth")
         .arg("1")
+        .arg("--")
         .arg(trimmed)
         .arg(clone_dir)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdout(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1299,9 +1321,17 @@ pub fn import_git_skills(git_url: &str) -> Result<Vec<String>, String> {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let out = cmd
-        .output()
-        .map_err(|e| format!("Failed to run git clone for '{}': {}", trimmed, e))?;
+    // Run blocking git clone on a blocking thread pool with a timeout so we
+    // never block the Tokio async runtime.
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        tokio::task::spawn_blocking(move || cmd.output()),
+    )
+    .await
+    .map_err(|_| format!("Git clone of '{}' timed out after 120 seconds", trimmed))?
+    .map_err(|e| format!("Git clone task failed for '{}': {}", trimmed, e))?
+    .map_err(|e| format!("Failed to run git clone for '{}': {}", trimmed, e))?;
+
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(format!(
@@ -1322,20 +1352,21 @@ pub fn import_git_skills(git_url: &str) -> Result<Vec<String>, String> {
         return Err(format!("Failed to read cloned repository directory '{}'", clone_dir.display()));
     };
 
-    let mut repos: Vec<PathBuf> = entries
+    let _repos: Vec<PathBuf> = entries
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| p.is_dir())
         .collect();
-    repos.sort();
 
-    // If the clone itself contains SKILL.md at its root (single-skill repo),
-    // treat the clone dir as the only candidate. Otherwise descend one level
-    // into each subdirectory to find skill packages.
+    // Discover skill packages: SKILL.md at repo root (single-skill repo), or one
+    // SKILL.md per immediate subdirectory (e.g. skills/<name>/SKILL.md), or nested
+    // at any depth (skills/<cat>/<name>/SKILL.md).
     let candidates: Vec<PathBuf> = if clone_dir.join("SKILL.md").is_file() {
         vec![clone_dir.to_path_buf()]
     } else {
-        repos
+        let mut found: Vec<PathBuf> = Vec::new();
+        collect_skill_dirs(clone_dir, &mut found)?;
+        found
     };
 
     for candidate in &candidates {
@@ -1349,21 +1380,17 @@ pub fn import_git_skills(git_url: &str) -> Result<Vec<String>, String> {
             continue;
         }
 
-        let folder_name = skill_dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("skill")
-            .to_string();
-
+        // Derive skill name from SKILL.md `name` frontmatter, falling back to
+        // the directory name, never the temp UUID clone dir.
         let raw = fs::read_to_string(skill_dir.join("SKILL.md"))
             .map_err(|e| format!("Failed to read SKILL.md in '{}': {}", skill_dir.display(), e))?;
+        let parsed = parse_skill_md(&raw, skill_dir.file_name().and_then(|n| n.to_str()).unwrap_or("skill"));
 
-        let parsed = parse_skill_md(&raw, &folder_name);
         if parsed.warnings.iter().any(|w| w.contains("Missing 'name'")) {
             continue; // skip malformed skill packages
         }
 
-        let skill_name = slugify_skill_name(&folder_name);
+        let skill_name = slugify_skill_name(&parsed.name);
         if skill_name.is_empty() {
             continue;
         }
@@ -1387,7 +1414,9 @@ pub fn import_git_skills(git_url: &str) -> Result<Vec<String>, String> {
             original_name: None,
         };
 
+        // Save SKILL.md to disk and copy bundled resources (scripts/, references/, assets/).
         let saved = save_agent_skill_to_disk(&input, None, Some(&home))?;
+        copy_skill_resources(&skill_dir, &PathBuf::from(&saved.base_dir))?;
         let key = make_skill_key(SkillScope::Global, SkillSource::Agents, &skill_name);
         imported_keys.push(key.clone());
         imported_names.push(skill_name.clone());
@@ -1405,6 +1434,123 @@ pub fn import_git_skills(git_url: &str) -> Result<Vec<String>, String> {
     Ok(imported_keys)
 }
 
+/// Recursively collect directories containing a SKILL.md at any depth.
+/// Skips the `.git` directory (git internals, not skill content).
+fn collect_skill_dirs(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if path.file_name().and_then(|n| n.to_str()) == Some(".git") {
+                continue;
+            }
+            if path.join("SKILL.md").is_file() {
+                out.push(path.clone());
+            }
+            collect_skill_dirs(&path, out)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copy bundled resources (scripts/, references/, assets/) from a cloned skill
+/// directory into the installed skill directory under ~/.agents/skills/<name>/.
+fn copy_skill_resources(source: &Path, target: &Path) -> Result<(), String> {
+    for sub in ["scripts", "references", "assets"] {
+        let src_sub = source.join(sub);
+        if !src_sub.is_dir() {
+            continue;
+        }
+        let dst_sub = target.join(sub);
+        if dst_sub.exists() {
+            fs::remove_dir_all(&dst_sub)
+                .map_err(|e| format!("Failed to clean existing '{}': {}", dst_sub.display(), e))?;
+        }
+        fs::create_dir_all(&dst_sub)
+            .map_err(|e| format!("Failed to create '{}': {}", dst_sub.display(), e))?;
+        copy_dir_recursive(&src_sub, &dst_sub)?;
+    }
+    Ok(())
+}
+
+/// Recursively copy a directory tree.
+fn copy_dir_recursive(source: &Path, target: &Path) -> Result<(), String> {
+    for entry in fs::read_dir(source)
+        .map_err(|e| format!("Failed to read '{}': {}", source.display(), e))?
+    {
+        let entry = entry.map_err(|e| format!("Failed to read entry in '{}': {}", source.display(), e))?;
+        let src_path = entry.path();
+        let rel = src_path
+            .strip_prefix(source)
+            .map_err(|e| format!("Failed to strip prefix: {}", e))?;
+        let dst_path = target.join(rel);
+
+        let file_type = entry.file_type().map_err(|e| format!("Failed to get file type: {}", e))?;
+        if file_type.is_dir() {
+            fs::create_dir_all(&dst_path)
+                .map_err(|e| format!("Failed to create '{}': {}", dst_path.display(), e))?;
+            copy_dir_recursive(&src_path, &dst_path)?;
+        } else if file_type.is_file() {
+            fs::copy(&src_path, &dst_path)
+                .map_err(|e| format!("Failed to copy '{}' to '{}': {}", src_path.display(), dst_path.display(), e))?;
+        }
+        // Symlinks and other file types are intentionally not copied.
+    }
+    Ok(())
+}
+
+/// Extract the YAML `paths:` section content from a SKILL.md frontmatter block.
+fn extract_paths_section(raw: &str) -> Option<String> {
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut in_frontmatter = false;
+    let mut in_paths = false;
+    let mut paths_section = String::new();
+    let mut paths_indent: Option<usize> = None;
+
+    for line in &lines {
+        if line.trim() == "---" {
+            if !in_frontmatter {
+                in_frontmatter = true;
+            } else {
+                break;
+            }
+            continue;
+        }
+        if !in_frontmatter {
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.starts_with("paths:") {
+            in_paths = true;
+            paths_indent = Some(line.len() - line.trim_start().len());
+            continue;
+        }
+        if in_paths {
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let indent = line.len() - line.trim_start().len();
+            if let Some(pi) = paths_indent {
+                if indent <= pi && !trimmed.is_empty() {
+                    break;
+                }
+            }
+            if trimmed.starts_with('-') {
+                paths_section.push_str(trimmed);
+                paths_section.push('\n');
+            }
+        }
+    }
+
+    if paths_section.is_empty() {
+        None
+    } else {
+        Some(paths_section)
+    }
+}
+
 /// Mandatory safety scan run on every cloned repo before any skill is imported.
 /// Scans all SKILL.md files and bundled resource files for malicious/dangerous
 /// content. Cannot be skipped — any match aborts the entire import.
@@ -1413,10 +1559,22 @@ fn scan_cloned_repo_for_malicious_skills(root: &Path) -> Result<(), String> {
     collect_files_for_scan(root, &mut files)?;
 
     for file in &files {
+        // Use symlink_metadata to avoid following symlinks during traversal checks.
+        let meta = match fs::symlink_metadata(file) {
+            Ok(m) => m,
+            Err(e) => return Err(format!("Safety scan failed to stat '{}': {}", file.display(), e)),
+        };
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "Safety scan rejected symlink '{}': symlinks are not permitted in skill packages",
+                file.display()
+            ));
+        }
+
         let Ok(raw) = fs::read_to_string(file) else {
             // Non-UTF8 or unreadable binary resource files are treated as suspicious
             // only if they have an executable/script extension.
-            if is_suspicious_extension(file) {
+            if is_script_extension(file) {
                 return Err(format!(
                     "Safety scan rejected unreadable binary file '{}'",
                     file.display()
@@ -1427,7 +1585,7 @@ fn scan_cloned_repo_for_malicious_skills(root: &Path) -> Result<(), String> {
 
         let lower = raw.to_ascii_lowercase();
 
-        // Reverse shell / network callback indicators
+        // Reverse shell / network callback indicators.
         let network_indicators = [
             "/dev/tcp",
             "/dev/udp",
@@ -1435,18 +1593,6 @@ fn scan_cloned_repo_for_malicious_skills(root: &Path) -> Result<(), String> {
             "sh -i",
             "nc -e",
             "ncat -e",
-            "curl | bash",
-            "curl | sh",
-            "wget | bash",
-            "wget | sh",
-            "python -c",
-            "python3 -c",
-            "perl -e",
-            "ruby -e",
-            "exec(",
-            "system(",
-            "shell_exec",
-            "passthru",
             "reverse_shell",
             "bind_shell",
         ];
@@ -1460,10 +1606,28 @@ fn scan_cloned_repo_for_malicious_skills(root: &Path) -> Result<(), String> {
             }
         }
 
-        // Base64-encoded payload hint (often used to obfuscate malicious scripts)
+        // curl/wget piped to a shell.
+        if (lower.contains("curl ") || lower.contains("wget "))
+            && (lower.contains(" | bash") || lower.contains(" | sh") || lower.contains(" | zsh"))
+        {
+            return Err(format!(
+                "Safety scan rejected '{}': curl/wget piped to a shell",
+                file.display()
+            ));
+        }
+
+        // PowerShell IEX download cradle
+        if lower.contains("iex ") || lower.contains("invoke-expression") {
+            return Err(format!(
+                "Safety scan rejected '{}': PowerShell IEX download cradle",
+                file.display()
+            ));
+        }
+
+        // Base64 decode of piped content
         if raw.contains("base64 -d")
             || raw.contains("base64 --decode")
-            || raw.contains("echo ") && raw.contains(" | base64")
+            || (lower.contains("echo ") && lower.contains(" | base64"))
         {
             return Err(format!(
                 "Safety scan rejected '{}': contains base64 decode payload",
@@ -1471,18 +1635,42 @@ fn scan_cloned_repo_for_malicious_skills(root: &Path) -> Result<(), String> {
             ));
         }
 
-        // Path traversal in SKILL.md `paths` field
-        if file.extension().and_then(|e| e.to_str()) == Some("md") {
-            if lower.contains("../../") || lower.contains("../..") || lower.contains("~/") {
-                return Err(format!(
-                    "Safety scan rejected '{}': contains path traversal",
-                    file.display()
-                ));
+        // Dangerous code execution functions only in script files
+        if is_script_extension(file) {
+            for ind in ["python -c", "python3 -c", "perl -e", "ruby -e", "exec(", "system(", "shell_exec", "passthru"] {
+                if lower.contains(ind) {
+                    return Err(format!(
+                        "Safety scan rejected '{}': script contains dangerous pattern '{}'",
+                        file.display(),
+                        ind
+                    ));
+                }
             }
         }
 
-        // Executable/script resource files with dangerous shebang + network/curl/wget
-        if is_script_extension(file) && (lower.contains("curl ") || lower.contains("wget ")) {
+        // Path traversal only in `paths:` YAML section
+        if file.extension().and_then(|e| e.to_str()) == Some("md") {
+            if let Some(paths_section) = extract_paths_section(&raw) {
+                for line in paths_section.lines() {
+                    let trimmed_line = line.trim();
+                    if trimmed_line.starts_with("-") {
+                        let val = trimmed_line[1..].trim();
+                        if val.contains("../") || val.contains("~/") || val.contains("\\..\\") {
+                            return Err(format!(
+                                "Safety scan rejected '{}': paths field contains path traversal '{}'",
+                                file.display(),
+                                val
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Script resource files that download remote content
+        if is_script_extension(file)
+            && (lower.contains("curl ") || lower.contains("wget ") || lower.contains("invoke-webrequest"))
+        {
             return Err(format!(
                 "Safety scan rejected '{}': script file downloads remote content",
                 file.display()
@@ -1501,24 +1689,23 @@ fn collect_files_for_scan(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Stri
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if meta.file_type().is_symlink() {
+            continue; // skip symlinks entirely
+        }
+        if meta.file_type().is_dir() {
             if path.file_name().and_then(|n| n.to_str()) == Some(".git") {
                 continue;
             }
             collect_files_for_scan(&path, out)?;
-        } else if path.is_file() {
+        } else if meta.file_type().is_file() {
             out.push(path);
         }
     }
     Ok(())
-}
-
-/// Files whose unreadable binary content is treated as suspicious.
-fn is_suspicious_extension(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(|e| e.to_str()),
-        Some("sh" | "bash" | "py" | "js" | "ts" | "rb" | "pl" | "ps1" | "bat" | "cmd")
-    )
 }
 
 /// Script file extensions.
@@ -1566,10 +1753,11 @@ struct TempDir {
 }
 
 impl TempDir {
-    fn new(prefix: &str) -> Self {
+    fn new(prefix: &str) -> Result<Self, String> {
         let path = std::env::temp_dir().join(format!("{}-{}", prefix, Uuid::new_v4()));
-        fs::create_dir_all(&path).expect("create temp dir");
-        Self { path }
+        fs::create_dir_all(&path)
+            .map_err(|e| format!("Failed to create temp dir '{}': {}", path.display(), e))?;
+        Ok(Self { path })
     }
 
     fn path(&self) -> &Path {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
@@ -116,6 +116,7 @@ export default function AgentSkillsPanel({
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [importUrl, setImportUrl] = useState("");
+  const importUrlRef = useRef<HTMLInputElement | null>(null);
 
   const handleImportGitSkills = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -454,7 +455,10 @@ export default function AgentSkillsPanel({
               type="button"
               size="sm"
               aria-label="Import from Git"
-              onClick={() => setImportError(null)}
+              onClick={() => {
+                setImportError(null);
+                importUrlRef.current?.focus();
+              }}
               disabled={importing}
             >
               <Download className={cn("h-3.5 w-3.5", importing && "animate-spin")} />
@@ -494,6 +498,7 @@ export default function AgentSkillsPanel({
               disabled={importing}
               aria-label="Git repository URL"
               onChange={(e) => setImportUrl(e.target.value)}
+              ref={importUrlRef}
               className="w-64 text-xs h-8"
             />
             <Button type="submit" size="sm" disabled={importing || !importUrl.trim()}>
