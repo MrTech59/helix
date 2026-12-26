@@ -3766,9 +3766,6 @@ function App() {
       !remainingInbox &&
       !remainingMc;
 
-    if (nothingLeft) {
-      remainingMc = true;
-    }
 
     let preferredFocusAfterClose: string | null = null;
     if (sessionIdsToClose.size > 0) {
@@ -4218,13 +4215,6 @@ function App() {
   }, [isMobile, refreshInboxSummary]);
 
   const closeMissionControlTab = useCallback(() => {
-    const hasOtherTabs =
-      openInboxTab ||
-      openSessions.length > 0 ||
-      openProjectTabIds.length > 0 ||
-      openPrTabs.length > 0 ||
-      openIssueTabs.length > 0;
-    if (!hasOtherTabs) return;
     const wasActive =
       showMissionControl ||
       (!showInbox &&
@@ -5675,15 +5665,7 @@ function App() {
             }
             missionControlBadgeCount={missionControlAttentionCount}
             onSelectMissionControlTab={openMissionControl}
-            onCloseMissionControlTab={
-              openInboxTab ||
-              openSessions.length > 0 ||
-              openProjectTabs.length > 0 ||
-              openPrTabs.length > 0 ||
-              openIssueTabs.length > 0
-                ? closeMissionControlTab
-                : undefined
-            }
+            onCloseMissionControlTab={closeMissionControlTab}
             openInboxTab={openInboxTab}
             focusedInboxTab={openInboxTab && showInbox}
             inboxBadgeCount={inboxBadgeCount}

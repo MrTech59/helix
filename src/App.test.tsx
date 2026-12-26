@@ -4851,6 +4851,50 @@ describe("App", () => {
     expect(await screen.findByTestId("tab-mission-control")).toBeInTheDocument();
   });
 
+  it("allows closing Mission Control when it is the only open tab and shows the home screen", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listProjects).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([]);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Hermes",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    const { unmount } = render(<App />);
+
+    expect(await screen.findByTestId("tab-mission-control")).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Close tab Mission Control" }),
+    );
+
+    // Tab is closed but the Mission Control/home screen remains visible.
+    expect(screen.queryByTestId("tab-mission-control")).not.toBeInTheDocument();
+    expect(await screen.findByTestId("mission-control-view")).toBeInTheDocument();
+
+    // Closing the last tab persists as a closed tab across reloads.
+    unmount();
+    render(<App />);
+    await waitFor(() => {
+      expect(api.listProjects).toHaveBeenCalled();
+    });
+    expect(screen.queryByTestId("tab-mission-control")).not.toBeInTheDocument();
+    expect(await screen.findByTestId("mission-control-view")).toBeInTheDocument();
+
+    // Can reopen Mission Control as a tab from the sidebar/nav.
+    const nav = screen.getByTestId("sidebar-workspace-nav");
+    await user.click(
+      within(nav).getByRole("button", { name: /Mission Control/i }),
+    );
+    expect(await screen.findByTestId("tab-mission-control")).toBeInTheDocument();
+  });
+
   it("propagates session-updated title changes for remote worker chats from New Chat in tab bar and sidebar", async () => {
     const user = userEvent.setup();
     const listeners = new Map<
