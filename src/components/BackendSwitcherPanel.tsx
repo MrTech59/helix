@@ -39,6 +39,7 @@ import {
   generateEmbeddedPairingCode,
   getEmbeddedServerStatus,
   listEmbeddedPairedDevices,
+  renameEmbeddedPairedDevice,
   revokeEmbeddedPairedDevice,
   setEmbeddedServerConfig,
 } from "../api";
@@ -112,6 +113,10 @@ export default function BackendSwitcherPanel({
   const [copiedEmbeddedKey, setCopiedEmbeddedKey] = useState<string | null>(
     null,
   );
+  const [renamingEmbeddedId, setRenamingEmbeddedId] = useState<string | null>(
+    null,
+  );
+  const [newEmbeddedName, setNewEmbeddedName] = useState("");
 
   const activeRemote = getActiveRemoteBackend();
   const activeRemoteUrlValidation = activeRemote
@@ -468,6 +473,19 @@ export default function BackendSwitcherPanel({
     try {
       await revokeEmbeddedPairedDevice(id);
       setEmbeddedDevices((prev) => prev.filter((d) => d.id !== id));
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleRenameEmbeddedDevice = async (id: string, name: string) => {
+    try {
+      const updated = await renameEmbeddedPairedDevice(id, name);
+      setEmbeddedDevices((prev) =>
+        prev.map((d) => (d.id === id ? { ...d, device_name: updated.device_name } : d)),
+      );
+      setRenamingEmbeddedId(null);
+      setNewEmbeddedName("");
     } catch (err) {
       setError(String(err));
     }
@@ -1463,28 +1481,90 @@ export default function BackendSwitcherPanel({
                           key={d.id}
                           className="flex items-center justify-between text-xs px-2.5 py-2 rounded-md border border-border bg-background/70"
                         >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <Smartphone className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                            <span className="font-medium truncate">
-                              {d.device_name}
-                            </span>
-                            <span className="text-muted-foreground font-mono text-[11px]">
-                              (
-                              {typeof d.device_id === "string"
-                                ? d.device_id.slice(0, 8)
-                                : "unknown"}
-                              …)
-                            </span>
+                          {renamingEmbeddedId === d.id ? (
+                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                              <Input
+                                value={newEmbeddedName}
+                                onChange={(e) => setNewEmbeddedName(e.target.value)}
+                                onBlur={() => {
+                                  if (newEmbeddedName.trim()) {
+                                    void handleRenameEmbeddedDevice(
+                                      d.id,
+                                      newEmbeddedName.trim(),
+                                    );
+                                  } else {
+                                    setRenamingEmbeddedId(null);
+                                  }
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" && newEmbeddedName.trim()) {
+                                    void handleRenameEmbeddedDevice(
+                                      d.id,
+                                      newEmbeddedName.trim(),
+                                    );
+                                  }
+                                  if (e.key === "Escape") {
+                                    setRenamingEmbeddedId(null);
+                                  }
+                                }}
+                                className="w-full text-xs"
+                                autoFocus
+                                defaultValue={d.device_name}
+                              />
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Smartphone className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                              <span className="font-medium truncate">
+                                {d.device_name}
+                              </span>
+                              <span className="text-muted-foreground font-mono text-[11px]">
+                                (
+                                {typeof d.device_id === "string"
+                                  ? d.device_id.slice(0, 8)
+                                  : "unknown"}
+                                …)
+                              </span>
+                            </div>
+                          )}
+                          <div className="flex items-center gap-1">
+                            {renamingEmbeddedId === d.id ? (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => {
+                                  setRenamingEmbeddedId(null);
+                                  setNewEmbeddedName("");
+                                }}
+                                className="h-6 px-2 text-xs"
+                              >
+                                Cancel
+                              </Button>
+                            ) : (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => {
+                                  setRenamingEmbeddedId(d.id);
+                                  setNewEmbeddedName(d.device_name);
+                                }}
+                                className="h-6 px-2 text-xs"
+                              >
+                                Rename
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => handleRevokeEmbeddedDevice(d.id)}
+                              className="h-6 px-2 text-xs text-destructive hover:text-destructive"
+                            >
+                              Revoke
+                            </Button>
                           </div>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => handleRevokeEmbeddedDevice(d.id)}
-                            className="h-6 px-2 text-xs text-destructive hover:text-destructive"
-                          >
-                            Revoke
-                          </Button>
                         </div>
                       ))}
                     </div>

@@ -1,5 +1,6 @@
 use helix_core::auth::{
-    list_paired_devices, revoke_paired_device, verify_device_token, AuthManager,
+    list_paired_devices, revoke_paired_device, rename_paired_device, verify_device_token,
+    AuthManager,
 };
 use helix_core::db::init_memory_db;
 
@@ -52,4 +53,40 @@ async fn pairing_code_is_single_use_and_token_is_device_locked() {
     assert!(!verify_device_token(&db, &paired.token, "dev-1")
         .await
         .unwrap());
+}
+
+#[tokio::test]
+async fn rename_paired_device_updates_name() {
+    let db = init_memory_db().await.expect("init memory db");
+    let auth = AuthManager::default();
+
+    let code_info = auth.generate_pairing_code().await;
+    let paired = auth
+        .pair_device(&db, &code_info.code.replace('-', "").to_lowercase(), "dev-1", "Old Name")
+        .await
+        .expect("pair device");
+
+    let renamed = rename_paired_device(&db, &paired.id, "New Name")
+        .await
+        .expect("rename device");
+    assert_eq!(renamed.device_name, "New Name");
+
+    let devices = list_paired_devices(&db).await.unwrap();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].device_name, "New Name");
+}
+
+#[tokio::test]
+async fn rename_paired_device_rejects_empty_name() {
+    let db = init_memory_db().await.expect("init memory db");
+    let auth = AuthManager::default();
+
+    let code_info = auth.generate_pairing_code().await;
+    let paired = auth
+        .pair_device(&db, &code_info.code.replace('-', "").to_lowercase(), "dev-1", "Laptop")
+        .await
+        .expect("pair device");
+
+    let err = rename_paired_device(&db, &paired.id, "   ").await.unwrap_err();
+    assert!(err.contains("cannot be empty"));
 }

@@ -717,6 +717,7 @@ pub fn run() {
             commands::generate_embedded_pairing_code,
             commands::list_embedded_paired_devices,
             commands::revoke_embedded_paired_device,
+            commands::rename_embedded_paired_device,
             commands::list_team_presets,
             commands::create_team_preset,
             commands::update_team_preset,
