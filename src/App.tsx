@@ -2019,7 +2019,7 @@ function App() {
               : restored.length === 0;
             const willHaveAnyTab =
               restored.length > 0 || restoredInbox || restoredMc;
-            setOpenMissionControlTab(willHaveAnyTab ? restoredMc : true);
+            setOpenMissionControlTab(restoredMc);
             setOpenInboxTab(restoredInbox);
             if (restored.length > 0) {
               setOpenSessions(restored);
