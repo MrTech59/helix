@@ -30,14 +30,6 @@ import type {
   BrowserConfig,
   BrowserState,
   BulkAgentSpec,
-  CaptainLiveState,
-  CaptainRolloverResult,
-  CaptainWakeup,
-  CaptainWakeupWakeOn,
-  CaptainWorkstream,
-  CaptainWorkstreamState,
-  CaptainWorkstreamStatus,
-  CaptainWorkstreamSummary,
   ChatMacro,
   ContextTransferMode,
   CreateAutomationInput,
@@ -79,7 +71,6 @@ import type {
   GlobalTaskQueueState,
   HandoffSessionWorkerInput,
   HindsightBank,
-  HostResourceSnapshot,
   ImportExternalSessionItem,
   ImportExternalSessionsResult,
   ImportSource,
@@ -121,7 +112,6 @@ import type {
   PrViewState,
   Project,
   ProjectActivitySummary,
-  ReadyWorkstreamBrief,
   ProjectDevinConfig,
   ProjectGitBranches,
   ProjectLifecycleStatus,
@@ -129,11 +119,6 @@ import type {
   ProjectSourceControl,
   ProjectTaskQueueConfig,
   QueuedTask,
-  QueuedWorkstreamActionResult,
-  QueuedWorkstreamSummary,
-  WorkstreamQueueUpdatedEvent,
-  WorktreeCleanupReport,
-  WorktreeStorageSummary,
   TaskDiffDetail,
   TestWebhookInput,
   TestWebhookResult,
@@ -167,7 +152,6 @@ import type {
   SecretsAccessMode,
   Session,
   SessionConfigOption,
-  SessionKind,
   SessionLiveState,
   SessionSnoozeUpdatedEvent,
   SessionSourceControlLink,
@@ -390,14 +374,16 @@ export const setAgentSkillsCatalogInjectionEnabled = (
 ): Promise<void> =>
   invoke("set_agent_skills_catalog_injection_enabled", { enabled });
 
+export const importGitSkills = (
+  gitUrl: string,
+): Promise<AgentSkill[]> => invoke("import_git_skills", { gitUrl });
+
 // Sessions
 export const createSession = (
   projectId: string | null,
   title: string,
   agentConnectionId?: string,
   workerOptions?: CreateSessionWorkerOptions,
-  sessionKind?: SessionKind,
-  parentSessionId?: string | null,
 ): Promise<Session> =>
   invoke("create_session", {
     projectId,
@@ -415,8 +401,6 @@ export const createSession = (
     ...(workerOptions?.saveProjectMapping !== undefined
       ? { saveProjectMapping: workerOptions.saveProjectMapping }
       : {}),
-    ...(sessionKind !== undefined ? { sessionKind } : {}),
-    ...(parentSessionId !== undefined ? { parentSessionId } : {}),
   });
 
 export const handoffSessionWorker = (
@@ -478,113 +462,8 @@ export const createMessage = (
       : { sessionId, role, content },
   );
 
-export const listMessagesForSession = (
-  sessionId: string,
-  includeInternal?: boolean,
-): Promise<Message[]> =>
-  invoke(
-    "list_messages_for_session",
-    includeInternal !== undefined
-      ? { sessionId, includeInternal }
-      : { sessionId },
-  );
-
-// Captain Mode
-export type {
-  CaptainWorkstream,
-  CaptainWorkstreamState,
-  CaptainWorkstreamStatus,
-  CaptainWorkstreamSummary,
-  ProjectActivitySummary,
-  ReadyWorkstreamBrief,
-};
-
-export const getCaptainLiveState = (
-  sessionId: string,
-): Promise<CaptainLiveState> =>
-  invoke("get_captain_live_state", { sessionId });
-
-export const listCaptainWorkstreams = (
-  sessionId: string,
-): Promise<CaptainWorkstreamSummary[]> =>
-  invoke("list_captain_workstreams", { sessionId });
-
-export const listCaptainPlans = (sessionId: string): Promise<Session[]> =>
-  invoke("list_captain_plans", { sessionId });
-
-export const listAllWorkstreams = (opts?: {
-  projectId?: string | null;
-  includeDismissed?: boolean;
-}): Promise<CaptainWorkstreamSummary[]> =>
-  invoke("list_all_workstreams", {
-    projectId: opts?.projectId ?? null,
-    includeDismissed: opts?.includeDismissed ?? true,
-  });
-
-export const dismissCaptainWorkstream = (
-  sessionId: string,
-): Promise<Session> =>
-  invoke("dismiss_captain_workstream", { sessionId });
-
-export const restoreCaptainWorkstream = (
-  sessionId: string,
-): Promise<Session> =>
-  invoke("restore_captain_workstream", { sessionId });
-
-export const clearCompletedCaptainWorkstreams = (
-  sessionId: string,
-): Promise<string[]> =>
-  invoke("clear_completed_captain_workstreams", { sessionId });
-
-export type { CaptainWakeup, CaptainWakeupWakeOn };
-
-export const listCaptainWakeups = (
-  sessionId: string,
-): Promise<CaptainWakeup[]> =>
-  invoke("list_captain_wakeups", { sessionId });
-
-export const cancelCaptainWakeup = (
-  sessionId: string,
-  wakeupId: string,
-): Promise<CaptainWakeup | null> =>
-  invoke("cancel_captain_wakeup", { sessionId, wakeupId });
-
-export const setCaptainWorkstreamStatus = (
-  sessionId: string,
-  status: CaptainWorkstreamStatus | null,
-): Promise<Session> =>
-  invoke("set_captain_workstream_status", { sessionId, status });
-
-export const rolloverCaptainSession = (
-  fromSessionId: string,
-  newTitle: string,
-): Promise<CaptainRolloverResult> =>
-  invoke("rollover_captain_session", { fromSessionId, newTitle });
-
-// Host Resource Telemetry & Local Workstream Queue
-export const getHostResourceSnapshot = (): Promise<HostResourceSnapshot> =>
-  invoke("get_host_resource_snapshot");
-
-export const listQueuedWorkstreams = (): Promise<QueuedWorkstreamSummary[]> =>
-  invoke("list_queued_workstreams");
-
-export const forceStartQueuedWorkstream = (
-  sessionId: string,
-): Promise<QueuedWorkstreamActionResult> =>
-  invoke("force_start_queued_workstream", { sessionId });
-
-export const cancelQueuedWorkstream = (
-  sessionId: string,
-): Promise<QueuedWorkstreamActionResult> =>
-  invoke("cancel_queued_workstream", { sessionId });
-
-export const onWorkstreamQueueUpdated = (
-  cb: (event: WorkstreamQueueUpdatedEvent) => void,
-): Promise<() => void> =>
-  backendListen<WorkstreamQueueUpdatedEvent>(
-    "workstream-queue-updated",
-    (event) => cb(event.payload),
-  );
+export const listMessagesForSession = (sessionId: string): Promise<Message[]> =>
+  invoke("list_messages_for_session", { sessionId });
 
 // Attachments (content-addressed disk store + generated thumbnails)
 export const uploadAttachmentFile = async (
@@ -811,12 +690,6 @@ export const getSessionLiveState = (
   sessionId: string,
 ): Promise<SessionLiveState | null> =>
   invoke("get_session_live_state", { sessionId });
-
-export const clearSessionLogs = (
-  sessionId: string,
-  scope?: "console" | "acp" | "all",
-): Promise<void> =>
-  invoke("clear_session_logs", { sessionId, scope: scope ?? null });
 
 export const getPendingMessages = (
   sessionId: string,
@@ -2371,40 +2244,6 @@ export const reattachSessionWindow = async (
   await tauriInvoke("reattach_session_window", { sessionId });
 };
 
-export const openWorkspaceWindow = async (
-  windowKey: string,
-  queryParams: Record<string, string>,
-  title?: string,
-): Promise<void> => {
-  const params = new URLSearchParams(queryParams);
-  const query = params.toString();
-  if (isTauriEnv()) {
-    await tauriInvoke("open_workspace_window", {
-      windowKey,
-      query,
-      title: title ?? null,
-    });
-    return;
-  }
-  if (typeof window !== "undefined") {
-    const url = new URL(window.location.href);
-    url.search = "";
-    for (const [k, v] of Object.entries(queryParams)) {
-      url.searchParams.set(k, v);
-    }
-    window.open(url.toString(), `helix-workspace-${windowKey}`);
-  }
-};
-
-export const reattachWorkspaceWindow = async (
-  windowKey: string,
-  queryParams: Record<string, string>,
-): Promise<void> => {
-  if (!isTauriEnv()) return;
-  const query = new URLSearchParams(queryParams).toString();
-  await tauriInvoke("reattach_workspace_window", { windowKey, query });
-};
-
 // Devin Cloud
 export const getProjectDevinConfig = (
   projectId: string,
@@ -3013,18 +2852,6 @@ export const listActionNeededItems = (
     projectId ? { projectId } : {},
   );
 
-export const listDismissedInboxActionItems = (): Promise<string[]> =>
-  invoke("list_dismissed_inbox_action_items");
-
-export const dismissInboxActionItem = (itemId: string): Promise<string[]> =>
-  invoke("dismiss_inbox_action_item", { itemId });
-
-export const restoreInboxActionItem = (itemId: string): Promise<string[]> =>
-  invoke("restore_inbox_action_item", { itemId });
-
-export const clearDismissedInboxActionItems = (): Promise<number> =>
-  invoke("clear_dismissed_inbox_action_items");
-
 export const resolvePermissionAction = (
   requestId: string,
   decision: PermissionDecision,
@@ -3125,11 +2952,6 @@ export const onSessionSnoozeUpdated = (
 // Messaging Connectors Framework & Telegram Bot (#40)
 export const CONNECTOR_STATUS_CHANGED_EVENT = "connector-status-changed";
 export const CONNECTOR_EVENT_LOGGED_EVENT = "connector-event-logged";
-export const CONNECTOR_UPDATED_EVENT = "connector-updated";
-
-export interface ConnectorUpdatedEvent {
-  connectorId: string;
-}
 
 export const listMessagingConnectors = (): Promise<MessagingConnectorRecord[]> =>
   invoke("list_messaging_connectors");
@@ -3207,28 +3029,4 @@ export const onConnectorEventLogged = (
     if (event.payload) {
       handler(event.payload);
     }
-  });
-
-export const onConnectorUpdated = (
-  handler: (event: ConnectorUpdatedEvent) => void,
-): Promise<() => void> =>
-  backendListen<ConnectorUpdatedEvent>(CONNECTOR_UPDATED_EVENT, (event) => {
-    if (event.payload) {
-      handler(event.payload);
-    }
-  });
-
-// Worktree Storage & Auto-Cleanup (#104)
-export const listWorktreeStorageSummary = (): Promise<WorktreeStorageSummary> =>
-  invoke("list_worktree_storage_summary");
-
-export const cleanupMergedWorktrees = (
-  projectId?: string | null,
-  paths?: string[] | null,
-  force?: boolean | null,
-): Promise<WorktreeCleanupReport> =>
-  invoke("cleanup_merged_worktrees", {
-    projectId: projectId ?? null,
-    paths: paths ?? null,
-    force: force ?? null,
   });

@@ -328,20 +328,6 @@ pub fn run() {
                     acp_manager.clone(),
                     Some(shared_event_sink.clone()),
                 );
-                helix_core::captain_wakeups::spawn_captain_wakeup_scheduler(
-                    pool.clone(),
-                    acp_manager.clone(),
-                    Some(shared_event_sink.clone()),
-                );
-                acp_manager
-                    .captain_manager
-                    .start_event_watcher(
-                        pool.clone(),
-                        acp_manager.clone(),
-                        event_hub.subscribe(),
-                        Some(shared_event_sink.clone()),
-                    )
-                    .await;
                 {
                     let conn_pool = pool.clone();
                     let conn_acp = acp_manager.clone();
@@ -494,6 +480,7 @@ pub fn run() {
             commands::set_agent_skill_enabled,
             commands::get_agent_skills_catalog_injection_enabled,
             commands::set_agent_skills_catalog_injection_enabled,
+            commands::import_git_skills,
             commands::create_session,
             commands::handoff_session_worker,
             commands::get_session_git_diff,
@@ -517,23 +504,6 @@ pub fn run() {
             commands::get_storage_retention_config,
             commands::update_storage_retention_config,
             commands::list_messages_for_session,
-            commands::get_captain_live_state,
-            commands::list_captain_workstreams,
-            commands::list_captain_plans,
-            commands::list_all_workstreams,
-            commands::dismiss_captain_workstream,
-            commands::restore_captain_workstream,
-            commands::clear_completed_captain_workstreams,
-            commands::set_captain_workstream_status,
-            commands::list_captain_wakeups,
-            commands::cancel_captain_wakeup,
-            commands::get_host_resource_snapshot,
-            commands::list_worktree_storage_summary,
-            commands::cleanup_merged_worktrees,
-            commands::list_queued_workstreams,
-            commands::force_start_queued_workstream,
-            commands::cancel_queued_workstream,
-            commands::rollover_captain_session,
             commands::delete_message,
             commands::create_agent_connection,
             commands::list_agent_connections,
@@ -703,7 +673,6 @@ pub fn run() {
             commands::download_session_workspace_file,
             commands::send_prompt,
             commands::get_session_live_state,
-            commands::clear_session_logs,
             commands::get_pending_messages,
             commands::enqueue_pending_message,
             commands::remove_pending_message,
@@ -813,8 +782,6 @@ pub fn run() {
             commands::open_session_window,
             commands::focus_session_window,
             commands::reattach_session_window,
-            commands::open_workspace_window,
-            commands::reattach_workspace_window,
             commands::list_worker_nodes,
             commands::get_worker_node,
             commands::create_worker_node,
@@ -878,10 +845,6 @@ pub fn run() {
             commands::set_global_task_queue_paused,
             commands::get_inbox_summary,
             commands::list_action_needed_items,
-            commands::list_dismissed_inbox_action_items,
-            commands::dismiss_inbox_action_item,
-            commands::restore_inbox_action_item,
-            commands::clear_dismissed_inbox_action_items,
             commands::resolve_permission_action,
             commands::answer_session_question,
             commands::reply_to_notification,
