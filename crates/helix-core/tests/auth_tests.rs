@@ -1,5 +1,5 @@
 use helix_core::auth::{
-    list_paired_devices, revoke_paired_device, verify_device_token, AuthManager,
+    list_paired_devices, rename_paired_device, revoke_paired_device, verify_device_token, AuthManager,
 };
 use helix_core::db::init_memory_db;
 
@@ -47,6 +47,16 @@ async fn pairing_code_is_single_use_and_token_is_device_locked() {
     let devices = list_paired_devices(&db).await.unwrap();
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].device_name, "Laptop");
+
+    let renamed = rename_paired_device(&db, &devices[0].id, "  Office iPad  ")
+        .await
+        .unwrap();
+    assert_eq!(renamed.device_name, "Office iPad");
+    let devices = list_paired_devices(&db).await.unwrap();
+    assert_eq!(devices[0].device_name, "Office iPad");
+
+    let err = rename_paired_device(&db, &devices[0].id, "   ").await.unwrap_err();
+    assert!(err.contains("cannot be empty"));
 
     revoke_paired_device(&db, &devices[0].id).await.unwrap();
     assert!(!verify_device_token(&db, &paired.token, "dev-1")

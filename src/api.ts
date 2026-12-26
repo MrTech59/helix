@@ -1611,6 +1611,17 @@ export const listEmbeddedPairedDevices = (): Promise<
 export const revokeEmbeddedPairedDevice = (id: string): Promise<void> =>
   invoke("revoke_embedded_paired_device", { id });
 
+export const renameEmbeddedPairedDevice = (
+  id: string,
+  deviceName: string,
+): Promise<{
+  id: string;
+  device_id: string;
+  device_name: string;
+  created_at: string;
+  last_seen_at: string;
+}> => invoke("rename_embedded_paired_device", { id, deviceName });
+
 // Orchestrator / Agent Teamwork
 export const listTeamPresets = (
   projectId?: string | null,

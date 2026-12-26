@@ -558,6 +558,47 @@ export async function revokeRemoteDevice(
   }
 }
 
+export async function renameRemoteDevice(
+  backend: RemoteBackend,
+  id: string,
+  deviceName: string,
+): Promise<PairedDeviceInfo> {
+  const validation = validateServerUrl(backend.url);
+  if (!validation.ok) {
+    throw new Error(`Invalid server URL: ${validation.error}`);
+  }
+  const resp = await fetch(
+    `${validation.normalizedUrl}/api/devices/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      headers: { ...authHeaders(backend), "Content-Type": "application/json" },
+      body: JSON.stringify({ deviceName }),
+    },
+  );
+  let data: unknown = null;
+  try {
+    data = await resp.json();
+  } catch {
+    data = null;
+  }
+  if (!resp.ok) {
+    const errMsg =
+      data &&
+      typeof data === "object" &&
+      !Array.isArray(data) &&
+      "error" in data &&
+      typeof (data as { error?: unknown }).error === "string"
+        ? (data as { error: string }).error
+        : `Failed to rename device (${resp.status})`;
+    throw new Error(errMsg);
+  }
+  const sanitized = sanitizePairedDevice(data);
+  if (!sanitized) {
+    throw new Error("Server returned an invalid paired device response.");
+  }
+  return sanitized;
+}
+
 function authHeaders(backend: RemoteBackend): Record<string, string> {
   return {
     "Content-Type": "application/json",

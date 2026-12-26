@@ -1965,8 +1965,8 @@ function App() {
             if (openInboxTab) {
               setShowInbox(true);
             } else {
-              setOpenMissionControlTab(true);
-              setShowMissionControl(true);
+              setOpenMissionControlTab(false);
+              setShowMissionControl(false);
             }
           }
           return null;
@@ -2898,8 +2898,8 @@ function App() {
           } else if (openInboxTab && !openMissionControlTab) {
             setShowInbox(true);
           } else {
-            setOpenMissionControlTab(true);
-            setShowMissionControl(true);
+            setOpenMissionControlTab(false);
+            setShowMissionControl(false);
           }
         }
       }
@@ -2952,8 +2952,8 @@ function App() {
           } else if (openInboxTab && !openMissionControlTab) {
             setShowInbox(true);
           } else {
-            setOpenMissionControlTab(true);
-            setShowMissionControl(true);
+            setOpenMissionControlTab(false);
+            setShowMissionControl(false);
           }
         }
       }
@@ -3290,13 +3290,6 @@ function App() {
   }, [isMobile, refreshInboxSummary]);
 
   const closeMissionControlTab = useCallback(() => {
-    const hasOtherTabs =
-      openInboxTab ||
-      openSessions.length > 0 ||
-      openProjectTabIds.length > 0 ||
-      openPrTabs.length > 0 ||
-      openIssueTabs.length > 0;
-    if (!hasOtherTabs) return;
     const wasActive =
       showMissionControl ||
       (!showInbox &&
@@ -3318,6 +3311,7 @@ function App() {
       } else if (openIssueTabs.length > 0) {
         setFocusedIssueTabId(openIssueTabs[openIssueTabs.length - 1].id);
       }
+      // If there are no other tabs, leave Mission Control closed and show the empty workspace state.
     }
   }, [
     openInboxTab,
@@ -3598,8 +3592,8 @@ function App() {
               if (openInboxTab) {
                 setShowInbox(true);
               } else {
-                setOpenMissionControlTab(true);
-                setShowMissionControl(true);
+                setOpenMissionControlTab(false);
+                setShowMissionControl(false);
               }
             }
             return null;
@@ -3628,8 +3622,8 @@ function App() {
               if (openInboxTab) {
                 setShowInbox(true);
               } else {
-                setOpenMissionControlTab(true);
-                setShowMissionControl(true);
+                setOpenMissionControlTab(false);
+                setShowMissionControl(false);
               }
             }
             return null;
@@ -4419,15 +4413,7 @@ function App() {
             }
             missionControlBadgeCount={missionControlAttentionCount}
             onSelectMissionControlTab={openMissionControl}
-            onCloseMissionControlTab={
-              openInboxTab ||
-              openSessions.length > 0 ||
-              openProjectTabs.length > 0 ||
-              openPrTabs.length > 0 ||
-              openIssueTabs.length > 0
-                ? closeMissionControlTab
-                : undefined
-            }
+            onCloseMissionControlTab={closeMissionControlTab}
             openInboxTab={openInboxTab}
             focusedInboxTab={openInboxTab && showInbox}
             inboxBadgeCount={inboxBadgeCount}

@@ -27,6 +27,7 @@ import {
   refreshRemoteBackendInfo,
   removeRemoteBackend,
   revokeRemoteDevice,
+  renameRemoteDevice,
   setActiveBackendId,
   updateRemoteBackend,
   validateServerUrl,
@@ -39,6 +40,7 @@ import {
   generateEmbeddedPairingCode,
   getEmbeddedServerStatus,
   listEmbeddedPairedDevices,
+  renameEmbeddedPairedDevice,
   revokeEmbeddedPairedDevice,
   setEmbeddedServerConfig,
 } from "../api";
@@ -96,6 +98,13 @@ export default function BackendSwitcherPanel({
   );
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [devices, setDevices] = useState<PairedDeviceInfo[]>([]);
+  const [renamingDevice, setRenamingDevice] = useState<{
+    source: "embedded" | "remote";
+    id: string;
+    name: string;
+  } | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
 
   // Embedded server (Tauri desktop)
   const [embeddedStatus, setEmbeddedStatus] =
@@ -391,6 +400,52 @@ export default function BackendSwitcherPanel({
       setDevices((prev) => prev.filter((d) => d.id !== id));
     } catch (err) {
       setError(String(err));
+    }
+  };
+
+  const openRenameDevice = (
+    source: "embedded" | "remote",
+    device: PairedDeviceInfo,
+  ) => {
+    setRenamingDevice({ source, id: device.id, name: device.device_name });
+    setRenameDraft(device.device_name);
+  };
+
+  const closeRenameDeviceModal = () => {
+    if (renameBusy) return;
+    setRenamingDevice(null);
+    setRenameDraft("");
+  };
+
+  const handleRenameDevice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renamingDevice) return;
+    const nextName = renameDraft.trim();
+    if (!nextName) {
+      setError("Device name cannot be empty.");
+      return;
+    }
+    setError(null);
+    setRenameBusy(true);
+    try {
+      if (renamingDevice.source === "embedded") {
+        const updated = await renameEmbeddedPairedDevice(renamingDevice.id, nextName);
+        setEmbeddedDevices((prev) =>
+          prev.map((d) => (d.id === renamingDevice.id ? { ...d, device_name: updated.device_name } : d)),
+        );
+      } else {
+        if (!activeRemote) throw new Error("No active remote backend selected.");
+        const updated = await renameRemoteDevice(activeRemote, renamingDevice.id, nextName);
+        setDevices((prev) =>
+          prev.map((d) => (d.id === renamingDevice.id ? { ...d, device_name: updated.device_name } : d)),
+        );
+      }
+      setRenamingDevice(null);
+      setRenameDraft("");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setRenameBusy(false);
     }
   };
 
@@ -816,6 +871,84 @@ export default function BackendSwitcherPanel({
               </Button>
               <Button type="submit" size="sm" disabled={embeddedBusy}>
                 Apply bind &amp; port
+              </Button>
+            </div>
+          </form>
+        </div>,
+        document.body,
+      )
+    : null;
+
+  const renameDeviceModal = renamingDevice
+    ? createPortal(
+        <div
+          className="fixed inset-0 z-[70] bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Rename paired device"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeRenameDeviceModal();
+          }}
+        >
+          <form
+            onSubmit={handleRenameDevice}
+            className="w-full max-w-md rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col"
+          >
+            <div className="flex items-start justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-border bg-card/60">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="h-8 w-8 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0 mt-0.5">
+                  <Pencil className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-foreground">
+                    Rename Paired Device
+                  </h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Update the display name for this paired device.
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Close rename paired device"
+                onClick={closeRenameDeviceModal}
+                className="h-8 w-8 shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-2">
+              <label
+                htmlFor="rename-paired-device-name"
+                className="block text-xs font-medium text-muted-foreground"
+              >
+                Device name
+              </label>
+              <Input
+                id="rename-paired-device-name"
+                value={renameDraft}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                placeholder="Device name"
+                maxLength={120}
+                autoFocus
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 px-4 sm:px-5 py-3 border-t border-border bg-card/40">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={closeRenameDeviceModal}
+                disabled={renameBusy}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={renameBusy}>
+                {renameBusy ? "Saving..." : "Save"}
               </Button>
             </div>
           </form>
@@ -1476,15 +1609,27 @@ export default function BackendSwitcherPanel({
                               …)
                             </span>
                           </div>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => handleRevokeEmbeddedDevice(d.id)}
-                            className="h-6 px-2 text-xs text-destructive hover:text-destructive"
-                          >
-                            Revoke
-                          </Button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => openRenameDevice("embedded", d)}
+                              className="h-6 px-2 text-xs"
+                            >
+                              <Pencil className="h-3 w-3 mr-1" />
+                              Rename
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => handleRevokeEmbeddedDevice(d.id)}
+                              className="h-6 px-2 text-xs text-destructive hover:text-destructive"
+                            >
+                              Revoke
+                            </Button>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -1537,15 +1682,27 @@ export default function BackendSwitcherPanel({
                           …)
                         </span>
                       </div>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => handleRevokeDevice(d.id)}
-                        className="h-6 px-2 text-xs text-destructive hover:text-destructive"
-                      >
-                        Revoke
-                      </Button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => openRenameDevice("remote", d)}
+                          className="h-6 px-2 text-xs"
+                        >
+                          <Pencil className="h-3 w-3 mr-1" />
+                          Rename
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleRevokeDevice(d.id)}
+                          className="h-6 px-2 text-xs text-destructive hover:text-destructive"
+                        >
+                          Revoke
+                        </Button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1557,6 +1714,7 @@ export default function BackendSwitcherPanel({
       {addServerModal}
       {editServerModal}
       {embeddedConfigModal}
+      {renameDeviceModal}
       {activePairingModal}
     </div>
   );

@@ -4388,4 +4388,24 @@ describe("App", () => {
     );
     expect(await screen.findByTestId("tab-mission-control")).toBeInTheDocument();
   });
+
+  it("allows closing Mission Control when it is the only open tab and shows the home screen", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listProjects).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([]);
+
+    render(<App />);
+
+    expect(await screen.findByTestId("tab-mission-control")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Close tab Mission Control" }));
+
+    // Tab is closed but the Mission Control/home screen remains visible.
+    expect(screen.queryByTestId("tab-mission-control")).not.toBeInTheDocument();
+    expect(await screen.findByTestId("mission-control-view")).toBeInTheDocument();
+
+    // Can reopen Mission Control as a tab from the sidebar/nav.
+    const nav = screen.getByTestId("sidebar-workspace-nav");
+    await user.click(within(nav).getByRole("button", { name: /Mission Control/i }));
+    expect(await screen.findByTestId("tab-mission-control")).toBeInTheDocument();
+  });
 });

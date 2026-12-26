@@ -11,6 +11,7 @@ vi.mock("../api", () => ({
   generateEmbeddedPairingCode: vi.fn(),
   listEmbeddedPairedDevices: vi.fn(),
   revokeEmbeddedPairedDevice: vi.fn(),
+  renameEmbeddedPairedDevice: vi.fn(),
 }));
 
 vi.mock("../backend", async (importOriginal) => {
@@ -22,6 +23,7 @@ vi.mock("../backend", async (importOriginal) => {
     listRemoteDevices: vi.fn(),
     generateRemotePairingCode: vi.fn(),
     revokeRemoteDevice: vi.fn(),
+    renameRemoteDevice: vi.fn(),
     refreshRemoteBackendInfo: vi.fn(),
   };
 });
@@ -219,6 +221,109 @@ describe("BackendSwitcherPanel", () => {
 
     expect(await screen.findByText("v0.2.1")).toBeInTheDocument();
     expect(backend.refreshRemoteBackendInfo).toHaveBeenCalledWith(initialRemote);
+  });
+
+  it("renames a paired device for the active remote backend", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([
+        {
+          id: "remote-1",
+          name: "Linux Box",
+          url: "http://100.64.0.10:7878",
+          token: "tok",
+          os: "linux",
+        },
+      ]),
+    );
+    localStorage.setItem("helix_active_backend", "remote-1");
+
+    vi.mocked(backend.listRemoteDevices).mockResolvedValue([
+      {
+        id: "dev-1",
+        device_id: "device-12345678",
+        device_name: "Old Phone",
+        created_at: "2026-01-01T00:00:00Z",
+        last_seen_at: "2026-01-02T00:00:00Z",
+      },
+    ]);
+    vi.mocked(backend.renameRemoteDevice).mockResolvedValue({
+      id: "dev-1",
+      device_id: "device-12345678",
+      device_name: "My iPhone",
+      created_at: "2026-01-01T00:00:00Z",
+      last_seen_at: "2026-01-02T00:00:00Z",
+    });
+
+    render(
+      <BackendSwitcherPanel onClose={vi.fn()} onBackendChanged={vi.fn()} />,
+    );
+
+    expect(await screen.findByText("Old Phone")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Rename" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Rename paired device" });
+    const input = within(dialog).getByLabelText("Device name");
+    await user.clear(input);
+    await user.type(input, "My iPhone");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(backend.renameRemoteDevice).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "remote-1" }),
+        "dev-1",
+        "My iPhone",
+      );
+    });
+    expect(await screen.findByText("My iPhone")).toBeInTheDocument();
+    expect(screen.queryByText("Old Phone")).not.toBeInTheDocument();
+  });
+
+  it("renames an embedded paired device", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getEmbeddedServerStatus).mockResolvedValue({
+      enabled: true,
+      running: true,
+      host: "0.0.0.0",
+      port: 7878,
+      localUrl: "http://127.0.0.1:7878",
+      lanUrl: "http://192.168.1.42:7878",
+      error: null,
+    });
+    vi.mocked(api.listEmbeddedPairedDevices).mockResolvedValue([
+      {
+        id: "edev-1",
+        device_id: "embedded-12345678",
+        device_name: "Old Browser",
+        created_at: "2026-01-01T00:00:00Z",
+        last_seen_at: "2026-01-02T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.renameEmbeddedPairedDevice).mockResolvedValue({
+      id: "edev-1",
+      device_id: "embedded-12345678",
+      device_name: "Living Room",
+      created_at: "2026-01-01T00:00:00Z",
+      last_seen_at: "2026-01-02T00:00:00Z",
+    });
+
+    render(<BackendSwitcherPanel onClose={vi.fn()} onBackendChanged={vi.fn()} />);
+
+    expect(await screen.findByText("Old Browser")).toBeInTheDocument();
+    // First rename button is for the embedded device in this render.
+    await user.click(screen.getByRole("button", { name: "Rename" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Rename paired device" });
+    const input = within(dialog).getByLabelText("Device name");
+    await user.clear(input);
+    await user.type(input, "Living Room");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(api.renameEmbeddedPairedDevice).toHaveBeenCalledWith("edev-1", "Living Room");
+    });
+    expect(await screen.findByText("Living Room")).toBeInTheDocument();
   });
 
   it("rejects saving a remote server URL without http:// and never persists invalid config", async () => {

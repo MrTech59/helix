@@ -2953,6 +2953,15 @@ pub async fn revoke_embedded_paired_device(
     helix_core::auth::revoke_paired_device(&db, &id).await
 }
 
+#[tauri::command]
+pub async fn rename_embedded_paired_device(
+    db: State<'_, Db>,
+    id: String,
+    device_name: String,
+) -> Result<helix_core::models::PairedDevice, String> {
+    helix_core::auth::rename_paired_device(&db, &id, &device_name).await
+}
+
 // ---------------------------------------------------------------------------
 // Orchestrator / Agent Teamwork
 // ---------------------------------------------------------------------------
