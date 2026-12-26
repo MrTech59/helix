@@ -5,10 +5,12 @@ import MissionControlView from "./MissionControlView";
 import MissionControlKanbanBoard, {
   classifyWorkstreamColumn,
   formatPrLabel,
+  formatPrTooltip,
   isWorkstreamMergedPr,
   matchesLandedTimeframe,
 } from "./MissionControlKanbanBoard";
 import * as api from "../api";
+import * as backend from "../backend";
 import type {
   CaptainWorkstreamSummary,
   CrossProjectQueuedTask,
@@ -40,6 +42,7 @@ vi.mock("../api", () => ({
   updateProjectTaskQueueConfig: vi.fn(),
   processTaskQueueNow: vi.fn(),
   createQueuedTask: vi.fn(),
+  openExternalBrowserUrl: vi.fn().mockResolvedValue(undefined),
   onProjectActivityUpdated: vi.fn().mockResolvedValue(() => {}),
   onGlobalTaskQueueStateUpdated: vi.fn().mockResolvedValue(() => {}),
   onInboxUpdated: vi.fn().mockResolvedValue(() => {}),
@@ -47,6 +50,7 @@ vi.mock("../api", () => ({
 
 vi.mock("../backend", () => ({
   backendListen: vi.fn().mockResolvedValue(() => {}),
+  isTauriEnv: vi.fn(() => false),
 }));
 
 const NOW_MS = Date.now();
@@ -712,5 +716,246 @@ describe("MissionControlView List | Board toggle & persistence", () => {
       "true",
     );
     expect(screen.getByTestId("mc-kanban-board")).toBeInTheDocument();
+  });
+});
+
+describe("MissionControlKanbanBoard PR external URL opening", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(api.openExternalBrowserUrl).mockResolvedValue(undefined);
+  });
+
+  it("opens workstream PR URL via Tauri opener and does not open the card session", async () => {
+    vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+    const user = userEvent.setup();
+    const onOpenSession = vi.fn();
+    const onOpenProject = vi.fn();
+    const windowOpenSpy = vi
+      .spyOn(window, "open")
+      .mockImplementation(() => null);
+
+    try {
+      render(
+        <MissionControlKanbanBoard
+          workstreams={sampleWorkstreams}
+          projects={sampleProjects}
+          onOpenSession={onOpenSession}
+          onOpenProject={onOpenProject}
+          onDismissWorkstream={vi.fn()}
+          onRestoreWorkstream={vi.fn()}
+        />,
+      );
+
+      const prLink = screen.getByTestId("mc-kanban-pr-ws-ready-pr");
+      await user.click(prLink);
+
+      expect(api.openExternalBrowserUrl).toHaveBeenCalledTimes(1);
+      expect(api.openExternalBrowserUrl).toHaveBeenCalledWith(
+        "https://github.com/toolsmith-dev/helix/pull/183",
+      );
+      expect(windowOpenSpy).not.toHaveBeenCalled();
+      expect(onOpenSession).not.toHaveBeenCalled();
+      expect(onOpenProject).not.toHaveBeenCalled();
+    } finally {
+      windowOpenSpy.mockRestore();
+    }
+  });
+
+  it("opens workstream PR URL via window.open in Web/Mobile mode without opening card session", async () => {
+    vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+    const user = userEvent.setup();
+    const onOpenSession = vi.fn();
+    const onOpenProject = vi.fn();
+    const windowOpenSpy = vi
+      .spyOn(window, "open")
+      .mockImplementation(() => null);
+
+    try {
+      render(
+        <MissionControlKanbanBoard
+          workstreams={sampleWorkstreams}
+          projects={sampleProjects}
+          onOpenSession={onOpenSession}
+          onOpenProject={onOpenProject}
+          onDismissWorkstream={vi.fn()}
+          onRestoreWorkstream={vi.fn()}
+        />,
+      );
+
+      const prLink = screen.getByTestId("mc-kanban-pr-ws-ready-pr");
+      await user.click(prLink);
+
+      expect(api.openExternalBrowserUrl).not.toHaveBeenCalled();
+      expect(windowOpenSpy).toHaveBeenCalledWith(
+        "https://github.com/toolsmith-dev/helix/pull/183",
+        "_blank",
+        "noopener,noreferrer",
+      );
+      expect(onOpenSession).not.toHaveBeenCalled();
+      expect(onOpenProject).not.toHaveBeenCalled();
+    } finally {
+      windowOpenSpy.mockRestore();
+    }
+  });
+
+  it("opens standalone queued task PR URL via Tauri opener without triggering card actions", async () => {
+    vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+    const user = userEvent.setup();
+    const onOpenSession = vi.fn();
+    const onOpenProject = vi.fn();
+    const onOpenTaskQueue = vi.fn();
+
+    const taskWithPr: CrossProjectQueuedTask = {
+      id: "task-pr-1",
+      projectId: "proj-alpha",
+      projectName: "Alpha Core",
+      projectLifecycleStatus: "active",
+      projectAccentColor: "#6366f1",
+      title: "Review PR from queued task",
+      description: "",
+      prompt: "Open the PR",
+      status: "needs_review",
+      priority: 1,
+      position: 0,
+      executionMode: "prompt",
+      configOptionsJson: "{}",
+      useWorktree: true,
+      worktreeBranch: "fix/task-pr",
+      prUrl: "https://github.com/toolsmith-dev/helix/pull/245",
+      sessionId: null,
+      attemptCount: 1,
+      maxRetries: 2,
+      createdAt: hoursAgo(2),
+      updatedAt: hoursAgo(1),
+    };
+
+    render(
+      <MissionControlKanbanBoard
+        workstreams={[]}
+        queuedTasks={[taskWithPr]}
+        projects={sampleProjects}
+        onOpenSession={onOpenSession}
+        onOpenProject={onOpenProject}
+        onDismissWorkstream={vi.fn()}
+        onRestoreWorkstream={vi.fn()}
+        onOpenTaskQueue={onOpenTaskQueue}
+      />,
+    );
+
+    const taskPrLink = screen.getByTestId("mc-kanban-task-pr-task-pr-1");
+    await user.click(taskPrLink);
+
+    expect(api.openExternalBrowserUrl).toHaveBeenCalledTimes(1);
+    expect(api.openExternalBrowserUrl).toHaveBeenCalledWith(
+      "https://github.com/toolsmith-dev/helix/pull/245",
+    );
+    expect(onOpenSession).not.toHaveBeenCalled();
+    expect(onOpenProject).not.toHaveBeenCalled();
+    expect(onOpenTaskQueue).not.toHaveBeenCalled();
+  });
+
+  it("renders crisp single tooltips on workstream card action buttons", () => {
+    expect(
+      formatPrTooltip("https://github.com/toolsmith-dev/helix/pull/183"),
+    ).toBe("Open Pull Request #183 in browser");
+    expect(formatPrTooltip("https://example.com/review")).toBe(
+      "Open Pull Request in browser",
+    );
+
+    render(
+      <MissionControlKanbanBoard
+        workstreams={sampleWorkstreams}
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+        onOpenProject={vi.fn()}
+        onDismissWorkstream={vi.fn()}
+        onRestoreWorkstream={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("mc-kanban-pr-ws-ready-pr")).toHaveAttribute(
+      "title",
+      "Open Pull Request #183 in browser",
+    );
+    expect(screen.getByTestId("mc-kanban-open-ws-ready-pr")).toHaveAttribute(
+      "title",
+      "Open workstream session",
+    );
+    expect(screen.getByTestId("mc-kanban-dismiss-ws-ready-pr")).toHaveAttribute(
+      "title",
+      "Dismiss from active workstreams (keeps full chat history)",
+    );
+    expect(
+      screen.getByTestId("mc-kanban-restore-ws-landed-3d-dismissed"),
+    ).toHaveAttribute("title", "Restore back to active workstreams");
+  });
+
+  it("hides Restore on already-merged cards while keeping it on manually dismissed non-merged cards", () => {
+    const mergedAndDismissed = makeWorkstream({
+      sessionId: "ws-merged-dismissed",
+      title: "Landed PR with auto-dismiss",
+      state: "merged",
+      workstreamStatus: "merged",
+      prState: "merged",
+      prUrl: "https://github.com/toolsmith-dev/helix/pull/222",
+      dismissedAt: hoursAgo(2),
+      updatedAt: hoursAgo(2),
+    });
+    const mergedOnlyStatus = makeWorkstream({
+      sessionId: "ws-merged-status",
+      title: "Merged status workstream",
+      state: "idle",
+      workstreamStatus: "merged",
+      prUrl: "https://github.com/toolsmith-dev/helix/pull/223",
+      dismissedAt: hoursAgo(1),
+      updatedAt: hoursAgo(1),
+    });
+    const dismissedOpen = makeWorkstream({
+      sessionId: "ws-dismissed-open",
+      title: "Manually dismissed open workstream",
+      state: "ready",
+      workstreamStatus: "ready",
+      prState: "open",
+      prUrl: "https://github.com/toolsmith-dev/helix/pull/224",
+      dismissedAt: hoursAgo(1),
+      updatedAt: hoursAgo(1),
+    });
+
+    render(
+      <MissionControlKanbanBoard
+        workstreams={[mergedAndDismissed, mergedOnlyStatus, dismissedOpen]}
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+        onOpenProject={vi.fn()}
+        onDismissWorkstream={vi.fn()}
+        onRestoreWorkstream={vi.fn()}
+      />,
+    );
+
+    // Merged cards show PR + Open, but never Restore or Dismiss
+    expect(
+      screen.getByTestId("mc-kanban-pr-ws-merged-dismissed"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("mc-kanban-open-ws-merged-dismissed"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("mc-kanban-restore-ws-merged-dismissed"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("mc-kanban-dismiss-ws-merged-dismissed"),
+    ).not.toBeInTheDocument();
+
+    expect(
+      screen.queryByTestId("mc-kanban-restore-ws-merged-status"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("mc-kanban-dismiss-ws-merged-status"),
+    ).not.toBeInTheDocument();
+
+    // Manually dismissed non-merged card still shows Restore
+    expect(
+      screen.getByTestId("mc-kanban-restore-ws-dismissed-open"),
+    ).toBeInTheDocument();
   });
 });

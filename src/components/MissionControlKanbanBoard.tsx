@@ -25,6 +25,7 @@ import type {
 } from "../types";
 import { cn } from "../lib/utils";
 import { stripMarkdown } from "../utils/stripMarkdown";
+import { openExternalUrl } from "../utils/openExternalUrl";
 import { resolveWorkstreamState } from "./captain/CaptainWorkstreamsDrawer";
 import { formatRelativeTime } from "./ProjectSidebar";
 import SearchableConfigSelect from "./SearchableConfigSelect";
@@ -128,6 +129,13 @@ export function matchesLandedTimeframe(
 export function formatPrLabel(prUrl: string): string {
   const match = prUrl.match(/\/(?:pull|merge_requests)\/(\d+)/i);
   return match ? `PR #${match[1]}` : "Open PR";
+}
+
+export function formatPrTooltip(prUrl: string): string {
+  const match = prUrl.match(/\/(?:pull|merge_requests)\/(\d+)/i);
+  return match
+    ? `Open Pull Request #${match[1]} in browser`
+    : "Open Pull Request in browser";
 }
 
 function safeTimestampMs(iso: string | null | undefined): number {
@@ -430,6 +438,11 @@ export default function MissionControlKanbanBoard({
       ? stripMarkdown(ws.lastMessagePreview)
       : "";
     const isDismissed = Boolean(ws.dismissedAt);
+    const isMerged =
+      isWorkstreamMergedPr(ws) ||
+      ws.prState?.trim().toLowerCase() === "merged" ||
+      ws.workstreamStatus?.trim().toLowerCase() === "merged" ||
+      resolveWorkstreamState(ws) === "merged";
     const isBusy = Boolean(busyIds[`ws:${ws.sessionId}`]);
     const hasTeamworkProgress =
       typeof ws.teamworkTotalTasks === "number" && ws.teamworkTotalTasks > 0;
@@ -580,9 +593,14 @@ export default function MissionControlKanbanBoard({
                 href={ws.prUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                title={formatPrTooltip(ws.prUrl)}
                 data-testid={`mc-kanban-pr-${ws.sessionId}`}
-                onClick={(e) => e.stopPropagation()}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-border/80 bg-background/80 hover:bg-accent text-[10px] font-medium text-foreground transition-colors"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  openExternalUrl(ws.prUrl!);
+                }}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-border/80 bg-background/80 hover:bg-accent text-[10px] font-medium text-foreground transition-colors cursor-pointer"
               >
                 <GitPullRequest className="h-2.5 w-2.5 text-primary shrink-0" />
                 <span>{formatPrLabel(ws.prUrl)}</span>
@@ -592,6 +610,7 @@ export default function MissionControlKanbanBoard({
 
             <button
               type="button"
+              title="Open workstream session"
               data-testid={`mc-kanban-open-${ws.sessionId}`}
               onClick={() => onOpenSession(ws.sessionId, ws.projectId)}
               className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-border/70 bg-muted/40 hover:bg-accent text-[10px] font-medium text-foreground transition-colors cursor-pointer"
@@ -600,9 +619,10 @@ export default function MissionControlKanbanBoard({
               <ArrowUpRight className="h-2.5 w-2.5 shrink-0" />
             </button>
 
-            {isDismissed ? (
+            {isMerged ? null : isDismissed ? (
               <button
                 type="button"
+                title="Restore back to active workstreams"
                 data-testid={`mc-kanban-restore-${ws.sessionId}`}
                 aria-label={`Restore ${ws.title}`}
                 disabled={isBusy}
@@ -619,6 +639,7 @@ export default function MissionControlKanbanBoard({
             ) : (
               <button
                 type="button"
+                title="Dismiss from active workstreams (keeps full chat history)"
                 data-testid={`mc-kanban-dismiss-${ws.sessionId}`}
                 aria-label={`Dismiss ${ws.title}`}
                 disabled={isBusy}
@@ -738,8 +759,14 @@ export default function MissionControlKanbanBoard({
                 href={task.prUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                onClick={(e) => e.stopPropagation()}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-border/80 bg-background/80 hover:bg-accent text-[10px] font-medium text-foreground transition-colors"
+                title={formatPrTooltip(task.prUrl)}
+                data-testid={`mc-kanban-task-pr-${task.id}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  openExternalUrl(task.prUrl!);
+                }}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-border/80 bg-background/80 hover:bg-accent text-[10px] font-medium text-foreground transition-colors cursor-pointer"
               >
                 <GitPullRequest className="h-2.5 w-2.5 text-primary shrink-0" />
                 <span>{formatPrLabel(task.prUrl)}</span>
@@ -749,6 +776,7 @@ export default function MissionControlKanbanBoard({
             {task.sessionId ? (
               <button
                 type="button"
+                title="Open task session"
                 onClick={() => onOpenSession(task.sessionId!, task.projectId)}
                 className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-border/70 bg-muted/40 hover:bg-accent text-[10px] font-medium text-foreground transition-colors cursor-pointer"
               >
@@ -758,6 +786,7 @@ export default function MissionControlKanbanBoard({
             ) : onOpenTaskQueue ? (
               <button
                 type="button"
+                title="Open task queue"
                 onClick={onOpenTaskQueue}
                 className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-border/70 bg-muted/40 hover:bg-accent text-[10px] font-medium text-foreground transition-colors cursor-pointer"
               >
