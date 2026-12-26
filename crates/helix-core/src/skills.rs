@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use sqlx::{query, query_as};
+use uuid::Uuid;
 
 use crate::db::Db;
 
@@ -1258,6 +1260,199 @@ pub fn delete_agent_skill_from_disk(
 
     fs::remove_dir_all(&skill_dir)
         .map_err(|e| format!("Failed to delete skill '{}': {}", skill_dir.display(), e))
+}
+
+/// Import agent skills from a git repository into the global skills root
+/// (`~/.agents/skills/`). Clones the repo to a temp dir, discovers every
+/// `SKILL.md` package under it, and saves each one as a global writable
+/// skill so the default agent (and any agent) can activate it.
+///
+/// Returns the list of imported skill keys (`global:agents:<name>`).
+pub fn import_git_skills(git_url: &str) -> Result<Vec<String>, String> {
+    let trimmed = git_url.trim();
+    if trimmed.is_empty() {
+        return Err("Git repository URL cannot be empty".to_string());
+    }
+
+    let home = resolve_home_dir()
+        .ok_or_else(|| "Unable to resolve user home directory".to_string())?;
+    let global_root = home.join(".agents").join("skills");
+    fs::create_dir_all(&global_root)
+        .map_err(|e| format!("Failed to create global skills directory '{}': {}", global_root.display(), e))?;
+
+    let tmp_dir = TempDir::new("helix-git-import");
+    let clone_dir = tmp_dir.path();
+
+    let mut cmd = Command::new("git");
+    cmd.arg("clone")
+        .arg("--depth")
+        .arg("1")
+        .arg(trimmed)
+        .arg(clone_dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed to run git clone for '{}': {}", trimmed, e))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(format!(
+            "Failed to clone '{}': {}",
+            trimmed,
+            if !stderr.is_empty() { stderr } else { out.status.to_string() }
+        ));
+    }
+
+    let mut imported_keys: Vec<String> = Vec::new();
+    let mut imported_names: Vec<String> = Vec::new();
+
+    let Ok(entries) = fs::read_dir(clone_dir) else {
+        return Err(format!("Failed to read cloned repository directory '{}'", clone_dir.display()));
+    };
+
+    let mut repos: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    repos.sort();
+
+    // If the clone itself contains SKILL.md at its root (single-skill repo),
+    // treat the clone dir as the only candidate. Otherwise descend one level
+    // into each subdirectory to find skill packages.
+    let candidates: Vec<PathBuf> = if clone_dir.join("SKILL.md").is_file() {
+        vec![clone_dir.to_path_buf()]
+    } else {
+        repos
+    };
+
+    for candidate in &candidates {
+        let skill_dir = if candidate.join("SKILL.md").is_file() {
+            candidate.clone()
+        } else {
+            candidate.join("SKILL.md").parent().unwrap_or(candidate).to_path_buf()
+        };
+
+        if !skill_dir.is_dir() || !skill_dir.join("SKILL.md").is_file() {
+            continue;
+        }
+
+        let folder_name = skill_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("skill")
+            .to_string();
+
+        let raw = fs::read_to_string(skill_dir.join("SKILL.md"))
+            .map_err(|e| format!("Failed to read SKILL.md in '{}': {}", skill_dir.display(), e))?;
+
+        let parsed = parse_skill_md(&raw, &folder_name);
+        if parsed.warnings.iter().any(|w| w.contains("Missing 'name'")) {
+            continue; // skip malformed skill packages
+        }
+
+        let skill_name = slugify_skill_name(&folder_name);
+        if skill_name.is_empty() {
+            continue;
+        }
+
+        let input = SaveAgentSkillInput {
+            scope: SkillScope::Global,
+            project_id: None,
+            name: skill_name.clone(),
+            description: if parsed.description.trim().is_empty() {
+                format!("Imported skill from {}", trimmed)
+            } else {
+                parsed.description.clone()
+            },
+            body: parsed.body,
+            license: parsed.license.clone(),
+            compatibility: parsed.compatibility.clone(),
+            allowed_tools: parsed.allowed_tools.clone(),
+            paths: parsed.paths.clone(),
+            metadata: parsed.metadata.clone(),
+            disable_model_invocation: parsed.disable_model_invocation,
+            original_name: None,
+        };
+
+        let saved = save_agent_skill_to_disk(&input, None, Some(&home))?;
+        let key = make_skill_key(SkillScope::Global, SkillSource::Agents, &skill_name);
+        imported_keys.push(key.clone());
+        imported_names.push(skill_name.clone());
+        let _ = saved;
+        let _ = key;
+    }
+
+    if imported_names.is_empty() {
+        return Err(format!(
+            "No valid SKILL.md skill packages found in '{}'",
+            trimmed
+        ));
+    }
+
+    Ok(imported_keys)
+}
+
+/// Slugify a folder/repository name into a valid skill name.
+fn slugify_skill_name(raw: &str) -> String {
+    let lowered = raw.to_lowercase();
+    let mut out = String::with_capacity(lowered.len());
+    let mut prev_dash = false;
+    for ch in lowered.chars() {
+        if matches!(ch, 'a'..='z' | '0'..='9' | '-') {
+            if ch == '-' {
+                if prev_dash {
+                    continue;
+                }
+                prev_dash = true;
+            } else {
+                prev_dash = false;
+            }
+            out.push(ch);
+        } else {
+            if !out.is_empty() && !prev_dash {
+                out.push('-');
+                prev_dash = true;
+            }
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        "skill".to_string()
+    } else {
+        trimmed
+    }
+}
+
+/// Temporary directory cleaned up on drop.
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("{}-{}", prefix, Uuid::new_v4()));
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
 }
 
 pub fn load_skill_body(file_path: &str) -> Result<String, String> {

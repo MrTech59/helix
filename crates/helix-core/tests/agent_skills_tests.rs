@@ -588,3 +588,81 @@ async fn catalog_injection_setting_defaults_to_disabled_and_persists() {
         .expect("disable catalog injection");
     assert!(!helix_core::service::get_agent_skills_catalog_injection_enabled(&db).await);
 }
+
+#[tokio::test]
+async fn import_git_skills_clones_and_saves_global_skills() {
+    // Create a seed git repo with two SKILL.md skill packages.
+    let seed = TempDir::new("helix-import-seed");
+    std::process::Command::new("git")
+        .args(["init", seed.path().to_str().unwrap()])
+        .output()
+        .expect("git init");
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(seed.path())
+        .args(["config", "user.email", "test@test"])
+        .output()
+        .expect("git config email");
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(seed.path())
+        .args(["config", "user.name", "test"])
+        .output()
+        .expect("git config name");
+
+    let skill_dir = seed.path().join("code-review");
+    fs::create_dir_all(&skill_dir).expect("create skill dir");
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: code-review\ndescription: Review code changes\nauthor: helix\n---\n\nReview the diff.",
+    )
+    .expect("write SKILL.md");
+
+    let second_dir = seed.path().join("release-notes");
+    fs::create_dir_all(&second_dir).expect("create skill dir");
+    fs::write(
+        second_dir.join("SKILL.md"),
+        "---\nname: release-notes\ndescription: Generate release notes\nauthor: helix\n---\n\nWrite release notes.",
+    )
+    .expect("write SKILL.md");
+
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(seed.path())
+        .args(["add", "."])
+        .output()
+        .expect("git add");
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(seed.path())
+        .args(["commit", "-m", "initial skills"])
+        .output()
+        .expect("git commit");
+
+    // Run import against the seed repo path.
+    let keys = helix_core::skills::import_git_skills(seed.path().to_str().unwrap())
+        .expect("import git skills");
+
+    // Should have imported both skills.
+    let mut key_names: Vec<String> = keys
+        .iter()
+        .map(|k| k.split(':').last().unwrap_or("").to_string())
+        .collect();
+    key_names.sort();
+    assert_eq!(key_names, vec!["code-review".to_string(), "release-notes".to_string()]);
+
+    // Verify skills exist in the global skills root.
+    let home = std::env::var("HOME").unwrap_or_else(|_| std::env::var("USERPROFILE").unwrap());
+    let global_root = std::path::Path::new(&home).join(".agents/skills");
+    assert!(global_root.join("code-review/SKILL.md").exists());
+    assert!(global_root.join("release-notes/SKILL.md").exists());
+}
+
+#[test]
+fn import_git_skills_rejects_empty_url() {
+    let err = helix_core::skills::import_git_skills("").unwrap_err();
+    assert!(err.contains("cannot be empty"));
+
+    let err = helix_core::skills::import_git_skills("   ").unwrap_err();
+    assert!(err.contains("cannot be empty"));
+}
