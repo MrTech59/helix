@@ -4874,10 +4874,9 @@ describe("App", () => {
       screen.getByRole("button", { name: "Close tab Mission Control" }),
     );
 
-    // Tab is closed but the Mission Control/home screen remains visible.
+    // Tab is closed and the home screen is shown.
     expect(screen.queryByTestId("tab-mission-control")).not.toBeInTheDocument();
-    expect(await screen.findByTestId("mission-control-view")).toBeInTheDocument();
-
+    expect(await screen.findByText(/Welcome to Helix/i)).toBeInTheDocument();
     // Closing the last tab persists as a closed tab across reloads.
     unmount();
     render(<App />);
@@ -4885,7 +4884,7 @@ describe("App", () => {
       expect(api.listProjects).toHaveBeenCalled();
     });
     expect(screen.queryByTestId("tab-mission-control")).not.toBeInTheDocument();
-    expect(await screen.findByTestId("mission-control-view")).toBeInTheDocument();
+    expect(await screen.findByText(/Welcome to Helix/i)).toBeInTheDocument();
 
     // Can reopen Mission Control as a tab from the sidebar/nav.
     const nav = screen.getByTestId("sidebar-workspace-nav");
