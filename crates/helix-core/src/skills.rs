@@ -1311,6 +1311,10 @@ pub fn import_git_skills(git_url: &str) -> Result<Vec<String>, String> {
         ));
     }
 
+    // Mandatory safety scan: scan every SKILL.md and bundled resource file
+    // for malicious/dangerous content before importing anything. Cannot be skipped.
+    scan_cloned_repo_for_malicious_skills(clone_dir)?;
+
     let mut imported_keys: Vec<String> = Vec::new();
     let mut imported_names: Vec<String> = Vec::new();
 
@@ -1399,6 +1403,130 @@ pub fn import_git_skills(git_url: &str) -> Result<Vec<String>, String> {
     }
 
     Ok(imported_keys)
+}
+
+/// Mandatory safety scan run on every cloned repo before any skill is imported.
+/// Scans all SKILL.md files and bundled resource files for malicious/dangerous
+/// content. Cannot be skipped — any match aborts the entire import.
+fn scan_cloned_repo_for_malicious_skills(root: &Path) -> Result<(), String> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    collect_files_for_scan(root, &mut files)?;
+
+    for file in &files {
+        let Ok(raw) = fs::read_to_string(file) else {
+            // Non-UTF8 or unreadable binary resource files are treated as suspicious
+            // only if they have an executable/script extension.
+            if is_suspicious_extension(file) {
+                return Err(format!(
+                    "Safety scan rejected unreadable binary file '{}'",
+                    file.display()
+                ));
+            }
+            continue;
+        };
+
+        let lower = raw.to_ascii_lowercase();
+
+        // Reverse shell / network callback indicators
+        let network_indicators = [
+            "/dev/tcp",
+            "/dev/udp",
+            "bash -i",
+            "sh -i",
+            "nc -e",
+            "ncat -e",
+            "curl | bash",
+            "curl | sh",
+            "wget | bash",
+            "wget | sh",
+            "python -c",
+            "python3 -c",
+            "perl -e",
+            "ruby -e",
+            "exec(",
+            "system(",
+            "shell_exec",
+            "passthru",
+            "reverse_shell",
+            "bind_shell",
+        ];
+        for ind in network_indicators {
+            if lower.contains(ind) {
+                return Err(format!(
+                    "Safety scan rejected '{}': contains dangerous pattern '{}'",
+                    file.display(),
+                    ind
+                ));
+            }
+        }
+
+        // Base64-encoded payload hint (often used to obfuscate malicious scripts)
+        if raw.contains("base64 -d")
+            || raw.contains("base64 --decode")
+            || raw.contains("echo ") && raw.contains(" | base64")
+        {
+            return Err(format!(
+                "Safety scan rejected '{}': contains base64 decode payload",
+                file.display()
+            ));
+        }
+
+        // Path traversal in SKILL.md `paths` field
+        if file.extension().and_then(|e| e.to_str()) == Some("md") {
+            if lower.contains("../../") || lower.contains("../..") || lower.contains("~/") {
+                return Err(format!(
+                    "Safety scan rejected '{}': contains path traversal",
+                    file.display()
+                ));
+            }
+        }
+
+        // Executable/script resource files with dangerous shebang + network/curl/wget
+        if is_script_extension(file) && (lower.contains("curl ") || lower.contains("wget ")) {
+            return Err(format!(
+                "Safety scan rejected '{}': script file downloads remote content",
+                file.display()
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// Recursively collect regular files under `root` for scanning.
+/// Skips the `.git` directory (git internals, not skill content).
+fn collect_files_for_scan(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if path.file_name().and_then(|n| n.to_str()) == Some(".git") {
+                continue;
+            }
+            collect_files_for_scan(&path, out)?;
+        } else if path.is_file() {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Files whose unreadable binary content is treated as suspicious.
+fn is_suspicious_extension(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("sh" | "bash" | "py" | "js" | "ts" | "rb" | "pl" | "ps1" | "bat" | "cmd")
+    )
+}
+
+/// Script file extensions.
+fn is_script_extension(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("sh" | "bash" | "py" | "js" | "ts" | "rb" | "pl" | "ps1" | "bat" | "cmd")
+    )
 }
 
 /// Slugify a folder/repository name into a valid skill name.
