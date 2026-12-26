@@ -66,9 +66,13 @@ async fn rename_paired_device_updates_name() {
         .await
         .expect("pair device");
 
-    let renamed = rename_paired_device(&db, &paired.id, "New Name")
-        .await
-        .expect("rename device");
+    let renamed = {
+        let devs = list_paired_devices(&db).await.unwrap();
+        let dev = devs.iter().find(|d| d.device_id == paired.device_id).unwrap();
+        rename_paired_device(&db, &dev.id, "New Name")
+            .await
+            .expect("rename device")
+    };
     assert_eq!(renamed.device_name, "New Name");
 
     let devices = list_paired_devices(&db).await.unwrap();
@@ -87,6 +91,10 @@ async fn rename_paired_device_rejects_empty_name() {
         .await
         .expect("pair device");
 
-    let err = rename_paired_device(&db, &paired.id, "   ").await.unwrap_err();
+    let err = {
+        let devs = list_paired_devices(&db).await.unwrap();
+        let dev = devs.iter().find(|d| d.device_id == paired.device_id).unwrap();
+        rename_paired_device(&db, &dev.id, "   ").await.unwrap_err()
+    };
     assert!(err.contains("cannot be empty"));
 }
