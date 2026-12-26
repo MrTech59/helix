@@ -367,6 +367,32 @@ pub async fn revoke_paired_device(db: &Db, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub async fn rename_paired_device(db: &Db, id: &str, device_name: &str) -> Result<PairedDevice, String> {
+    let name = device_name.trim();
+    if name.is_empty() {
+        return Err("Device name cannot be empty".to_string());
+    }
+    if name.chars().count() > 120 {
+        return Err("Device name is too long (max 120 characters)".to_string());
+    }
+    let result = query("UPDATE paired_devices SET device_name = ? WHERE id = ?")
+        .bind(name)
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    if result.rows_affected() == 0 {
+        return Err("Paired device not found".to_string());
+    }
+    query_as::<_, PairedDevice>(
+        "SELECT id, device_id, device_name, scopes, created_at, last_seen_at FROM paired_devices WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// Pre-authorize a device token in `paired_devices` with `rpc:full` scope (used by ephemeral
 /// container workers booted with `HELIX_WORKER_TOKEN`).
 pub async fn seed_preauthorized_device(

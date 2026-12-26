@@ -23,9 +23,9 @@ use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
 use helix_core::auth::{
-    authenticate_device_token, list_paired_devices, revoke_paired_device, scopes_satisfy,
-    verify_device_token_with_scope, AuthManager, AuthenticatedDevice, SCOPE_RPC_FULL,
-    SCOPE_WORKER_EXEC, SCOPE_WORKER_READ,
+    authenticate_device_token, list_paired_devices, revoke_paired_device,
+    scopes_satisfy, verify_device_token_with_scope, AuthManager, AuthenticatedDevice,
+    SCOPE_RPC_FULL, SCOPE_WORKER_EXEC, SCOPE_WORKER_READ,
 };
 use helix_core::db::Db;
 use helix_core::events::{EventHub, EventSink};
@@ -300,7 +300,7 @@ fn build_api_router(state: Arc<ServerState>) -> Router {
         .route("/api/auth/pairing-code", post(create_pairing_code))
         .route("/api/auth/ws-ticket", post(create_ws_ticket))
         .route("/api/devices", get(get_devices))
-        .route("/api/devices/{id}", delete(remove_device))
+        .route("/api/devices/{id}", delete(remove_device).patch(rename_device))
         .route("/api/rpc/{command}", post(rpc_dispatch))
         .route("/api/webhooks/{trigger_id}", post(inbound_webhook_handler))
         .route("/api/attachments", post(upload_attachment_http))
@@ -717,6 +717,37 @@ async fn remove_device(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))?;
     Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RenameDeviceRequest {
+    device_name: Option<String>,
+    name: Option<String>,
+}
+
+async fn rename_device(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<RenameDeviceRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth(&headers, &state).await?;
+    let device_name = body
+        .device_name
+        .or(body.name)
+        .unwrap_or_default();
+    let device = helix_core::auth::rename_paired_device(&state.db, &id, &device_name)
+        .await
+        .map_err(|e| {
+            let status = if e == "Paired device not found" {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (status, Json(json!({ "error": e })))
+        })?;
+    Ok(Json(serde_json::to_value(device).unwrap()))
 }
 
 async fn worker_capabilities(
