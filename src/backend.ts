@@ -576,10 +576,18 @@ export async function renameRemoteDevice(
     },
   );
   if (!resp.ok) {
-    const data = await resp.json().catch(() => ({}));
-    throw new Error(data.error || `Failed to rename device (${resp.status})`);
+    const data = (await resp.json().catch(() => ({}))) as {
+      error?: string;
+    } | null;
+    throw new Error(data?.error || `Failed to rename device (${resp.status})`);
   }
-  const info = sanitizePairedDevice(await resp.json());
+  let data: unknown = null;
+  try {
+    data = await resp.json();
+  } catch {
+    data = null;
+  }
+  const info = sanitizePairedDevice(data);
   if (!info) {
     throw new Error(`Server returned an invalid renamed device response`);
   }

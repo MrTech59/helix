@@ -406,6 +406,13 @@ export default function BackendSwitcherPanel({
 
   const handleRenameRemoteDevice = async (id: string, name: string) => {
     if (!activeRemote) return;
+    setError(null);
+    const device = safeDevices.find((d) => d.id === id);
+    if (!device || device.device_name === name) {
+      setRenamingRemoteId(null);
+      setNewRemoteName("");
+      return;
+    }
     try {
       const updated = await renameRemoteDevice(activeRemote, id, name);
       setDevices((prev) =>
@@ -1625,19 +1632,6 @@ export default function BackendSwitcherPanel({
                       key={d.id}
                       className="flex items-center justify-between text-xs px-3 py-2 rounded-lg border border-border bg-card/40"
                     >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <Smartphone className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                        <span className="font-medium truncate">
-                          {d.device_name}
-                        </span>
-                        <span className="text-muted-foreground font-mono text-[11px]">
-                          (
-                          {typeof d.device_id === "string"
-                            ? d.device_id.slice(0, 8)
-                            : "unknown"}
-                          …)
-                        </span>
-                      </div>
                       <div className="flex items-center gap-1">
                         {renamingRemoteId === d.id ? (
                           <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -1663,11 +1657,11 @@ export default function BackendSwitcherPanel({
                                 }
                                 if (e.key === "Escape") {
                                   setRenamingRemoteId(null);
+                                  setNewRemoteName("");
                                 }
                               }}
                               className="w-full text-xs"
                               autoFocus
-                              defaultValue={d.device_name}
                             />
                           </div>
                         ) : (
@@ -1690,6 +1684,7 @@ export default function BackendSwitcherPanel({
                             type="button"
                             variant="ghost"
                             size="sm"
+                            onMouseDown={(e) => e.preventDefault()}
                             onClick={() => {
                               setRenamingRemoteId(null);
                               setNewRemoteName("");
