@@ -2017,9 +2017,6 @@ function App() {
             const restoredMc = hasSavedWorkspaceTabs
               ? Boolean(saved.openMissionControlTab)
               : restored.length === 0;
-            const willHaveAnyTab =
-              restored.length > 0 || restoredInbox || restoredMc;
-            setOpenMissionControlTab(restoredMc);
             setOpenInboxTab(restoredInbox);
             if (restored.length > 0) {
               setOpenSessions(restored);
