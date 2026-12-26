@@ -23,7 +23,7 @@ use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
 use helix_core::auth::{
-    authenticate_device_token, list_paired_devices, revoke_paired_device, rename_paired_device,
+    authenticate_device_token, list_paired_devices, revoke_paired_device,
     scopes_satisfy, verify_device_token_with_scope, AuthManager, AuthenticatedDevice,
     SCOPE_RPC_FULL, SCOPE_WORKER_EXEC, SCOPE_WORKER_READ,
 };
