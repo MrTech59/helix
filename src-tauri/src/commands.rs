@@ -322,7 +322,7 @@ pub async fn set_agent_skills_catalog_injection_enabled(
 pub async fn import_git_skills(
     git_url: String,
 ) -> Result<Vec<helix_core::skills::AgentSkill>, String> {
-    helix_core::skills::import_git_skills(&git_url)?;
+    helix_core::skills::import_git_skills(&git_url).await?;
 
     let home = helix_core::skills::resolve_home_dir()
         .ok_or_else(|| "Unable to resolve user home directory".to_string())?;
