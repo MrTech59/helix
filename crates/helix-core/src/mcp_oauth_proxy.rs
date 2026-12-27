@@ -90,6 +90,26 @@ fn jsonrpc_error(req_id: Option<&Value>, code: i64, message: String) -> Option<S
     )
 }
 
+fn mcp_tool_error(req_id: Option<&Value>, message: &str) -> Option<String> {
+    let id = req_id?;
+    Some(
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "isError": true,
+                "content": [
+                    {
+                        "type": "text",
+                        "text": message,
+                    }
+                ]
+            }
+        })
+        .to_string(),
+    )
+}
+
 fn parse_server_id_from_target(target: &str) -> Option<&str> {
     let path_only = target.split('?').next().unwrap_or(target);
     let rest = path_only.strip_prefix("/mcp/")?;
@@ -192,12 +212,58 @@ async fn handle_proxy_request(
         .as_ref()
         .and_then(|v| v.get("id"))
         .filter(|id| !id.is_null());
-    let is_initialize = req_json
+    let method = req_json
         .as_ref()
         .and_then(|v| v.get("method"))
         .and_then(|m| m.as_str())
-        .map(|m| m == "initialize")
-        .unwrap_or(false);
+        .unwrap_or("");
+
+    // Handle MCP protocol methods locally before proxying to upstream.
+    match method {
+        "initialize" => {
+            return Some(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {
+                            "tools": {}
+                        },
+                        "serverInfo": {
+                            "name": "helix-mcp-oauth-proxy",
+                            "version": env!("CARGO_PKG_VERSION"),
+                        },
+                        "instructions": "Helix MCP OAuth proxy server. Forwards MCP JSON-RPC requests to remote OAuth-protected MCP servers, injecting live OAuth bearer tokens and transparently refreshing expired tokens (including 401 retries)."
+                    }
+                })
+                .to_string(),
+            );
+        }
+        "notifications/initialized" => {
+            return Some(json!({ "jsonrpc": "2.0", "id": req_id, "result": {} }).to_string());
+        }
+        "ping" => {
+            return Some(json!({ "jsonrpc": "2.0", "id": req_id, "result": {} }).to_string());
+        }
+        "tools/list" => {
+            return Some(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": { "tools": [] }
+                })
+                .to_string(),
+            );
+        }
+        "tools/call" => {
+            return mcp_tool_error(
+                req_id,
+                "tools/call is not supported locally by the MCP OAuth proxy; call tools directly on the upstream MCP server URL.",
+            );
+        }
+        _ => {}
+    }
 
     let Some(server_id) = parse_server_id_from_target(target) else {
         return jsonrpc_error(
@@ -264,7 +330,7 @@ async fn handle_proxy_request(
         Err(e) => return jsonrpc_error(req_id, -32001, e),
     };
 
-    let cached_session_id = if is_initialize {
+    let cached_session_id = if method == "initialize" {
         None
     } else {
         let map = upstream_sessions.lock().await;
